@@ -181,6 +181,22 @@ class DecryptTest(unittest.TestCase):
         self.assertEqual(recovered[20:0x30], bytes(cat)[20:0x30])
         self.assertEqual(recovered[0x30:], bytes(sealed)[0x30:])
 
+    def test_a_doa3_cat_is_left_alone(self):
+        # A DOA2U disc also ships DOA3-generation cats (its char_doa3 data):
+        # version 1, section A at the first offset, starting with 0x100.
+        sections = [0x14 + 8 * step for step in range(4)]
+        cat = bytearray(0x40)
+        struct.pack_into("<IIIII", cat, 0, 1, *sections)
+        struct.pack_into("<I", cat, 0x14, 0x100)
+        for offset in range(0x18, 0x40, 4):
+            struct.pack_into("<I", cat, offset, offset)
+        self.assertTrue(costume.is_doa3_cat(bytes(cat)))
+        self.assertEqual(costume.decrypt_cat(bytes(cat)), bytes(cat))
+        # A DOA2U cat is not mistaken for one, even before it is decrypted.
+        own = bytearray(0x40)
+        struct.pack_into("<IIIII", own, 0, 0x5EED1234, *sections)
+        self.assertFalse(costume.is_doa3_cat(bytes(own)))
+
     def test_rejects_a_size_past_the_file(self):
         bogus = bytearray(b"XPR0" + struct.pack("<I", 0x1000))
         bogus[0:4] = struct.pack("<I", 0xDEADBEEF)

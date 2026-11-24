@@ -115,11 +115,33 @@ def encrypt_xpr(data: bytes, seed: int = 1) -> bytes:
     return bytes(buffer)
 
 
+def is_doa3_cat(data: bytes) -> bool:
+    """True for a plaintext DOA3-generation cat.
+
+    A DOA2U disc carries both generations: its own costumes are the newer
+    ``0x20`` scripts, and ``datadvd.afs`` also holds the DOA3-format ones it
+    borrowed (``kasA0.cat`` and friends, opened from ``char_doa3`` paths).  A
+    DOA3 cat is version 1 with section A at its header's first offset, and
+    section A starts with the 0x100 flags word the DOA3 reader tests.
+    """
+    if len(data) < 0x18 or _u32(data, 0) != 1:
+        return False
+    section = _u32(data, 4)
+    if section < 0x14 or section + 4 > len(data):
+        return False
+    return _u32(data, section) == 0x100
+
+
 def decrypt_cat(data: bytes) -> bytes:
-    """Undo the CAT header encryption (DOA2.xbe 0x289de0)."""
+    """Undo the CAT header encryption (DOA2.xbe 0x289de0).
+
+    A plaintext DOA3-generation cat is returned unchanged: its first word is
+    the version (1), not this format's magic, and feeding it to the keystream
+    would destroy its sections.
+    """
     buffer = bytearray(data)
     magic = _u32(buffer, 0)
-    if magic == CAT_MAGIC:
+    if magic == CAT_MAGIC or is_doa3_cat(bytes(buffer)):
         return bytes(buffer)
     size = 0
     for index in (4, 3, 2, 1):
