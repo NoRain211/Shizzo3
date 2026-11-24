@@ -163,7 +163,9 @@ class DecryptTest(unittest.TestCase):
     def test_cat_round_trip(self):
         cat = bytearray(0x40)
         struct.pack_into("<I", cat, 0, costume.CAT_MAGIC)
-        struct.pack_into("<IIII", cat, 4, 0x14, 0x20, 0x30, 0x10)
+        # Section offsets: the sections start at 20; the decryptor takes the
+        # size from the last nonzero word, which is the fourth one here.
+        struct.pack_into("<IIII", cat, 4, 20, 32, 48, 16)
         for offset in range(0x14, 0x40, 4):
             struct.pack_into("<I", cat, offset, offset)
         sealed = costume.encrypt_cat(bytes(cat), seed=7)
