@@ -36,17 +36,18 @@ objects start with `OBJ\0`. They differ after that:
 | Offset | DOA2U | DOA3 |
 |---|---|---|
 | 4 | explicit float weight count, 0-3 | zero |
-| 8 | vertex-layout block count, 4 | zero |
+| 8 | 4 (constant) | zero |
 | 0xc | index count | vertex count split, two `u16` halves |
-| 0x10 | unused | vertex count, the sum of the halves |
-| 0x14 | bounding box, three floats | vertex data offset |
-| 0x18 | unused | index count |
-| 0x1c | unused | index data offset |
+| 0x10 | bounding box, four floats | vertex count, the sum of the halves |
+| 0x14 | (bounding box continues) | vertex data offset |
+| 0x18 | (bounding box continues) | index count |
+| 0x1c | (bounding box continues) | index data offset |
 | 0x20 | vertex count | reserved, then material blocks |
 | 0x24 | vertex data offset | |
 | 0x28 | index count | |
 | 0x2c | index data offset | |
-| 0x30 | four 32-byte vertex-layout blocks, then materials | |
+| 0x30 | zero through 0x9f | |
+| 0xa0 | `[0x80000000\|flags]`, `[0x90]`, then 0x90-byte material commands | |
 
 The 0x20-byte vertex is the same in both games when the DOA2U object has no
 explicit weights: float3 position, float3 normal, float2 UV. With weights the
@@ -85,6 +86,81 @@ the header's section offsets. No seed in the family of the header words turns
 it into a clean DOA3-style cat. **This is the piece with no DOA3 equivalent in
 this prototype**: the DOA2U bone order, draw bytecode and cloth data are not
 recovered, so the converted costume uses the DOA3 costume's cat and skeleton.
+
+### The two generations share a disc
+
+`datadvd.afs` also holds **DOA3-generation cats and models**, which the DOA2U
+engine opens from its `D:\doa2\dat\char_doa3\` paths (`samA0`, `kasA0`,
+`gokA0`, ...). Those are plaintext version-1 cats, and `kasA0.xpr` there is
+byte-identical to the DOA3 disc's own. So a DOA3 cat is not "the other game's
+format": DOA2U reads it, and `tools/doa2u_costume.py` must not run the
+MT19937 cat decryption over one (`is_doa3_cat`; its first word is the version,
+not this format's magic, and decrypting it destroys the sections).
+
+### What DOA3's sections hold
+
+Reading the DOA3 handlers rather than guessing:
+
+- **Section A** is a list of `(u32 type, u32 offset)` records ended by type 0.
+  Types 1 and 3 relocate one word, type 4 a nested list
+  (`FUN_00046820`). `FUN_000469a0` then gives each type its meaning: type 1
+  runs the byte list at the pointer through `FUN_00046680`. That parser walks
+  bytes and fills seven per-costume lists selected by `0xf6`, `0xf7`, `0xf8`,
+  `0xf9`, `0xfb`, `0xfd`, `0xfe`; `0xe0`/`0xe1` escape a literal `0xff`/`0xfe`
+  into the current list, and a raw `0xff` ends the script. In `kasA0` the
+  script is 60 bytes at `0x2c`..`0x67`; the default (`0xfe`) list fills with
+  `1,5,6,13,14,16,17,20,21,28,29,31,32,35,36`, the `0xf9` list with `40`..`54`
+  and the `0xf8` list with `55`..`69`. The bytes are indices into the
+  per-fighter table at `DAT_00484360` (used again by section D), which is how
+  the joint code (`FUN_0004efa0`) reaches a matrix for each entry. What each
+  list *means* is not established: they are not the object draw plan the model
+  needs, and no list has room for all 70 objects.
+- **Section B** is the typed table `FUN_00042240` walks. Its type 1
+  (`FUN_0003a0f0`) copies a 0x68-byte record and its type 2
+  (`FUN_0003adf0`) parses a node with `+5` children and `+6` extra
+  sub-nodes, allocating `(1 + sub-nodes) * children` 0x40-byte matrix blocks
+  and storing each block's pointer in the node record (`+0x58`, stride
+  `0x1c`). `kasA0` has 11 type-1 and 3 type-2 nodes, and the count is far
+  above a fighter's 23 bones, so this is the costume's **cloth/accessory node
+  tree**, not the body skeleton.
+- **Section D** is a list of 14 item records ended by a zero offset.
+  `FUN_0004f4b9` reads each as `{data offset, second offset, table index,
+  order, byte, flags, copy list, transform list}` and stores it in a
+  16-entry per-character array. The `flags` bit `0x10`/`0x20` selects the
+  copy/transform lists; the byte at `+0xa` is remapped (`0x13`/`0x14` are
+  swapped by `^7`) and stored beside the item. Fourteen items with a
+  per-character table index and copy/transform lists read as attachments
+  (hair, ties, cloth), not as one entry per object.
+
+### What the model record does not hold
+
+The per-object record was checked for a bone index in both games and has
+none. In `kasA0` the object table has 70 entries, one of them zero, and the
+model's 70th drawable is the `OBJ` that sits at the table's end (`0x144`,
+752 vertices); the draw list's `55`..`69` range ends on it, which places that
+object at index 69. For every table object the
+words at `+0x04` and `+0x08` are zero, and so are `+0x20`..`+0x33`; `+0x0c` is
+the split word whose two halves always sum to the vertex count (`0`, `2208`;
+`1188`, `3706`; ...), so it is a vertex partition, not two bone ids. The DOA2U
+record's `+0x30`..`+0x9f` are zero too (the "four 32-byte vertex-layout
+blocks" this document used to claim are not there); its 0x90-byte material
+commands begin at `+0xa0` with `[0x80000000|flags][0x90 = size]`, and its
+`+0x04` is the weight count, `+0x08` is 4 for every object, `+0x10`..`+0x1c`
+are four bounding floats.
+
+The XPR does hold a vertex-buffer table: `+0x10` of the bank points at a
+12-byte-entry list (`0x00800001`, a header-relative offset, zero) starting a
+little past that pointer, and the header also carries two auxiliary `OBJ`
+records outside the object table (one at the table's end, one inside the
+header, with its own index list). None of those carries a per-object bone.
+
+The runtime, not the file, is where a part meets its matrix: the work-draw
+`FUN_00156f10(display list, matrix array, count)` walks `count` 0x40-byte
+matrices and draws the same index range once per matrix, and
+`FUN_0008cbd0` builds such a part table from records of `0x44` bytes with a
+**bone index at `+0x1c`** and reads that part's matrix from a table at
+`base + 0x40000`. Whoever fills that record is the code that assigns bones;
+that is the next thing to find.
 
 ## Using the tool
 
@@ -154,10 +230,15 @@ vertices, not objects.
 
 ## What is missing
 
-- Object identity. With the DOA3 cat unchanged, each object's index, split word
-  and counts are what the cat's draw bytecode names, so a mesh may only be moved
-  into the object the cat already gives that body part. Finding which DOA2U
-  object belongs to which DOA3 slot is what the DOA2U cat would say.
+- Object identity. With the DOA3 cat unchanged, each object's index and counts
+  are what the draw code names, so a mesh may only be moved into the object
+  that body part already occupies. Neither file holds that pairing: the
+  object records carry no bone id, the cat's section B is the cloth tree, and
+  section D is a 14-item attachment list. The runtime builds a per-part table
+  of 0x44-byte records with a bone index at `+0x1c` (`FUN_0008cbd0` reads it,
+  and `FUN_00156f10` draws one index range per 0x40-byte matrix); finding the
+  loader that fills that record is the way to the mapping, and until it is
+  found the converter cannot know which slot a DOA2U mesh belongs in.
 - The DOA2U cat itself: bone order, draw bytecode, cloth. `apa\0`/`apv\0`
   blocks (`FUN_000602f0`) and the section A pair list (`FUN_0005b9f0`) are the
   entry points; the rest of the payload is packed and not yet decoded.
