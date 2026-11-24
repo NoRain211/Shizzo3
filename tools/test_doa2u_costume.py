@@ -1,0 +1,302 @@
+"""Tests for tools/doa2u_costume.py, on synthetic bytes only."""
+
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import doa2u_costume as costume
+
+
+def u32(data, offset):
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def build_afs(files):
+    """A minimal AFS archive holding ``{name: bytes}``."""
+    names = list(files)
+    header = b"AFS\0" + struct.pack("<I", len(names))
+    data_start = len(header) + 8 * len(names) + 8
+    body = bytearray()
+    entries = []
+    for name in names:
+        data = files[name]
+        entries.append((data_start + len(body), len(data)))
+        body += data
+        body += b"\0" * (-len(data) % 4)
+    name_table = b"".join(name.encode("latin-1").ljust(32, b"\0") + b"\0" * 16 for name in names)
+    link = struct.pack("<II", data_start + len(body), len(name_table))
+    index = [struct.pack("<II", o, s) for o, s in entries]
+    return header + b"".join(index) + link + bytes(body) + name_table
+
+
+def build_doa2u(objects):
+    """A synthetic DOA2U generation XPR.
+
+    ``objects`` is a list of ``(weights, vertex_count, index_count)``; records and
+    index lists are interleaved, then all vertex data follows the model.
+    """
+    count = len(objects)
+    header_end = 0x140
+    table_end = costume.OBJECT_TABLE + 4 * count
+    cursor = max(header_end, table_end)
+    layout = []
+    index_blobs = []
+    for weights, vertex_count, index_count in objects:
+        record_start = cursor
+        index_offset = record_start + 0x30 + 4 * 0x20 + 8
+        blob = struct.pack(f"<{index_count}H", *[i % max(vertex_count, 1) for i in range(index_count)])
+        layout.append({"record": record_start, "index": index_offset, "weights": weights,
+                       "vertices": vertex_count, "indices": index_count, "vertex": 0})
+        index_blobs.append(blob)
+        cursor = index_offset + len(blob)
+    cursor += -cursor % 4
+    vertex_blobs = []
+    for entry in layout:
+        stride = costume.DOA3_VERTEX_STRIDE + 4 * entry["weights"]
+        data = bytearray()
+        for index in range(entry["vertices"]):
+            data += struct.pack("<3f", index * 0.5, 1.0, 2.0)
+            data += struct.pack(f"<{entry['weights']}f", *([0.5] * entry["weights"]))
+            data += struct.pack("<3f", 0.0, 1.0, 0.0)
+            data += struct.pack("<2f", index / 10.0, 0.0)
+        assert len(data) == entry["vertices"] * stride
+        entry["vertex"] = cursor
+        vertex_blobs.append(bytes(data))
+        cursor += len(data)
+    cursor += -cursor % 4
+    out = bytearray(cursor)
+    out[0:4] = b"XPR0"
+    struct.pack_into("<II", out, 4, cursor, header_end)
+    struct.pack_into("<I", out, 0x0C, 0x80000000)
+    struct.pack_into("<I", out, 0x10, cursor - 0x14)
+    out[0x14:0x18] = b"MDL\0"
+    struct.pack_into("<III", out, 0x18, count, 4, 0)
+    struct.pack_into("<II", out, 0x24, count, header_end - 0x14)
+    for index, entry in enumerate(layout):
+        start = entry["record"]
+        struct.pack_into("<I", out, costume.OBJECT_TABLE + 4 * index, start)
+        out[start:start + 4] = b"OBJ\0"
+        struct.pack_into("<I", out, start + 4, entry["weights"])
+        struct.pack_into("<I", out, start + 8, 4)
+        struct.pack_into("<I", out, start + 0x0C, entry["indices"])
+        struct.pack_into("<f", out, start + 0x14, 1.0)
+        struct.pack_into("<I", out, start + 0x20, entry["vertices"])
+        struct.pack_into("<I", out, start + 0x24, entry["vertex"])
+        struct.pack_into("<I", out, start + 0x28, entry["indices"])
+        struct.pack_into("<I", out, start + 0x2C, entry["index"])
+        struct.pack_into("<I", out, start + 0x54, 0x12345678)
+        out[entry["index"]:entry["index"] + len(index_blobs[index])] = index_blobs[index]
+        out[entry["vertex"]:entry["vertex"] + len(vertex_blobs[index])] = vertex_blobs[index]
+    return bytes(out)
+
+
+def build_doa3(objects):
+    """A synthetic DOA3 generation XPR with records and index lists interleaved."""
+    count = len(objects)
+    header_end = 0x140
+    table_end = costume.OBJECT_TABLE + 4 * count
+    cursor = max(header_end, table_end)
+    records = []
+    for vertex_count, index_count in objects:
+        record_start = cursor
+        index_offset = record_start + 0x60
+        records.append((record_start, index_offset, vertex_count, index_count))
+        cursor = index_offset + 2 * index_count
+    cursor += -cursor % 4
+    vertex_base = cursor
+    cursor += 0x20 * sum(vertex_count for vertex_count, _ in objects)
+    total = cursor
+    out = bytearray(total)
+    out[0:4] = b"XPR0"
+    struct.pack_into("<II", out, 4, total, header_end)
+    struct.pack_into("<I", out, 0x0C, 0x80000000)
+    struct.pack_into("<I", out, 0x10, total - 0x14)
+    out[0x14:0x18] = b"MDL\0"
+    struct.pack_into("<III", out, 0x18, count, 2, 1)
+    struct.pack_into("<II", out, 0x24, count, header_end - 0x14)
+    vertex_offset = vertex_base
+    for index, (record_start, index_offset, vertex_count, index_count) in enumerate(records):
+        struct.pack_into("<I", out, costume.OBJECT_TABLE + 4 * index, record_start)
+        out[record_start:record_start + 4] = b"OBJ\0"
+        struct.pack_into("<I", out, record_start + 0x0C, vertex_count << 16)
+        struct.pack_into("<I", out, record_start + 0x10, vertex_count)
+        struct.pack_into("<I", out, record_start + 0x14, vertex_offset)
+        struct.pack_into("<I", out, record_start + 0x18, index_count)
+        struct.pack_into("<I", out, record_start + 0x1C, index_offset)
+        struct.pack_into("<I", out, record_start + 0x28, 0x12345678)
+        for position in range(index_count):
+            struct.pack_into("<H", out, index_offset + 2 * position, position % max(vertex_count, 1))
+        for position in range(vertex_count):
+            struct.pack_into("<3f", out, vertex_offset + 0x20 * position, 9.0, 9.0, 9.0)
+        vertex_offset += 0x20 * vertex_count
+    return bytes(out)
+
+
+class MtStreamTest(unittest.TestCase):
+    def test_seed_5489_first_outputs(self):
+        generator = costume.MT19937(5489)
+        self.assertEqual(generator.next_u32(), 3499211612)
+        self.assertEqual(generator.next_u32(), 581869302)
+        self.assertEqual(generator.next_u32(), 3890346734)
+        self.assertEqual(generator.next_u32(), 3586334585)
+
+    def test_seed_5489_thousandth_output(self):
+        generator = costume.MT19937(5489)
+        for _ in range(9999):
+            generator.next_u32()
+        self.assertEqual(generator.next_u32(), 4123659995)
+
+
+class DecryptTest(unittest.TestCase):
+    def test_plaintext_xpr_is_left_alone(self):
+        bank = build_doa3([(3, 6)])
+        self.assertEqual(costume.decrypt_xpr(bank), bank)
+
+    def test_xpr_round_trip(self):
+        bank = build_doa3([(3, 6), (2, 3)])
+        sealed = costume.encrypt_xpr(bank, seed=0x1234)
+        self.assertNotEqual(u32(sealed, 0), costume.XPR_MAGIC)
+        self.assertEqual(u32(sealed, 4), len(bank))
+        self.assertEqual(costume.decrypt_xpr(sealed), bank)
+
+    def test_cat_round_trip(self):
+        cat = bytearray(0x40)
+        struct.pack_into("<I", cat, 0, costume.CAT_MAGIC)
+        struct.pack_into("<IIII", cat, 4, 0x14, 0x20, 0x30, 0x10)
+        for offset in range(0x14, 0x40, 4):
+            struct.pack_into("<I", cat, offset, offset)
+        sealed = costume.encrypt_cat(bytes(cat), seed=7)
+        self.assertNotEqual(u32(sealed, 0), costume.CAT_MAGIC)
+        self.assertEqual(costume.decrypt_cat(sealed), bytes(cat))
+
+    def test_cat_decrypts_from_its_largest_offset(self):
+        cat = bytearray(0x40)
+        struct.pack_into("<I", cat, 0, costume.CAT_MAGIC)
+        struct.pack_into("<IIII", cat, 4, 0x14, 0, 0, 0x10)
+        sealed = costume.encrypt_cat(bytes(cat), seed=3)
+        recovered = costume.decrypt_cat(sealed)
+        self.assertEqual(recovered[20:0x30], bytes(cat)[20:0x30])
+        self.assertEqual(recovered[0x30:], bytes(sealed)[0x30:])
+
+    def test_rejects_a_size_past_the_file(self):
+        bogus = bytearray(b"XPR0" + struct.pack("<I", 0x1000))
+        bogus[0:4] = struct.pack("<I", 0xDEADBEEF)
+        with self.assertRaises(costume.CostumeError):
+            costume.decrypt_xpr(bytes(bogus))
+
+
+class AfsTest(unittest.TestCase):
+    def test_reads_names_and_entries(self):
+        archive = build_afs({"kas00.xpr": b"first-bank", "kas00.cat": b"second"})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "datahdd2.afs"
+            path.write_bytes(archive)
+            afs = costume.Afs.open(path)
+        self.assertEqual(afs.names[:2], ["kas00.xpr", "kas00.cat"])
+        self.assertEqual(afs.read("kas00.xpr"), b"first-bank")
+        self.assertEqual(afs.read("kas00.cat"), b"second")
+
+    def test_missing_name_raises(self):
+        archive = build_afs({"kas00.xpr": b"bank"})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "datadvd.afs"
+            path.write_bytes(archive)
+            afs = costume.Afs.open(path)
+        with self.assertRaises(costume.CostumeError):
+            afs.read("kas01.xpr")
+
+
+class ParseTest(unittest.TestCase):
+    def test_doa2u_objects(self):
+        model = costume.parse_doa2u(build_doa2u([(0, 4, 12), (2, 3, 6)]))
+        self.assertEqual(model.object_count, 2)
+        self.assertEqual(len(model.objects), 2)
+        first, second = model.objects
+        self.assertEqual((first.weights, first.vertex_count, first.index_count), (0, 4, 12))
+        self.assertEqual(len(first.vertices), 4 * 0x20)
+        self.assertEqual(len(first.indices), 24)
+        self.assertEqual((second.weights, second.vertex_count), (2, 3))
+        self.assertEqual(len(second.vertices), 3 * 0x28)
+
+    def test_doa3_split_and_interleaving(self):
+        model = costume.parse_doa3(build_doa3([(4, 12), (2, 6)]))
+        first, second = model.objects
+        self.assertEqual(first.split, (4, 0))
+        self.assertEqual(first.vertex_count, 4)
+        self.assertEqual(first.record_end, first.index_offset)
+        self.assertGreaterEqual(second.record_start, first.index_offset + 2 * first.index_count)
+
+    def test_rejects_a_record_without_its_tag(self):
+        bank = bytearray(build_doa3([(4, 12)]))
+        bank[0x140:0x144] = b"XXX\0"
+        with self.assertRaises(costume.CostumeError):
+            costume.parse_doa3(bytes(bank))
+
+
+class RepackTest(unittest.TestCase):
+    def test_drops_explicit_weights(self):
+        vertex = bytearray()
+        vertex += struct.pack("<3f", 1.0, 2.0, 3.0)
+        vertex += struct.pack("<2f", 0.25, 0.75)
+        vertex += struct.pack("<3f", 0.0, 1.0, 0.0)
+        vertex += struct.pack("<2f", 0.5, 0.5)
+        packed = costume._repack_vertices(bytes(vertex), 2)
+        self.assertEqual(len(packed), costume.DOA3_VERTEX_STRIDE)
+        self.assertEqual(struct.unpack_from("<3f", packed, 0), (1.0, 2.0, 3.0))
+        self.assertEqual(struct.unpack_from("<3f", packed, 12), (0.0, 1.0, 0.0))
+        self.assertEqual(struct.unpack_from("<2f", packed, 24), (0.5, 0.5))
+
+
+class ConvertTest(unittest.TestCase):
+    def test_places_geometry_and_updates_records(self):
+        source = build_doa2u([(0, 4, 12), (1, 2, 3)])
+        base = build_doa3([(10, 30), (6, 18)])
+        converted, report = costume.convert(source, base)
+        self.assertEqual(report["objects"], 2)
+        self.assertEqual(report["placed"], 2)
+        model = costume.parse_doa3(converted)
+        counts = sorted(obj.vertex_count for obj in model.objects)
+        self.assertEqual(counts, [2, 4])
+        for obj in model.objects:
+            self.assertEqual(obj.split, (obj.vertex_count, 0))
+            self.assertEqual(len(obj.vertices), obj.vertex_count * 0x20)
+            self.assertEqual(len(obj.indices), 2 * obj.index_count)
+            for value in struct.unpack(f"<{obj.index_count}H", obj.indices):
+                self.assertLess(value, obj.vertex_count)
+
+    def test_leaves_a_too_large_object_out(self):
+        source = build_doa2u([(0, 12, 36)])
+        base = build_doa3([(4, 12)])
+        converted, report = costume.convert(source, base)
+        self.assertEqual(report["placed"], 0)
+        self.assertEqual(converted, base)
+
+    def test_does_not_write_into_a_neighbouring_record(self):
+        source = build_doa2u([(0, 4, 12), (0, 4, 12)])
+        base = build_doa3([(8, 24), (8, 24)])
+        converted, _ = costume.convert(source, base)
+        model = costume.parse_doa3(converted)
+        for obj in model.objects:
+            self.assertEqual(obj.index_offset - obj.record_start, 0x60)
+
+    def test_geometry_only_keeps_counts_and_replaces_vertices(self):
+        source = build_doa2u([(0, 4, 12), (1, 2, 3)])
+        base = build_doa3([(6, 18), (5, 15)])
+        before = costume.parse_doa3(base)
+        converted, report = costume.convert(source, base, geometry_only=True)
+        after = costume.parse_doa3(converted)
+        self.assertEqual(report["placed"], 2)
+        for old, new in zip(before.objects, after.objects):
+            self.assertEqual((old.vertex_count, old.index_count, old.split),
+                             (new.vertex_count, new.index_count, new.split))
+            self.assertEqual(old.vertex_offset, new.vertex_offset)
+        first = costume.parse_doa2u(source).objects[0]
+        self.assertEqual(after.objects[0].vertices[:4 * 0x20], first.vertices)
+        # The reference object keeps its own vertices past the converted ones.
+        self.assertEqual(after.objects[0].vertices[4 * 0x20:],
+                         before.objects[0].vertices[4 * 0x20:])
+
+
+if __name__ == "__main__":
+    unittest.main()
