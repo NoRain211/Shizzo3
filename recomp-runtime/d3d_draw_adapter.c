@@ -3103,7 +3103,9 @@ static void costume_probe(uint32_t count, uint32_t index_data, uint32_t stride,
     uint32_t bank = 0u;
     float score = 0.0f;
     const int bone = part_bone_match(matrix, &bank, &score);
-    if (bone < 0 || score < 0.999f) return;
+    /* Logged at any score: a part drawn with a blended matrix still names its
+       nearest bone, and the score says how far it is from a plain bone draw. */
+    if (bone < 0) return;
 
     uint32_t low = 0xffffu, high = 0u, bad = 0u, first_bad = 0xffffffffu;
     for (uint32_t i = 0u; i < count; ++i) {
@@ -3127,13 +3129,28 @@ static void costume_probe(uint32_t count, uint32_t index_data, uint32_t stride,
     ++lines;
     const float *p = first_bad != 0xffffffffu ? (const float *)(const void *)guest_span(
         vertex_data + first_bad * stride, 12u) : NULL;
+    /* The part's own offset from its bone, in the bone's frame: WORLD is the
+       part offset times the bone matrix (row vectors), so offset = (world_t -
+       bone_t) * R_bone^T, with the bone's rows normalised against any scale. */
+    float bone_m[16];
+    memcpy(bone_m, recomp_memory_u32(part_bone_bank_base[bank] + (uint32_t)bone * 0x40u),
+        sizeof bone_m);
+    float part[3];
+    for (uint32_t row = 0u; row < 3u; ++row) {
+        const float *axis = &bone_m[row * 4u];
+        const float length = sqrtf(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+        float dot = 0.0f;
+        for (uint32_t lane = 0u; lane < 3u; ++lane)
+            dot += (matrix[12u + lane] - bone_m[12u + lane]) * axis[lane];
+        part[row] = length > 1e-6f ? dot / (length * length) : 0.0f;
+    }
     fprintf(stderr,
         "recomp costume-probe: swap=%" PRIu32 " fighter=%" PRIu32 " bone=%d idx=0x%08" PRIx32
         " vtx=0x%08" PRIx32 " count=%" PRIu32 " range=%" PRIu32 "..%" PRIu32 " bad=%" PRIu32
-        " first-bad=%" PRId32 " p=%g,%g,%g\n",
+        " first-bad=%" PRId32 " p=%g,%g,%g part=%.4f,%.4f,%.4f score=%.4f\n",
         recomp_d3d_frame_adapter_swap_counter(), bank, bone, index_data, vertex_data, count,
         low, high, bad, first_bad == 0xffffffffu ? -1 : (int32_t)first_bad,
-        p ? p[0] : 0.0f, p ? p[1] : 0.0f, p ? p[2] : 0.0f);
+        p ? p[0] : 0.0f, p ? p[1] : 0.0f, p ? p[2] : 0.0f, part[0], part[1], part[2], score);
     /* A part never has 8192 vertices: such an index was written over after load.
        Its address is what RECOMP_WATCH needs to name the writer. */
     uint32_t reported = 0u;
