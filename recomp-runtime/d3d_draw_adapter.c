@@ -3083,6 +3083,9 @@ static void part_bone_log(uint32_t primitive, uint32_t count, uint32_t index_dat
    from the part's origin). Compare the addresses with the kernel's NtReadFile
    lines for t:\kasNN.xpr to see which part of the bank a draw reads. One line
    per distinct (index address, vertex address, count, bad or not). */
+/* The costume-select screen loads a costume's .xpr here (2 MiB). */
+#define COSTUME_SELECT_BUFFER 0x824d8000u
+
 static void costume_probe(uint32_t count, uint32_t index_data, uint32_t stride,
     uint32_t vertex_data, const uint16_t *indices)
 {
@@ -3096,16 +3099,33 @@ static void costume_probe(uint32_t count, uint32_t index_data, uint32_t stride,
         const char *setting = getenv("RECOMP_COSTUME_PROBE");
         enabled = setting != NULL && *setting == '1';
     }
-    if (!enabled || lines >= PROBE_LINES || stride != 0x20u || count == 0u) return;
+    if (!enabled || lines >= PROBE_LINES || count == 0u) return;
+    /* Every draw from the costume-select load buffer (where the fight also
+       reads the bank) is logged, whatever its matrix: blended parts match no
+       bone. The seen table clears every 600 presents so later frames log too. */
+    const bool in_bank = vertex_data - (COSTUME_SELECT_BUFFER & 0x0fffffffu) < 0x200000u;
+    static uint32_t cleared_at;
+    const uint32_t swap = recomp_d3d_frame_adapter_swap_counter();
+    if (swap - cleared_at >= 600u) {
+        seen_count = 0u;
+        cleared_at = swap;
+    }
+    if (stride != 0x20u && !in_bank) return;
     const uint32_t device = *recomp_memory_u32(D3D_DEVICE_GLOBAL);
     float matrix[16];
     if (device == 0u || !read_transform(device, D3D_TRANSFORM_WORLD, matrix)) return;
     uint32_t bank = 0u;
     float score = 0.0f;
-    const int bone = part_bone_match(matrix, &bank, &score);
+    int bone = part_bone_match(matrix, &bank, &score);
     /* Logged at any score: a part drawn with a blended matrix still names its
        nearest bone, and the score says how far it is from a plain bone draw. */
-    if (bone < 0) return;
+    if (bone < 0 && !in_bank) {
+        /* A part drawn with a matrix that matches no bone: kept when its first
+           vertex is character-local (stage geometry sits in world units). */
+        const float *v = (const float *)(const void *)guest_span(vertex_data + indices[0] * stride, 12u);
+        if (v == NULL || !(fabsf(v[0]) < 2.0f && fabsf(v[1]) < 2.0f && fabsf(v[2]) < 2.0f)) return;
+    }
+    if (bone < 0) bone = 0;
 
     uint32_t low = 0xffffu, high = 0u, bad = 0u, first_bad = 0xffffffffu;
     for (uint32_t i = 0u; i < count; ++i) {
@@ -3147,10 +3167,19 @@ static void costume_probe(uint32_t count, uint32_t index_data, uint32_t stride,
     fprintf(stderr,
         "recomp costume-probe: swap=%" PRIu32 " fighter=%" PRIu32 " bone=%d idx=0x%08" PRIx32
         " vtx=0x%08" PRIx32 " count=%" PRIu32 " range=%" PRIu32 "..%" PRIu32 " bad=%" PRIu32
-        " first-bad=%" PRId32 " p=%g,%g,%g part=%.4f,%.4f,%.4f score=%.4f\n",
-        recomp_d3d_frame_adapter_swap_counter(), bank, bone, index_data, vertex_data, count,
+        " first-bad=%" PRId32 " p=%g,%g,%g part=%.4f,%.4f,%.4f score=%.4f"
+        " in-bank=%d stride=%" PRIu32 " world-t=%g,%g,%g"
+        " i=%u,%u,%u,%u,%u,%u,%u,%u\n",
+        swap, bank, bone, index_data, vertex_data, count,
         low, high, bad, first_bad == 0xffffffffu ? -1 : (int32_t)first_bad,
-        p ? p[0] : 0.0f, p ? p[1] : 0.0f, p ? p[2] : 0.0f, part[0], part[1], part[2], score);
+        p ? p[0] : 0.0f, p ? p[1] : 0.0f, p ? p[2] : 0.0f, part[0], part[1], part[2], score,
+        in_bank ? 1 : 0, stride, matrix[12], matrix[13], matrix[14],
+        /* The first indices name the draw's object even after the game copies
+           its buffers: they match a run of that object's index list. */
+        count > 0u ? indices[0] : 0u, count > 1u ? indices[1] : 0u,
+        count > 2u ? indices[2] : 0u, count > 3u ? indices[3] : 0u,
+        count > 4u ? indices[4] : 0u, count > 5u ? indices[5] : 0u,
+        count > 6u ? indices[6] : 0u, count > 7u ? indices[7] : 0u);
     /* A part never has 8192 vertices: such an index was written over after load.
        Its address is what RECOMP_WATCH needs to name the writer. */
     uint32_t reported = 0u;
