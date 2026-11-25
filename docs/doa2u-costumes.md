@@ -1,13 +1,13 @@
 # DOA2U costumes in DOA3
 
-Status: prototype that draws a whole costume. A Dead or Alive Ultimate costume
-is read from the player's own DOA2U disc, decrypted, and its geometry is laid
-into a DOA3 costume file by the bone each part follows, so Kasumi's `kas00`
-fights as one model in DOA3 (see [In game](#in-game)). The companion `.cat` has
-no DOA3 equivalent here, so the DOA3 costume's skeleton, materials and draw plan
-are kept and only vertices move; the DOA2U soft-body section is carried over as
-it is ([physics](doa2u-physics.md)). Nothing from either disc is tracked in this
-repository: `tools/doa2u_costume.py` reads the disc at run time.
+Status: prototype. Kasumi's `kas00`, picked as costume 4 in Versus, draws as a
+whole body in the fight (see [What the fight reads](#what-the-fight-reads)), but
+with `kasA0`'s textures and one material per part, so its colours are wrong. A
+Dead or Alive Ultimate costume is read from the player's own DOA2U disc,
+decrypted, and its geometry is laid into a DOA3 costume file by the bone each
+part follows. The DOA3 costume's skeleton, cat and draw plan are kept. Nothing
+from either disc is tracked in this repository: `tools/doa2u_costume.py` reads
+the disc at run time.
 
 ## The disc
 
@@ -301,6 +301,59 @@ reach a Story Mode fight draw the disc's own Kasumi (the run opens
 Versus by hand.
 
 
+## What the fight reads
+
+These were found from the game code and from `RECOMP_COSTUME_PROBE` runs of
+costume 4 in Versus. Some earlier text in this document predates them.
+
+**A part is drawn from the list after its record.** The part drawer
+(`FUN_00157700`) walks the record's material blocks from `+0x60`. A block is
+`[0x80000000][dword count]`, a 0x70-byte material whose word at `+0x68` is the
+stage count `S`, `S` 16-byte texture stages, a group of strip commands and one
+spare zero word: `29 + 4S + 4n` dwords. The last word of the last stage is the
+group's command count `n`, and the word after it picks one of four
+vertex/index buffer pairs in the record (`+0x14`/`+0x1c` to `+0x44`/`+0x4c`).
+A command is `(size, start, triangles, next)`: the game draws the whole group
+as one strip from the index list, and reads each command's cull and parity
+word from the next command's slot. The record ends with `0, 0x12345678`. The
+index list sits right after that trailer; the record's `+0x1c` pointer is only
+used by the costume-select preview. `kasA0`'s part bounding sphere is at
+`+0x50`, and the draw is gated on it (`FUN_00155e70`).
+
+So the converter rewrites every record with its own list after it, cuts the
+converted strip into commands of at most 60 triangles, and puts them all in
+the first material block. The header grows by a 4 KiB multiple, and the vertex
+data, the resource table entries and the cat's vertex offsets move with it.
+A costume whose header grows, rebuilt from `kasA0`'s own geometry, draws whole.
+
+**The cat has four sections.** The header words at 4, 8, 0xc and 0x10 start
+them (`0x14`, `0x400`, `0x7280`, `0x47ed8` in `kasA0.cat`):
+
+| Section | Holds |
+|---|---|
+| 0 | the part table; emptying it hides every part that blends two bones (torso, head, hips, hands) |
+| 1 | the soft-body table ([physics](doa2u-physics.md)): `(kind, offset)` entries, then the records, which name model vertices by absolute `.xpr` offset |
+| 2 | packed 16-bit data; many short pairs look like vertex offsets (`0x50000` is 5 and 0) but are not |
+| 3 | face morphs: lists of head vertex indices with base positions and deltas, which `FUN_00048300` writes into the head's vertex buffer |
+
+Only section 1 holds vertex offsets, so only section 1 moves when the vertex
+data moves. Moving section 2's look-alikes corrupted the face morphs and
+crashed the fight. `--drop-physics` replaces section 1 with an empty table.
+
+**The parts pair by shape, not only by bone.** Both models hold the same
+sets in the same order: three tiny parts (12, 8 and 4 vertices), the two eyes
+on bones 15 and 16, a low-detail body (DOA3 39-53, DOA2U 59-73) and fifteen
+volumes about 1.0 across (DOA3 54-68, DOA2U 44-58). `KASUMI.pairs` pins those
+slots to their objects. By bone alone, the volumes landed in body slots and
+drew as giant spikes.
+
+**DOA2U limbs use other local axes.** Slot 0 is the head (bone 0). The
+forearm, thigh, shin and foot bones (4, 6, 7, 8 and 10, 12, 13, 14) have other
+local axes in DOA2U, so those limbs drew turned 90 degrees. `KASUMI.frames`
+turns each slot's positions and normals by a rotation fitted over the 24 axis
+rotations against the low-detail body; every right-side frame is its left one
+mirrored. DOA2U objects 4 and 7 are the thighs.
+
 ## Runtime bone binding
 
 Neither file names a bone for an object; the pairing is built while the model
@@ -405,26 +458,17 @@ Bones 15-22 hold no geometry on either side in these two costumes.
 
 ## What is missing
 
-- The inferred table entries. The hook skips the four weighted objects (4, 6,
-  7, 9) and the game deforms the hair and ribbon pieces before drawing them, so
-  neither the index values nor the positions name their object. They, and the
-  DOA3 slots the earlier capture missed, take the bone of whatever they overlap
-  at 2 cm. Every one of those is a guess; the weakest are the entries whose
-  overlap was under 0.2: `kas00` objects 4, 7, 52, 58, 65, 66, 71 and 72.
-- The DOA2U cat itself: bone order, draw bytecode, cloth. `apa\0`/`apv\0`
-  blocks (`FUN_000602f0`) and the section A pair list (`FUN_0005b9f0`) are the
-  entry points; the rest of the payload is packed and not yet decoded.
-- The DOA3 material block's tail (`[0x80][word][2][0]`) is not understood. It is
-  copied from the reference object, so a DOA2U mesh with more vertices than the
-  reference object can leave the block understating the object.
-- Explicit vertex weights are dropped, so a loaded mesh is rigid where DOA2U
-  skinned it: elbows, knees and joints would not bend.
-- Only `kas00` was tried, and it went in as the save folder's `kasA0` because
-  Story Mode always loads that slot. The game never opened `kas04` in the runs
-  that reached a fight, so costume 4 itself is still unproven; the main menu's
-  Versus mode is where a costume can be picked, and the scripted input here
-  cannot reach it.
-
-The next step is a DOA2U cat reader for its section A pair list, so the weighted
-and deformed objects can be bound from the file instead of by overlap, then a
-real `.cat` conversion for the skeleton itself.
+- Textures and materials. The bank keeps `kasA0`'s textures, which do not fit
+  DOA2U's UVs (the face repeats across the head), and every part draws with its
+  first material block only.
+- `kasA0`'s ponytail still draws: it is the record the object table skips
+  (`0x144`, drawn on bone 1).
+- The neck shatters: the soft-body records still weld onto `kasA0`'s vertex
+  positions, and section 3's face morphs write `kasA0`'s face vertex indices
+  into the DOA2U head.
+- Physics is dropped, so nothing swings.
+- Explicit vertex weights are dropped, so a part is rigid where DOA2U skinned
+  it.
+- The DOA2U bones of objects 6, 9, 14, 41, 42 and the thin strands (24, 25, 36,
+  37) are guesses: they are cloth and ribbons DOA2U's physics moves.
+- Only `kas00` was tried.
