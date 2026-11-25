@@ -451,14 +451,16 @@ class BonePlacementTest(unittest.TestCase):
 
 
 class PhysicsSectionTest(unittest.TestCase):
-    def test_attaching_points_header_word_one_at_the_section(self):
+    def test_attaching_points_the_section_one_word_at_the_section(self):
         base = bytearray(0x40)
-        struct.pack_into("<IIIII", base, 0, 1, 16, 32, 48, 56)
+        struct.pack_into("<IIIII", base, 0, 1, 20, 32, 48, 56)
         section = b"\xff\0\0\0\0\0\0\0"
         cat = costume.attach_physics(bytes(base), section)
-        self.assertEqual(struct.unpack_from("<I", cat, 4)[0], 0x40)
-        self.assertEqual(cat[:4], bytes(base)[:4])
-        self.assertEqual(cat[8:0x0c], bytes(base)[8:0x0c])
+        # Section 1 (the soft-body table) starts at the header word at 8; the
+        # word at 4 is section 0, the part table, and must stay.
+        self.assertEqual(struct.unpack_from("<I", cat, 8)[0], 0x40)
+        self.assertEqual(cat[:8], bytes(base)[:8])
+        self.assertEqual(cat[0x0c:0x40], bytes(base)[0x0c:0x40])
         self.assertEqual(cat[0x40:], section)
 
     def test_an_empty_section_drops_every_record(self):

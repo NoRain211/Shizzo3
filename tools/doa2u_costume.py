@@ -1154,12 +1154,14 @@ def attach_physics(base_cat: bytes, section: bytes) -> bytes:
 
     The sections already in the file keep their offsets, so nothing inside them
     has to move: section 1 is the soft-body table both games read, and every
-    pointer in it is relative to the section's own start.
+    pointer in it is relative to the section's own start.  Section 1 starts at
+    the header word at 8; the word at 4 starts section 0, the part table, and
+    emptying that hides every blended part.
     """
     cat = bytearray(base_cat)
     offset = len(cat) + (-len(cat) % 4)
     cat += b"\0" * (offset - len(cat))
-    struct.pack_into("<I", cat, 4, offset)
+    struct.pack_into("<I", cat, 8, offset)
     return bytes(cat) + section
 
 
