@@ -1229,6 +1229,22 @@ def empty_physics_section() -> bytes:
     return struct.pack("<b3xI", -1, 0)
 
 
+def drop_face_animation(cat: bytes) -> bytes:
+    """Switch off a DOA3 costume cat's face and joint callbacks.
+
+    Section 2 (header word 0xc) is a ``LNK\\0`` block whose word at 0x10 names
+    a table: an entry count, then one data offset per callback.
+    ``FUN_0004b920`` enables callback ``i`` of the 13 at ``0x2fd110`` when entry
+    ``i + 1`` is not negative; their apply functions (``0x49b30`` and
+    ``FUN_00048300``) write positions into the reference model's vertices by
+    index, which tears a converted head apart.  A count of 0 enables none.
+    """
+    out = bytearray(cat)
+    section = _u32(out, 0x0C)
+    table = section + _u32(out, section + 0x10) if out[section:section + 4] == b"LNK\0" else section
+    struct.pack_into("<I", out, table, 0)
+    return bytes(out)
+
 
 def find_costume(disc: Path, name: str) -> tuple[bytes, bytes]:
     """Read and decrypt one costume from a DOA2U disc folder."""
@@ -1306,7 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.out:
         parser.error("--out is required unless --report")
-    base_cat = args.base_cat.read_bytes() if args.base_cat else None
+    # Every conversion puts a DOA2U head over the reference's.
+    base_cat = drop_face_animation(args.base_cat.read_bytes()) if args.base_cat else None
     converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
                                 grow=not args.no_grow)
     args.out.mkdir(parents=True, exist_ok=True)

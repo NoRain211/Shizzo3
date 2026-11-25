@@ -146,6 +146,10 @@
   ],
   "byte_literal_exceptions": [
     {
+      "sha256": "bc37fdac71226f5691f387f3b098a3cc9269f7e125396baf78267d4f9e7b1066",
+      "reason": "The four-byte LNK block tag that tools/doa2u_costume.py checks, written into a synthetic cat by test_doa2u_costume.py's face-animation test."
+    },
+    {
       "sha256": "3678064993b9a107c5cd38e2cd987029c88ad69b623c1d0e77efb39613a22e4a",
       "reason": "The default matchmaker's host:port XORed with 0x5a in netplay_menu.cpp; the runner's own server setting, not retail data."
     },

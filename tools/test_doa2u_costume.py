@@ -502,6 +502,16 @@ class PhysicsSectionTest(unittest.TestCase):
     def test_an_empty_section_drops_every_record(self):
         self.assertEqual(costume.empty_physics_section(), b"\xff\0\0\0\0\0\0\0")
 
+    def test_dropping_face_animation_empties_the_callback_table(self):
+        cat = bytearray(0x60)
+        struct.pack_into("<5I", cat, 0, 1, 0x14, 0x18, 0x20, 0x58)
+        cat[0x20:0x24] = b"LNK\0"
+        struct.pack_into("<I", cat, 0x30, 0x20)
+        struct.pack_into("<3i", cat, 0x40, 2, 0x28, -1)
+        dropped = costume.drop_face_animation(bytes(cat))
+        self.assertEqual(u32(dropped, 0x40), 0)
+        self.assertEqual(dropped[:0x40], bytes(cat)[:0x40])
+        self.assertEqual(dropped[0x44:], bytes(cat)[0x44:])
 
 
 class GrowthTest(unittest.TestCase):

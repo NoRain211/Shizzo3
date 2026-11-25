@@ -2,8 +2,8 @@
 
 Status: prototype. Kasumi's `kas00`, picked as costume 4 in Versus, draws as a
 whole body in the fight with its own textures and materials (see [What the
-fight reads](#what-the-fight-reads)); the head is still torn (see [What is
-missing](#what-is-missing)). A Dead or Alive Ultimate costume is read
+fight reads](#what-the-fight-reads)), but with a still face and small gaps
+at the joints (see [What is missing](#what-is-missing)). A Dead or Alive Ultimate costume is read
 from the player's own DOA2U disc, decrypted, and its geometry, materials and
 textures are laid into a DOA3 costume file by the bone each part follows. The
 DOA3 costume's skeleton and cat are kept. Nothing
@@ -212,6 +212,8 @@ for `--name` is used, and `--write-tables` dumps the one a run used. `--physics`
 appends the DOA2U soft-body section to the DOA3 cat and rewrites the strand
 matrix slots through the same bone map ([physics](doa2u-physics.md));
 `--drop-physics` instead empties the reference costume's soft-body table.
+Every written cat has section 2's face and joint callbacks switched off (see
+[What the fight reads](#what-the-fight-reads)).
 
 Each DOA2U object goes into the reference slot whose bone it follows, so the
 reference costume's cat and skeleton stay valid. By default the slots grow and
@@ -348,12 +350,25 @@ them (`0x14`, `0x400`, `0x7280`, `0x47ed8` in `kasA0.cat`):
 |---|---|
 | 0 | the part table; emptying it hides every part that blends two bones (torso, head, hips, hands) |
 | 1 | the soft-body table ([physics](doa2u-physics.md)): `(kind, offset)` entries, then the records, which name model vertices by absolute `.xpr` offset |
-| 2 | packed 16-bit data; many short pairs look like vertex offsets (`0x50000` is 5 and 0) but are not |
-| 3 | face morphs: lists of head vertex indices with base positions and deltas, which `FUN_00048300` writes into the head's vertex buffer |
+| 2 | a `LNK\0` block for the face and joint callbacks (below); its packed 16-bit data has many short pairs that look like vertex offsets (`0x50000` is 5 and 0) but are not |
+| 3 | item records (`FUN_0004f4b9`) the limbs bind through: unlinking it (header word 0 at 0x10) left the hands, forearms and shins floating |
 
 Only section 1 holds vertex offsets. Shifting section 2's look-alikes with
-them corrupted the face morphs and crashed the fight. `--drop-physics` replaces
+them corrupted the face data and crashed the fight. `--drop-physics` replaces
 section 1 with an empty table.
+
+**Section 2 moves the face and joints by kasA0's vertex numbers.** The
+`LNK\0` block's word at 0x10 names a table: an entry count, then one data
+offset per callback. `FUN_0004b920` enables callback `i` of the 13 at
+`0x2fd110` (each `[init, update, ?, apply, param]`) when entry `i + 1` is not
+negative; `kasA0` enables 0, 2, 3, 5, 6, 7 and 8. The apply functions write
+vertex positions into one of the blended parts by index: callback 3 (`0x49b30`)
+takes a list of `[n, n vertex indices]` groups, base positions and deltas from
+its entry and passes them to `FUN_00048300` (or `FUN_00048190` to reset). With
+the DOA2U head in slot 4 (kasA0's head and hair), those writes tore the face
+and chest apart; a write watch on a face vertex named `0x49b30`. The converter
+writes the table's count as 0, so none of the callbacks start and the face
+keeps its modelled expression.
 
 **The parts pair by shape, not only by bone.** Both models hold the same
 sets in the same order: three tiny parts (12, 8 and 4 vertices), the two eyes
@@ -476,8 +491,9 @@ Bones 15-22 hold no geometry on either side in these two costumes.
 
 ## What is missing
 
-- The head and chest tear: something still writes `kasA0`'s vertex positions
-  into the DOA2U head.
+- The face does not animate (no blinking, mouth or expressions): section 2's
+  callbacks are off, since their data indexes `kasA0`'s vertices.
+- Skin shows through at the shoulders and wrists.
 - The volumes (DOA2U 44-58) are not drawn; the part table that would blend them
   is `kasA0`'s.
 - DOA2U's cull bits are not carried, so every part draws both sides.
