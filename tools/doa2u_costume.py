@@ -22,7 +22,7 @@ import json
 import math
 import struct
 import sys
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 MASK32 = 0xFFFFFFFF
@@ -521,10 +521,10 @@ class BoneTables:
     #: DOA3 bone -> 3x3 rotation (rows) from the DOA2U bone's local axes to the
     #: DOA3 bone's; a bone not listed shares its axes.
     frames: dict[int, list[list[int]]] = field(default_factory=dict)
-    #: Weighted DOA2U object -> (parent DOA3 bone, joint offset): the object
-    #: sits in its own bone's space with weight 1 on that bone and 0 on the
-    #: parent, whose space is the offset away along -y. See :func:`split_joint`.
-    joins: dict[int, tuple[int, float]] = field(default_factory=dict)
+    #: DOA3 slot -> (DOA2U object paired last into it, joint length): the
+    #: object's vertices on the parent's side are rewritten from the parent
+    #: every frame. See :func:`weld_joints`.
+    welds: dict[int, tuple[int, float]] = field(default_factory=dict)
 
     def bone_for(self, object_index: int) -> int | None:
         """The DOA3 bone a DOA2U object belongs to, or None if unmapped."""
@@ -541,7 +541,7 @@ class BoneTables:
             bones={int(k): int(v) for k, v in data["bones"].items()},
             pairs={int(k): [int(n) for n in v] for k, v in data.get("pairs", {}).items()},
             frames={int(k): v for k, v in data.get("frames", {}).items()},
-            joins={int(k): (int(v[0]), float(v[1])) for k, v in data.get("joins", {}).items()},
+            welds={int(k): (int(v[0]), float(v[1])) for k, v in data.get("welds", {}).items()},
         )
 
 
@@ -592,6 +592,9 @@ KASUMI = BoneTables(
         1: [11], 2: [12], 3: [13],
         # The eyes (242 vertices, 0.02 across) on the eye bones 15 and 16.
         11: [1], 26: [2],
+        # Each knee cap after its shin and each elbow piece after its forearm,
+        # where the slot's weld item reaches it.
+        17: [26, 6], 32: [38, 9], 10: [22, 20], 25: [34, 32],
         # The low-detail body: hip, torso, chest, then arm, forearm, hand,
         # thigh, shin and foot for each side (bones 0-14).
         **{39 + k: [59 + k] for k in range(15)},
@@ -602,10 +605,9 @@ KASUMI = BoneTables(
         # bone alone they landed in body slots and drew as giant spikes.
         **{54 + k: [] for k in range(15)},
     },
-    # The knee caps' tops follow the thighs (bones 6 and 12). The knee is 0.4033
-    # down the thigh: the shin's translation in the thigh's space, read from a
-    # fight capture's world matrices.
-    joins={6: (6, 0.4033), 9: (12, 0.4033)},
+    # The knee caps' tops follow the thighs and the elbow pieces' tops the upper
+    # arms, 0.4033 and 0.2397 from the parent, as kasA0's own welds place them.
+    welds={17: (6, 0.4033), 32: (9, 0.4033), 10: (20, 0.2397), 25: (32, 0.2397)},
     # Fitted by matching the low-detail body parts (DOA3 39-53, DOA2U 59-73)
     # over the 24 axis rotations; each right-side bone is its left mirrored.
     # Hip, torso, chest, upper arms and hands share their axes. The foot twist
@@ -620,64 +622,6 @@ KASUMI = BoneTables(
 
 #: Built-in tables, by the DOA2U costume name they convert.
 CHARACTER_TABLES: dict[str, BoneTables] = {"kas00": KASUMI}
-
-
-#: Triangles whose mean weight on their own bone is at least this stay with
-#: it, and those at most ``1 - JOIN_OVERLAP`` go to the parent; the band
-#: between is drawn by both, so the seam stays covered as the joint bends.
-JOIN_OVERLAP = 0.1
-
-
-def split_joint(obj: Object, offset: float) -> tuple[Object, Object]:
-    """Split a weighted object into its own bone's piece and its parent's.
-
-    DOA3 draws a costume part with one matrix, so a DOA2U part that blends two
-    bones (a knee cap: weight 1 on the shin at its bottom, 0 at its top) is cut
-    by triangle into two rigid pieces with an overlapping band.  The parent's
-    piece is moved by ``offset`` along -y, into the parent's space; this
-    assumes the two bones share their axes at rest, as the knees' fitted frames
-    do.  Each run of kept triangles becomes a strip command of its own, padded
-    to keep the original winding.
-    """
-    stride = DOA3_VERTEX_STRIDE + 4 * obj.weights
-    weight = [struct.unpack_from("<f", obj.vertices, i * stride + 12)[0]
-              for i in range(obj.vertex_count)]
-    moved = bytearray(obj.vertices)
-    for i in range(obj.vertex_count):
-        y = struct.unpack_from("<f", moved, i * stride + 4)[0]
-        struct.pack_into("<f", moved, i * stride + 4, y - offset)
-
-    def piece(keep, vertices) -> Object:
-        words = []
-        commands = bytearray(obj.material[:DOA2U_COMMANDS - DOA2U_LAYOUT_BLOCKS])
-        for command, start, count in _doa2u_commands(obj):
-            strip = struct.unpack_from(f"<{count}H", obj.indices, 2 * start)
-            runs, run = [], None
-            for t in range(count - 2):
-                mean = sum(weight[v] for v in strip[t:t + 3]) / 3
-                if keep(mean):
-                    run = run or [t, t]
-                    run[1] = t
-                elif run:
-                    runs.append(run)
-                    run = None
-            if run:
-                runs.append(run)
-            for first, last in runs:
-                part = list(strip[first:last + 3])
-                if first % 2:
-                    part.insert(0, part[0])
-                block = bytearray(command)
-                geometry = 0x70 + 16 * _u32(command, 0x64)
-                struct.pack_into("<2I", block, geometry + 4, len(words), len(part) - 2)
-                commands += block
-                words += part
-        return replace(obj, vertices=bytes(vertices), material=bytes(commands),
-                       index_count=len(words),
-                       indices=struct.pack(f"<{len(words)}H", *words))
-
-    return (piece(lambda w: w >= JOIN_OVERLAP, obj.vertices),
-            piece(lambda w: w <= 1 - JOIN_OVERLAP, moved))
 
 
 def _merge_objects(pieces, vertex_room: int, index_room: int):
@@ -1148,10 +1092,6 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
         if bone is None or not obj.vertex_count or not obj.index_count:
             unplaced.append(obj.index)
             continue
-        if obj.index in tables.joins and obj.weights:
-            parent, offset = tables.joins[obj.index]
-            obj, upper = split_joint(obj, offset)
-            objects_by_bone.setdefault(parent, []).append(upper)
         objects_by_bone.setdefault(bone, []).append(obj)
 
     if grow:
@@ -1351,6 +1291,69 @@ def drop_joint_welds(cat: bytes) -> bytes:
     return bytes(out)
 
 
+#: kasA0's shin and forearm weld items turn a child-space point into the
+#: parent's space by this rotation (180 degrees about y) plus the joint length
+#: along z; every full-weight source row of those items fits it exactly.
+WELD_TURN = (-1.0, 1.0, -1.0)
+#: The weld transform data starts with a 160-byte header the routine builds its
+#: matrices from; one 32-byte source row per run follows.
+WELD_HEADER = 160
+
+
+def weld_joints(cat: bytes, xpr: bytes, doa2u_xpr: bytes, tables: BoneTables) -> bytes:
+    """Point the reference's weld items at converted weighted parts.
+
+    Section 3's item for a slot (its byte at +8 is the slot plus one) rewrites
+    vertices of that slot every frame from another bone, as ``kasA0`` closes its
+    knees.  For each ``tables.welds`` slot the item gets a new list: one run per
+    vertex of the object that DOA2U weights mostly to the parent (or, for an
+    unweighted object, that lies on the parent's side of the joint, ``z > 0`` in
+    the child's space, since the parent sits at ``(0, 0, length)`` there), with
+    control ``0x10`` (full weight) and the vertex's position and normal in the
+    parent's space as its source row.  The reference's 160-byte header is kept;
+    the list and data are appended to the file.  Partial-weight controls are not
+    used, so each vertex follows one bone.
+    """
+    out = bytearray(cat)
+    section = _u32(out, 0x10)
+    source = {obj.index: obj for obj in parse_doa2u(doa2u_xpr).objects}
+    slots = {obj.index: obj for obj in parse_doa3(xpr).objects}
+    records = {}
+    for item in range(16):
+        relative = _u32(out, section + 4 * item)
+        if relative == 0:
+            break
+        records[out[section + relative + 8] - 1] = section + relative
+    for slot_index, (number, length) in tables.welds.items():
+        obj, slot, record = source[number], slots[slot_index], records[slot_index]
+        stride = DOA3_VERTEX_STRIDE + 4 * obj.weights
+        first = slot.vertex_count - obj.vertex_count
+        words, rows = [0x10], bytearray()
+        for i in range(obj.vertex_count):
+            offset = (first + i) * DOA3_VERTEX_STRIDE
+            x, y, z, nx, ny, nz = struct.unpack_from("<6f", slot.vertices, offset)
+            if obj.weights:
+                if struct.unpack_from("<f", obj.vertices, i * stride + 12)[0] >= 0.5:
+                    continue
+            elif z <= 0:
+                continue
+            tx, ty, tz = WELD_TURN
+            rows += struct.pack("<8f", tx * x, ty * y, tz * z + length, 1.0,
+                                tx * nx, ty * ny, tz * nz, 0.0)
+            words += [offset, 0xFFFFFFFF]
+        if not rows:
+            continue
+        words += [0xFFFFFFFF, 0]
+        header = bytes(out[section + _u32(out, record + 4):][:WELD_HEADER])
+        out += bytes(-len(out) % 16)
+        data = len(out)
+        out += header + rows
+        listing = len(out)
+        out += struct.pack(f"<{len(words)}I", *words)
+        struct.pack_into("<2I", out, record, listing - section, data - section)
+    return bytes(out)
+
+
 def find_costume(disc: Path, name: str) -> tuple[bytes, bytes]:
     """Read and decrypt one costume from a DOA2U disc folder."""
     archives = [
@@ -1432,6 +1435,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.base_cat else None)
     converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
                                 grow=not args.no_grow)
+    if base_cat is not None and tables is not None and not args.geometry_only:
+        base_cat = weld_joints(base_cat, converted, xpr, tables)
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.as_name or args.name
     (args.out / f"{name}.xpr").write_bytes(converted)

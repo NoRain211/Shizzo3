@@ -385,8 +385,12 @@ position and normal at each destination offset. A control below `0x10` first
 selects that matrix; each following run is a source row's destination offsets,
 then `0xffffffff`. A second `0xffffffff` ends the control's runs, and a zero
 control ends the list. Runs cannot be empty: the writer stores before testing
-the destination terminator. Its transform data has a 128-byte basis followed by
-one 32-byte position/normal source vertex per run.
+the destination terminator. Its transform data has a 160-byte header followed by
+one 32-byte position/normal source vertex per run. Controls below `0x10` blend
+in sixteenths; at `0x10` the source row is the vertex in the parent bone's
+space. In `kasA0`'s shin and forearm items (slots 17, 32, 10 and 25) every
+full-weight row is the destination vertex turned 180 degrees about y and moved
+along z by the joint length: 0.4033 at the knee, 0.2397 at the elbow.
 
 Flag bits `0x10` and `0x20` can additionally use the lists at `+0xc` and
 `+0x10`. Each starts with a source part number, then has a source byte offset
@@ -403,14 +407,17 @@ control word to each item's destination list and clears the two optional
 source flags. It keeps the item records and their matrix offsets, which still
 bind and draw the parts.
 
-**The knee caps are split between thigh and shin.** DOA2U's caps (objects 6
-and 9) are weighted: they sit in their shin's space, origin at the knee, with
-weight 1 on the shin at the bottom ring and 0 at the top. DOA3 draws a costume
-part with one matrix, so `split_joint` cuts each cap by triangle: triangles
-with a mean shin weight of at least 0.1 go to the shin, those of at most 0.9
-to the thigh, moved 0.4033 down the thigh (the shin's translation in the
-thigh's space in a fight capture). The shared band covers most of the seam as
-the knee bends; a small notch still opens at the front of a bent knee.
+**Knees and elbows are welded the way `kasA0` welds them.** DOA2U's knee caps
+(objects 6 and 9) are weighted: they sit in their shin's space, origin at the
+knee, with weight 1 on the shin at the bottom ring and 0 at the top. Its elbow
+pieces (20 and 32) are unweighted and centred on the elbow. Each is paired into
+its shin or forearm slot after the limb, and `weld_joints` gives that slot's
+section 3 item a new list: one full-weight run per vertex weighted mostly to
+the parent, or, unweighted, on the parent's side of the joint (`z > 0` in the
+child's space). The source rows are those vertices in the parent's space; the
+list and data are appended to the cat, keeping the item's header. Each vertex
+follows one bone, so a sharp bend stretches the triangles between them instead
+of opening a gap.
 
 **The parts pair by shape, not only by bone.** Both models hold the same
 sets in the same order: three tiny parts (12, 8 and 4 vertices), the two eyes
@@ -539,8 +546,8 @@ Bones 15-22 hold no geometry on either side in these two costumes.
   is `kasA0`'s.
 - Physics is dropped, so nothing swings.
 - Explicit vertex weights are dropped, so a part is rigid where DOA2U skinned
-  it; the knee caps are split instead and still notch at a bent knee. The
-  elbows show a small step.
+  it; the knee caps and elbow pieces follow one bone per vertex through the
+  welds.
 - The DOA2U bones of objects 6, 9, 14, 41, 42 and the thin strands (24, 25, 36,
   37) are guesses: they are cloth and ribbons DOA2U's physics moves.
 - Only `kas00` was tried.

@@ -4,6 +4,7 @@ import re
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import doa2u_costume as costume
@@ -477,22 +478,31 @@ class BonePlacementTest(unittest.TestCase):
         self.assertEqual(costume.KASUMI.bone_for(6), costume.KASUMI.bone_for(26))
         self.assertEqual(costume.KASUMI.bone_for(9), costume.KASUMI.bone_for(38))
 
-    def test_split_joint_overlaps_and_keeps_winding(self):
-        weights = [1, 1, 1, 0, 0, 0]
-        vertices = b"".join(struct.pack("<3ff3f2f", 0, 0.5, 0, w, 0, 0, 1, 0, 0)
-                            for w in weights)
-        command = bytearray(0x80)
-        struct.pack_into("<2I", command, 0, 0x80000000, 0x80)
-        struct.pack_into("<4I", command, 0x70, 0x20, 0, 4, 0)
-        obj = costume.Object(index=6, weights=1, vertex_count=6, index_count=6,
-                             material=bytes(0x70) + bytes(command), vertices=vertices,
-                             indices=struct.pack("<6H", *range(6)))
-        own, parent = costume.split_joint(obj, 0.4)
-        self.assertEqual(struct.unpack("<5H", own.indices), (0, 1, 2, 3, 4))
-        self.assertEqual(struct.unpack("<6H", parent.indices), (1, 1, 2, 3, 4, 5))
-        self.assertEqual([c[1:] for c in costume._doa2u_commands(parent)], [(0, 6)])
-        self.assertAlmostEqual(struct.unpack_from("<f", parent.vertices, 4)[0], 0.1, places=6)
-        self.assertAlmostEqual(struct.unpack_from("<f", own.vertices, 4)[0], 0.5, places=6)
+    def test_weld_joints_rewrites_the_slot_item(self):
+        # Two vertices: the first weighted to its own bone, the second to the parent.
+        doa2u = costume.Object(index=6, weights=1, vertex_count=2, vertices=(
+            struct.pack("<3ff3f2f", 0, 0, 0, 1.0, 0, 1, 0, 0, 0)
+            + struct.pack("<3ff3f2f", 0, 0, 0, 0.0, 0, 1, 0, 0, 0)))
+        slot_vertices = (bytes(32) * 3 + struct.pack("<3f3f2f", 0.1, 0.2, 0.3, 0, 0, 1, 0, 0)
+                         + struct.pack("<3f3f2f", 0.4, 0.5, 0.06, 1, 0, 0, 0, 0))
+        slot = costume.Object(index=17, vertex_count=5, vertices=slot_vertices)
+        section, record, header = 0x20, 0x40, 0x60
+        cat = bytearray(header + 160)
+        struct.pack_into("<I", cat, 0x10, section)
+        struct.pack_into("<2I", cat, section, record - section, 0)
+        struct.pack_into("<2I", cat, record, 0, header - section)
+        cat[record + 8] = 18
+        cat[header:header + 4] = b"HEAD"
+        tables = costume.BoneTables({}, {}, {}, welds={17: (6, 0.4)})
+        with mock.patch.object(costume, "parse_doa2u", return_value=costume.Model(1, 0, 0, 0, [doa2u])),                 mock.patch.object(costume, "parse_doa3", return_value=costume.Model(1, 0, 0, 0, [slot])):
+            out = costume.weld_joints(bytes(cat), b"", b"", tables)
+        listing, data = (section + u32(out, record), section + u32(out, record + 4))
+        self.assertEqual(out[data:data + 4], b"HEAD")
+        self.assertEqual(struct.unpack_from("<5I", out, listing),
+                         (0x10, 4 * 32, 0xFFFFFFFF, 0xFFFFFFFF, 0))
+        row = struct.unpack_from("<8f", out, data + 160)
+        for got, want in zip(row, (-0.4, 0.5, 0.34, 1, -1, 0, 0, 0)):
+            self.assertAlmostEqual(got, want, places=6)
 
     def test_tables_round_trip_through_json(self):
         with tempfile.TemporaryDirectory() as folder:
