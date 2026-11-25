@@ -2904,6 +2904,168 @@ static uint32_t stream_vertices(uint32_t first, uint32_t stride)
     return data <= UINT32_MAX ? (uint32_t)data : 0u;
 }
 
+/* Debug-only per-part bone log (docs/doa2u-costumes.md).
+
+   No costume file names the bone an object is drawn with: the game builds the
+   pairing at run time. The per-part draw reaches D3DDevice_DrawIndexedVertices
+   with the object's index buffer bound and the part's world matrix already set
+   in WORLD, and each fighter keeps her 23 bone matrices (64 bytes, row-vector)
+   in four consecutive banks. Logging that draw is therefore enough to name both
+   halves of the pair: the index buffer and its first vertices name the object,
+   and the world matrix's rotation names the bone it hangs from.
+
+   RECOMP_PART_BONE_LOG=1 turns it on; with it unset the hook reads one
+   environment variable once and then returns. One line per distinct
+   (object, bone) pair, bounded, plus each fighter's bone bank once.
+   USA 1.0 only: the index-data base below is its address. */
+#if !defined(RECOMP_DOA3_JP_BINDINGS)
+enum { PART_BONE_BANKS = 4, PART_BONE_COUNT = 23, PART_BONE_SEEN = 4096 };
+
+static const uint32_t part_bone_bank_base[PART_BONE_BANKS] = {
+    0x004785d0u, 0x00478b90u, 0x00479150u, 0x00479710u,
+};
+
+static float part_bone_row_score(const float matrix[16], const float bone[16], bool columns)
+{
+    float total = 0.0f;
+    for (uint32_t row = 0u; row < 3u; ++row) {
+        float a[3], b[3], aa = 0.0f, bb = 0.0f, dot = 0.0f;
+        for (uint32_t lane = 0u; lane < 3u; ++lane) {
+            const uint32_t index = columns ? lane * 4u + row : row * 4u + lane;
+            a[lane] = matrix[index];
+            b[lane] = bone[index];
+        }
+        for (uint32_t lane = 0u; lane < 3u; ++lane) {
+            aa += a[lane] * a[lane];
+            bb += b[lane] * b[lane];
+            dot += a[lane] * b[lane];
+        }
+        if (aa > 1e-12f && bb > 1e-12f) total += fabsf(dot) / sqrtf(aa * bb);
+    }
+    return total / 3.0f;
+}
+
+/* The bone whose rotation the part's world matrix carries. The part matrix is
+   the bone matrix times a per-part translation (and sometimes a scale), so the
+   three axis rows point the same way; a scale is normalised away. */
+static int part_bone_match(const float matrix[16], uint32_t *bank_out, float *score_out)
+{
+    int best_bone = -1;
+    uint32_t best_bank = 0u;
+    float best = -1.0f;
+
+    for (uint32_t bank = 0u; bank < PART_BONE_BANKS; ++bank) {
+        for (uint32_t bone = 0u; bone < PART_BONE_COUNT; ++bone) {
+            float candidate[16];
+            const uint32_t address = part_bone_bank_base[bank] + bone * 0x40u;
+            memcpy(candidate, recomp_memory_u32(address), sizeof candidate);
+            float score = part_bone_row_score(matrix, candidate, false);
+            const float column_score = part_bone_row_score(matrix, candidate, true);
+            if (column_score > score) score = column_score;
+            if (score > best) {
+                best = score;
+                best_bone = (int)bone;
+                best_bank = bank;
+            }
+        }
+    }
+    *bank_out = best_bank;
+    *score_out = best;
+    return best_bone;
+}
+
+static void part_bone_log(uint32_t count, uint32_t index_data, uint32_t stride, uint32_t vertex_data)
+{
+    static int enabled = -1;
+    static uint32_t start_frame;
+    static bool banks_logged;
+    static uint32_t seen[PART_BONE_SEEN];
+    static uint32_t seen_count;
+    static uint32_t lines;
+
+    if (enabled < 0) {
+        const char *setting = getenv("RECOMP_PART_BONE_LOG");
+        const char *start = getenv("RECOMP_PART_BONE_START");
+        enabled = setting != NULL && *setting == '1';
+        start_frame = start != NULL ? (uint32_t)strtoul(start, NULL, 0) : 0u;
+    }
+    if (!enabled || lines >= 5000u) return;
+    if (start_frame != 0u && recomp_d3d_frame_adapter_swap_counter() < start_frame) return;
+    /* Fighter parts are 32-byte position/normal/UV vertices. */
+    if (stride != 0x20u) return;
+    const uint32_t index_base = *recomp_memory_u32(0x001c017cu);
+    if (index_base == 0u || index_data < index_base) return;
+    const uint32_t object = (index_data - index_base) >> 1;
+    if (object > 0x3ffffu) return;
+    const uint32_t device = *recomp_memory_u32(D3D_DEVICE_GLOBAL);
+    float matrix[16];
+    if (device == 0u || !read_transform(device, D3D_TRANSFORM_WORLD, matrix)) return;
+    /* Screen-space and stage draws carry an identity world matrix. */
+    if (fabsf(matrix[0] - 1.0f) < 1e-6f && fabsf(matrix[5] - 1.0f) < 1e-6f &&
+        fabsf(matrix[10] - 1.0f) < 1e-6f && fabsf(matrix[12]) < 1e-6f &&
+        fabsf(matrix[13]) < 1e-6f && fabsf(matrix[14]) < 1e-6f)
+        return;
+
+    if (!banks_logged) {
+        banks_logged = true;
+        for (uint32_t bank = 0u; bank < PART_BONE_BANKS; ++bank) {
+            for (uint32_t bone = 0u; bone < PART_BONE_COUNT; ++bone) {
+                const float *m = (const float *)(const void *)
+                    recomp_memory_u32(part_bone_bank_base[bank] + bone * 0x40u);
+                fprintf(stderr,
+                    "recomp part-bone bank: fighter=%" PRIu32 " bone=%" PRIu32
+                    " m=%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g\n",
+                    bank, bone, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
+                    m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+            }
+        }
+    }
+
+    uint32_t bank = 0u;
+    float score = 0.0f;
+    const int bone = part_bone_match(matrix, &bank, &score);
+    /* A draw that is not a fighter part (stage, effect) has no bone rotation. */
+    if (bone < 0 || score < 0.999f) return;
+    const uint16_t *index = (const uint16_t *)(const void *)guest_span(index_data, 8u);
+    if (index == NULL) return;
+    const uint32_t key = (((count & 0x3ffu) << 20u) | ((uint32_t)index[0] << 8u) |
+        (bank << 4u) | (uint32_t)(bone & 0xfu)) ^ ((uint32_t)index[1] << 12u);
+    for (uint32_t i = 0u; i < seen_count; ++i) {
+        if (seen[i] == key) return;
+    }
+    if (seen_count < PART_BONE_SEEN) seen[seen_count++] = key;
+    ++lines;
+    /* The index list's own values name the object: object records and their
+       index lists are contiguous, and the first eight values differ between
+       body parts even when counts and prefixes repeat. */
+    const uint16_t *last = (const uint16_t *)(const void *)guest_span(
+        index_data + (count >= 4u ? (count - 4u) * 2u : 0u), 8u);
+    if (last == NULL) return;
+    const float *position = (const float *)(const void *)guest_span(vertex_data, 12u);
+    if (position == NULL) return;
+    float corner[4][3];
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const uint32_t at = vertex_data + (uint32_t)index[i] * stride;
+        const float *p = (const float *)(const void *)guest_span(at, 12u);
+        if (p == NULL) return;
+        memcpy(corner[i], p, sizeof corner[i]);
+    }
+    fprintf(stderr,
+        "recomp part-bone: game=doa3 object=0x%" PRIx32 " data=0x%" PRIx32 " count=%" PRIu32
+        " first=%u,%u,%u,%u,%u,%u,%u,%u last=%u,%u,%u,%u"
+        " p=%g,%g,%g|%g,%g,%g|%g,%g,%g|%g,%g,%g fighter=%" PRIu32 " bone=%d score=%.4f"
+        " m=%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g\n",
+        object, index_data, count,
+        index[0], index[1], index[2], index[3], index[4], index[5], index[6], index[7],
+        last[0], last[1], last[2], last[3],
+        corner[0][0], corner[0][1], corner[0][2], corner[1][0], corner[1][1], corner[1][2],
+        corner[2][0], corner[2][1], corner[2][2], corner[3][0], corner[3][1], corner[3][2],
+        bank, bone, score,
+        matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], matrix[6], matrix[7],
+        matrix[8], matrix[9], matrix[10], matrix[11], matrix[12], matrix[13], matrix[14], matrix[15]);
+}
+#endif
+
 static void doa3_draw_indexed_vertices(void)
 {
     uint32_t esp = recomp_runtime.registers.esp;
@@ -2913,8 +3075,13 @@ static void doa3_draw_indexed_vertices(void)
     uint32_t device = *recomp_memory_u32(D3D_DEVICE_GLOBAL);
     uint32_t base = device ? *recomp_memory_u32(device + DOA3_DEVICE_BASE_VERTEX) : 0u;
     const uint8_t *indices = count <= 65536u ? guest_span(data, count * 2u) : NULL;
-    if (indices) submit_doa3_draw(stack_argument(esp, 0u), count,
-        stream_vertices(base, stride), stride, (const uint16_t *)indices);
+    if (indices) {
+#if !defined(RECOMP_DOA3_JP_BINDINGS)
+        part_bone_log(count, data, stride, stream_vertices(base, stride));
+#endif
+        submit_doa3_draw(stack_argument(esp, 0u), count,
+            stream_vertices(base, stride), stride, (const uint16_t *)indices);
+    }
     else report_decline("doa3-indices");
     recomp_runtime.registers.esp = esp + 16u;
 }

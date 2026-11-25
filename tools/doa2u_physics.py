@@ -23,6 +23,8 @@ import struct
 from dataclasses import dataclass
 from typing import Dict, Mapping, Optional, Tuple
 
+import doa2u_costume
+
 __all__ = [
     "ConvertedPhysics",
     "EffectEntry",
@@ -123,58 +125,23 @@ class ConvertedPhysics:
 
 
 def _mt19937(seed: int):
-    """Standard MT19937 (init_genrand seeding, standard tempering)."""
-    state = [0] * 624
-    state[0] = seed & 0xFFFFFFFF
-    for i in range(1, 624):
-        previous = state[i - 1]
-        state[i] = (1812433253 * (previous ^ (previous >> 30)) + i) & 0xFFFFFFFF
-    index = 624
+    """The stream, kept for callers that build a ciphertext (one generator)."""
+    generator = doa2u_costume.MT19937(seed)
     while True:
-        if index >= 624:
-            for i in range(624):
-                y = (state[i] & 0x80000000) | (state[(i + 1) % 624] & 0x7FFFFFFF)
-                state[i] = state[(i + 397) % 624] ^ (y >> 1)
-                if y & 1:
-                    state[i] ^= 0x9908B0DF
-            index = 0
-        y = state[index]
-        index += 1
-        y ^= y >> 11
-        y ^= (y << 7) & 0x9D2C5680
-        y ^= (y << 15) & 0xEFC60000
-        y ^= y >> 18
-        yield y & 0xFFFFFFFF
+        yield generator.next_u32()
 
 
 def decrypt_cat(data: bytes) -> bytes:
     """Return the plaintext of a DOA2U costume ``.cat``.
 
-    The game decrypts the file from offset 20 in place (DOA2.xbe ``0x289de0``):
-    the MT19937 stream is seeded with the version word XOR 0x20, the version
-    word becomes 0x20, and each following 32-bit word is XORed with a key word
-    plus 0x31415926.  The byte count is the first nonzero of the four section
-    offsets, read from the last one backwards.
+    The reader lives in :mod:`doa2u_costume` (DOA2.xbe ``0x289de0``): the
+    MT19937 stream is seeded with the version word XOR 0x20, the version word
+    becomes 0x20, and each following 32-bit word is XORed with a key word plus
+    0x31415926.  A plaintext DOA3-generation cat comes back unchanged.
     """
     if len(data) < 20:
         raise PhysicsError("costume .cat shorter than its header")
-    plain = bytearray(data)
-    version = struct.unpack_from("<I", plain, 0)[0]
-    stream = _mt19937(version ^ 0x20)
-    size = 0
-    for position in (16, 12, 8, 4):
-        value = struct.unpack_from("<I", plain, position)[0]
-        if value:
-            size = value
-            break
-    struct.pack_into("<I", plain, 0, DOA2U_CAT_VERSION)
-    words = min(size // 4, (len(plain) - 20) // 4)
-    for word in range(words):
-        position = 20 + word * 4
-        key = (next(stream) + 0x31415926) & 0xFFFFFFFF
-        value = struct.unpack_from("<I", plain, position)[0]
-        struct.pack_into("<I", plain, position, value ^ key)
-    return bytes(plain)
+    return doa2u_costume.decrypt_cat(data)
 
 
 def plain_cat(cat: bytes) -> bytes:

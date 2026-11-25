@@ -94,6 +94,10 @@ from a new place; finds a task that waits forever).
 `RECOMP_MUSIC_SHUFFLE` belong to DOAXBV's custom soundtrack, which DOA3
 does not have.
 
+`RECOMP_PART_BONE_LOG=1` logs the object/bone pairing at the per-part draw
+(`docs/doa2u-costumes.md`); `RECOMP_PART_BONE_START=<swap>` starts it at that
+present. The same option is in the DOA2U port.
+
 ## Runner flags
 
 | Flag | Effect |

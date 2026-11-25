@@ -228,17 +228,71 @@ DOA3 cat names objects and bones, so an object's vertex count and split word are
 part of the skeleton binding, not free data. The prototype can only move
 vertices, not objects.
 
+## Runtime bone binding
+
+Neither file names a bone for an object; the pairing is built while the model
+loads. A debug-only hook now logs it at the draw instead of guessing:
+
+| | DOA3 (USA 1.0) | DOA2U |
+|---|---|---|
+| Per-part draw | `D3DDevice_DrawIndexedVertices` `0x001B3940`, rebound in `d3d_draw_adapter.c` | `D3DDevice_DrawIndexedVertices` `0x348450`, rebound in `d3d8_draw_adapter.c` |
+| Index-data base | global `0x001C017C` (set by `D3DDevice_SetIndices`) | global `0x00355054` |
+| Part matrix | WORLD transform (state 6) in the device | vertex-program constants, shadow at `0x00354440` |
+| Bone bank | 4 fighters at `0x004785D0`, stride `0x5C0`, 23 bones of 64 bytes | 4 fighters at `0x00875C20`, stride `0x800`, 32 bones of 64 bytes |
+
+Set `RECOMP_PART_BONE_LOG=1` to enable it (optionally
+`RECOMP_PART_BONE_START=<swap>`), in both ports. It prints one line per
+distinct object/bone pair: the index-data pointer, the index list's first
+eight and last four indices, the first four referenced vertex positions, the
+fighter, the matched bone, the alignment score and the 16 matrix floats. Each
+fighter's bone bank is printed once. The hook reads one environment variable
+and returns when off.
+
+The match compares each part matrix's three axis rows (or columns) with every
+candidate bone's, after normalising scale; a part matrix is the bone matrix
+times a per-part translation, so its rotation is the bone's. In DOA3 the draw
+is a triangle-strip *segment* of an object, so the log's `count` is not the
+object's index count; the object is identified by the index buffer pointer
+and the referenced positions, not by the count.
+
+### What was observed in DOA3
+
+Kasumi's costume 4 (`kasA0`) was selected in a fight
+(`private/doa2u-evidence/kasA0-costume-select.png`,
+`kasA0-fight.png`). The hook reported these object/bone pairs for fighter 0
+(objects 0-53 of the costume's 70-entry table, bones 0-16). A slash separates
+runs that matched more than one bone, which is not yet resolved and may be a
+mis-identification:
+
+```
+0:0  5:2  11:15  12:3  13:4  14:4/19  16:6  17:6/7  19:6/7  20:4/8
+25:10  26:16  27:9  28:10  29:10/20  31:12  32:12  34:12/13
+35:10/14  37:1  39:0  40:1  41:2  42:3  43:4  44:5  45:6
+46:6/7  47:4/8  48:9  49:10  50:11  51:12  52:12/13  53:10/14
+```
+
+The remaining objects produced no confident match in the captured frames
+(the log's 5000-line cap and the run's camera/costume state leave gaps), so
+this is a partial table, not the finished one. Bones are the DOA3 bank slots
+0-22; what each slot is anatomically is not established here.
+
+The DOA2U hook compiles and was built, but the capture run did not reach a
+fight inside its watchdog: it spent the run in the archive checks that follow
+boot. No DOA2U object/bone table and no cross-game bone correspondence are
+therefore reported. The same log is the way to get both once a run reaches
+`kas00` in a fight.
+
 ## What is missing
 
 - Object identity. With the DOA3 cat unchanged, each object's index and counts
   are what the draw code names, so a mesh may only be moved into the object
-  that body part already occupies. Neither file holds that pairing: the
-  object records carry no bone id, the cat's section B is the cloth tree, and
-  section D is a 14-item attachment list. The runtime builds a per-part table
-  of 0x44-byte records with a bone index at `+0x1c` (`FUN_0008cbd0` reads it,
-  and `FUN_00156f10` draws one index range per 0x40-byte matrix); finding the
-  loader that fills that record is the way to the mapping, and until it is
-  found the converter cannot know which slot a DOA2U mesh belongs in.
+  that body part already occupies. The runtime builds a per-part table of
+  0x44-byte records with a bone index at `+0x1c` (`FUN_0008cbd0` reads it,
+  and `FUN_00156f10` draws one index range per 0x40-byte matrix). The
+  `RECOMP_PART_BONE_LOG` hook (above) reads the same draw and has produced a
+  partial DOA3 object/bone table; the DOA2U half and the cross-game bone
+  correspondence are still open, so the converter cannot place objects by
+  bone yet.
 - The DOA2U cat itself: bone order, draw bytecode, cloth. `apa\0`/`apv\0`
   blocks (`FUN_000602f0`) and the section A pair list (`FUN_0005b9f0`) are the
   entry points; the rest of the payload is packed and not yet decoded.
