@@ -211,6 +211,33 @@ attachment nodes (DOA3 holds 2).
   its own spread offsets and smaller row limit, so a skirt may hang or swing a
   little differently.
 
+## What the port does not do
+
+A converted costume's physics section is the DOA2U section byte for byte, and
+two kinds of reference in it still name DOA2U values:
+
+- **Object slots.** A strand's id list — the pointer at `descriptor + 0x4c`,
+  which DOA3's `FUN_0003a0f0` copies to run-time `+0x50`, and the second pass's
+  list in the header at `descriptor - 0x14` — is a run of `(id, object slot)`
+  pairs. In `kas00` the first ones read `(-2, 1), (-2, 0)`. The slot indexes the
+  fighter's object table: DOA2U's costume has 74 objects, DOA3's 69, and
+  `doa2u_costume` puts object `k` into the DOA3 slot whose bone it follows, so
+  every slot in the list has to go through that object-to-slot map. It does not,
+  so a ported strand drives whichever object sits at the DOA2U index, and the
+  `-5`/`-6` vertex copies move vertices between the wrong parts.
+- **Vertex offsets.** `descriptor + 0x44` is a byte offset into the named
+  object's vertex buffer (its index lists at `+0x54` are vertex numbers in the
+  same space). An object that keeps its vertex order converts in place, so the
+  offset stays valid — unless the DOA2U object stored explicit weights, whose
+  vertices shrink from `32 + 4 * weights` to 32 bytes and need
+  `offset / old_stride * 32`. They are not rescaled.
+
+Both are why this prototype ships `--drop-physics`: the converted costume keeps
+the reference cat's soft-body table emptied (and says so) instead of driving the
+wrong objects. Doing it right needs the model conversion to hand
+`convert_physics` its object-to-slot map and each object's old stride, and a
+fight to check the result in.
+
 ## How this was checked
 
 - Every costume `.cat` in the reference DOA3 save makes the converter reproduce
@@ -222,5 +249,6 @@ attachment nodes (DOA3 holds 2).
   rules, the bone map and the layout preservation with synthetic bytes.
 
 Not verified: a converted costume played in the port. The hair and cloth
-descriptors point at the DOA2U model's object slots and vertex offsets, so that
-check needs the model half of the conversion.
+descriptors name the DOA2U model's object slots and vertex offsets (see
+[What the port does not do](#what-the-port-does-not-do)), so that check needs
+those references remapped first.

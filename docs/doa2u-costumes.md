@@ -76,18 +76,34 @@ Capacity is the reason this matters: `kasA0` holds 21,671 indices and `kas00`
 38,018, so laying a DOA2U costume over the reference slots in place runs out of
 room. `convert_by_bone(..., grow=True)` instead reuses the vertices each
 reference slot frees: every slot is repointed, so its old range
-(`vertex_offset` .. `+ vertex_count * 32`) is dead, and each new slot's vertices
+(`vertex_offset` .. `+ vertex_count * 32`) is free, and each new slot's vertices
 go first-fit into those ranges (16-byte aligned, in slot order). Only what does
 not fit is appended past the end of the bank, followed by every slot's indices.
-A range another object or table entry still names is not reused, and a bank
-longer than `0x200000` is refused: DOA3's costume select reads a costume `.xpr`
-into a 2 MiB buffer at `0x824d8000`. The slot's record (`+0x0c` split, `+0x10`
-vertex count, `+0x14` vertex offset, `+0x18` index count, `+0x1c` index offset)
-and its vertex-table entry are repointed, and the total-size word is rewritten.
-Nothing already in the file moves, so every other offset stays valid, and the
-object count and cat are untouched, which the bone binding depends on. `kas00`
-laid into `kasA0` reuses 566,400 of the 578,912 bytes its objects free and
-appends only the 76,312 index bytes, for a 1,624,600-byte bank.
+
+**The cat names some of those vertices.** The reference costume's
+companion script is carried over unchanged, and it names vertices of the
+reference model by their absolute offset in the `.xpr`: the soft-body
+descriptors' root vertices and their position and index lists, and the morph
+sets, all hold 32-byte-aligned words that land inside the model's vertex data
+(295 vertices in `kasA0`, merged into 214 runs). Every reference costume cat
+does: 32 to 351 such vertices each, while chance alone predicts under one per
+file. Whatever reads them keeps pointing at those addresses for as long as the
+costume's script is in use, so a freed range is only reusable where no such word
+points: `cat_vertex_claims` collects them, `_free_spans` cuts them out of the
+free runs, and `_check_spans_unclaimed` refuses a run that would still cross
+one.
+`kas00` laid into `kasA0` then reuses 478,080 bytes, appends 88,320 — one
+2,760-vertex slot no longer finds a long enough run — and the bank is
+1,712,920 bytes. Growing without `--base-cat` cannot know the claims and says
+so.
+
+A bank longer than `0x200000` is refused: DOA3's costume select reads a costume
+`.xpr` into a 2 MiB buffer at `0x824d8000`. The slot's record (`+0x0c` split,
+`+0x10` vertex count, `+0x14` vertex offset, `+0x18` index count, `+0x1c` index
+offset) and its vertex-table entry are repointed, and the total-size word is
+rewritten. Nothing already in the file moves, so every other offset stays
+valid, and the object count and cat are untouched, which the bone binding
+depends on.
 
 DOA3's material blocks (0x94 bytes each, ending in `[0x80][word][2][0]` and the
 `0x12345678` sentinel) have a different shape from DOA2U's 144-byte material
@@ -279,6 +295,14 @@ the game at an undeclared access in `sub_0004C560`
 (`private/doa2u-evidence/full-conversion-stop.txt`). The bone binding is the
 difference: a slot's mesh has to be the part its bone moves, and the bank
 growth is what lets each slot hold its own.
+
+**The claims layout is not in game yet.** After the cat's vertex references were
+kept out of the reused ranges, the bank was rebuilt (1,712,920 bytes, drop
+physics) and installed as the save folder's `kas04`. The scripted runs that do
+reach a Story Mode fight draw the disc's own Kasumi: the run opens
+`t:\kasA0.xpr` but never reads it, so the model on screen is not the save
+folder's. The costume has to be picked in Versus, which the script cannot
+reach.
 
 
 ## Runtime bone binding

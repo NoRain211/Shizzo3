@@ -417,7 +417,8 @@ def _convert_geometry_only(source: Model, base: Model, base_xpr: bytes) -> tuple
 
 
 def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False,
-            tables: BoneTables | None = None, grow: bool = False) -> tuple[bytes, dict]:
+            tables: BoneTables | None = None, grow: bool = False,
+            base_cat: bytes | None = None) -> tuple[bytes, dict]:
     """Lay DOA2U geometry into the DOA3 reference costume.
 
     With ``tables`` each DOA2U object goes into a reference slot bound to the
@@ -434,7 +435,7 @@ def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False,
     the vertex data from every other difference between the two formats.
     """
     if tables is not None and not geometry_only:
-        return convert_by_bone(doa2u_xpr, base_xpr, tables, grow=grow)
+        return convert_by_bone(doa2u_xpr, base_xpr, tables, grow=grow, base_cat=base_cat)
     source = parse_doa2u(doa2u_xpr)
     base = parse_doa3(base_xpr)
     if geometry_only:
@@ -665,20 +666,10 @@ EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 EMPTY_INDICES = [0, 0, 0, 0]
 
 
-def _free_spans(model: Model, fills) -> list[list[int]]:
-    """The reference vertex ranges the fills no longer name, merged when adjacent.
-
-    Every fill repoints its slot's record and vertex-table entry, so the slot's
-    own vertices are dead.  Nothing between two adjacent ranges is live either,
-    so they become one run.
-    """
-    rewritten = {slot.record_start for _, slot, _, _ in fills}
-    spans = [[obj.vertex_offset, obj.vertex_offset + obj.vertex_count * DOA3_VERTEX_STRIDE]
-             for obj in model.objects
-             if obj.record_start in rewritten and obj.vertex_offset and obj.vertex_count]
-    spans.sort()
+def _merge_ranges(ranges) -> list[list[int]]:
+    """Sort ranges and merge the ones that touch or overlap."""
     merged: list[list[int]] = []
-    for start, end in spans:
+    for start, end in sorted([list(range_) for range_ in ranges]):
         if merged and start <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], end)
         else:
@@ -686,13 +677,62 @@ def _free_spans(model: Model, fills) -> list[list[int]]:
     return merged
 
 
+def _free_spans(model: Model, fills, claims=()) -> list[list[int]]:
+    """The reference vertex ranges the fills may reuse, merged when adjacent.
+
+    Every fill repoints its slot's record and vertex-table entry, so the slot's
+    own vertices are dead.  Nothing between two adjacent ranges is live either,
+    so they become one run.  ``claims`` are the vertices the costume's cat still
+    names: they are cut out of every run, because the game writes those
+    addresses on its own schedule (see :func:`cat_vertex_claims`).
+    """
+    rewritten = {slot.record_start for _, slot, _, _ in fills}
+    spans = [[obj.vertex_offset, obj.vertex_offset + obj.vertex_count * DOA3_VERTEX_STRIDE]
+             for obj in model.objects
+             if obj.record_start in rewritten and obj.vertex_offset and obj.vertex_count]
+    runs = _merge_ranges(spans)
+    if not claims:
+        return runs
+    free: list[list[int]] = []
+    for start, end in runs:
+        cursor = start
+        for claim_start, claim_end in claims:
+            if claim_end <= cursor or claim_start >= end:
+                continue
+            if claim_start > cursor:
+                free.append([cursor, claim_start])
+            cursor = max(cursor, claim_end)
+        if cursor < end:
+            free.append([cursor, end])
+    return free
+
+
+def cat_vertex_claims(cat: bytes, low: int, high: int) -> list[list[int]]:
+    """The model vertices a DOA3 costume cat names by absolute file offset.
+
+    The cat is carried over unchanged, and its soft-body descriptors and morph
+    sets name vertices of the reference model by their offset in the ``.xpr``:
+    every costume cat holds tens to hundreds of 32-byte-aligned words that land
+    inside its own model's vertex data (chance alone predicts under one).  Those
+    addresses are still written when the model runs, so a converted costume must
+    leave them holding the reference costume's vertices rather than its own.
+    """
+    claims = [[offset, offset + DOA3_VERTEX_STRIDE]
+              for offset in struct.unpack_from(f"<{len(cat) // 4}I", cat, 0)
+              if offset and offset % DOA3_VERTEX_STRIDE == 0 and low <= offset < high]
+    return _merge_ranges(claims)
+
+
 def _check_spans_unclaimed(buffer: bytearray, model: Model, header: int, table: int,
-                           spans: list[list[int]], fills) -> None:
-    """Refuse to reuse a span another object or vertex-table entry still names.
+                           spans: list[list[int]], fills, claims=()) -> None:
+    """Refuse to reuse a span another object, table entry or cat still names.
 
     Object records are the table's objects plus any record outside it (a DOA3
     bank carries an extra ``OBJ`` at the object table's end); a hit inside a
-    record or an index list is not a record's start and is skipped.
+    record or an index list is not a record's start and is skipped.  ``claims``
+    are the vertices the carried-over cat names (see :func:`cat_vertex_claims`);
+    a run that crosses one would put converted geometry where the game writes
+    the reference costume's vertices.
     """
     settled = set()
     for obj in model.objects:
@@ -704,6 +744,13 @@ def _check_spans_unclaimed(buffer: bytearray, model: Model, header: int, table: 
 
     def claimed(start: int, end: int) -> bool:
         return any(start < span[1] and span[0] < end for span in spans)
+
+    for start, end in spans:
+        for claim_start, claim_end in claims:
+            if start < claim_end and claim_start < end:
+                raise CostumeError(
+                    f"the free run at {start:#x} crosses a vertex the cat names "
+                    f"at {claim_start:#x}")
 
     for tag in range(0, header - 0x1F, 4):
         if buffer[tag:tag + 4] != OBJECT_TAG or tag in rewritten_records:
@@ -728,8 +775,11 @@ def _check_spans_unclaimed(buffer: bytearray, model: Model, header: int, table: 
                 f"vertex-table entry at {entry:#x} still names data at {offset:#x}")
 
 
-def _grow(buffer: bytearray, model: Model, fills) -> int:
-    """Lay every filled slot's geometry into the reference bank; return bytes reused.
+def _grow(buffer: bytearray, model: Model, fills, base_cat: bytes | None = None) -> int:
+    """Lay every filled slot's geometry into the reference bank.
+
+    Returns the bytes reused in place, the bytes appended and the number of
+    vertex ranges the cat claimed.
 
     The vertex data of a DOA3 bank sits after the header, and the resource table
     names each buffer by a header-relative offset: the entry at table position
@@ -740,6 +790,11 @@ def _grow(buffer: bytearray, model: Model, fills) -> int:
     the appended vertices.  Nothing already in the file moves, so every other
     offset stays valid; the object count and the cat are untouched, so the
     game's bone binding stays as it was.
+
+    ``base_cat`` is the reference costume's companion script.  It is carried
+    over unchanged and names vertices of the reference model by absolute
+    offset, so those vertices are left alone: the game keeps writing them, and
+    a converted costume must not put its own geometry there.
     """
     header = _u32(buffer, BANK_HEADER_WORD)
     length = len(buffer)
@@ -754,8 +809,19 @@ def _grow(buffer: bytearray, model: Model, fills) -> int:
             raise CostumeError(
                 f"vertex table entry {position + 1} does not name object {slot.index}")
 
-    free = _free_spans(model, fills)
-    _check_spans_unclaimed(buffer, model, header, table, free, fills)
+    ends = [obj.vertex_offset + obj.vertex_count * DOA3_VERTEX_STRIDE
+            for obj in model.objects if obj.vertex_offset and obj.vertex_count]
+    for position in range(len(model.objects) + 1):
+        entry = table + 12 * position
+        if entry + 12 > header or _u32(buffer, entry) != VERTEX_TABLE_TAG:
+            continue
+        relative = _u32(buffer, entry + 4)
+        if relative:
+            ends.append(header + relative + DOA3_VERTEX_STRIDE)
+    claims = cat_vertex_claims(base_cat, header, max(ends)) if base_cat else []
+
+    free = _free_spans(model, fills, claims)
+    _check_spans_unclaimed(buffer, model, header, table, free, fills, claims)
 
     append_start = _align(length, 16)
     appended = bytearray()
@@ -807,11 +873,11 @@ def _grow(buffer: bytearray, model: Model, fills) -> int:
         raise CostumeError(
             f"the grown bank is {len(buffer)} bytes, past the "
             f"{COSTUME_SELECT_LIMIT:#x}-byte costume-select buffer")
-    return reused
+    return reused, len(appended), len(claims)
 
 
 def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
-                    grow: bool = False) -> tuple[bytes, dict]:
+                    grow: bool = False, base_cat: bytes | None = None) -> tuple[bytes, dict]:
     """Lay each DOA2U object into a DOA3 slot bound to the corresponding bone.
 
     The reference costume keeps its records, counts, split words, offsets and
@@ -848,7 +914,8 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
         objects_by_bone.setdefault(bone, []).append(obj)
 
     if grow:
-        return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced)
+        return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced,
+                              base_cat)
 
     vertex_room = _slot_room(base, len(base_xpr), "vertex_offset")
     index_room = _slot_room(base, len(base_xpr), "index_offset")
@@ -887,8 +954,8 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
 
 
 def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
-                   unplaced) -> tuple[bytes, dict]:
-    """Fill every slot by appending its geometry past the reference bank.
+                   unplaced, base_cat: bytes | None = None) -> tuple[bytes, dict]:
+    """Fill every slot with its geometry, reusing the reference where it may.
 
     One object per slot of its bone; a bone with more objects than slots merges
     the rest into its last slot, and a slot with nothing to hold becomes one
@@ -926,7 +993,7 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
         fills.append((position[slot.index], slot, vertices, indices))
 
     buffer = bytearray(base_xpr)
-    reused = _grow(buffer, base, fills)
+    reused, appended, claimed = _grow(buffer, base, fills, base_cat)
     report = {
         "objects": len(placed),
         "placed": len(placed),
@@ -934,6 +1001,8 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
         "filled": sum(1 for slot in base.objects if chosen[slot.index]),
         "vertices": written,
         "reused": reused,
+        "appended": appended,
+        "claimed": claimed if base_cat is not None else None,
         "missing": sorted(unplaced),
         "unmapped": sorted(unplaced),
     }
@@ -1036,8 +1105,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.out:
         parser.error("--out is required unless --report")
+    base_cat = args.base_cat.read_bytes() if args.base_cat else None
     converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
-                                grow=not args.no_grow)
+                                grow=not args.no_grow, base_cat=base_cat)
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.as_name or args.name
     (args.out / f"{name}.xpr").write_bytes(converted)
@@ -1047,26 +1117,32 @@ def main(argv: list[str] | None = None) -> int:
             "doa3_objects": {str(k): v for k, v in sorted(tables.doa3_objects.items())},
             "bones": {str(k): v for k, v in sorted(tables.bones.items())},
         }, indent=2) + "\n", encoding="utf-8")
-    if args.base_cat:
+    if base_cat is not None:
         if args.physics and args.drop_physics:
             parser.error("--physics and --drop-physics are exclusive")
         if args.physics:
             import doa2u_physics
             physics = doa2u_physics.convert_physics(
                 cat, bone_map=tables.bones if tables else None)
-            (args.out / f"{name}.cat").write_bytes(attach_physics(args.base_cat.read_bytes(),
-                                                                  physics.section))
+            (args.out / f"{name}.cat").write_bytes(attach_physics(base_cat, physics.section))
             print(f"physics: {physics.kind_counts}, dropped {physics.dropped_kinds}")
         elif args.drop_physics:
             (args.out / f"{name}.cat").write_bytes(
-                attach_physics(args.base_cat.read_bytes(), empty_physics_section()))
+                attach_physics(base_cat, empty_physics_section()))
         else:
-            (args.out / f"{name}.cat").write_bytes(args.base_cat.read_bytes())
+            (args.out / f"{name}.cat").write_bytes(base_cat)
     print(
         f"{name}: {report['placed']} of {report['objects']} objects placed in "
         f"{report['slots']} slots, {report['vertices']} vertices; "
         f"unplaced {report['missing']}"
     )
+    if report.get("claimed") is None and not args.geometry_only and not args.no_grow:
+        print("warning: no --base-cat, so the reference cat's vertex references are "
+              "unknown and the layout may overwrite vertices the game still writes")
+    elif "claimed" in report:
+        print(f"bank {len(converted)} bytes: reused {report['reused']}, "
+              f"appended {report['appended']}, "
+              f"{report['claimed']} vertices kept for the cat")
     return 0
 
 

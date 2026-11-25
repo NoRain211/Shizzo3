@@ -571,6 +571,40 @@ class ReuseTest(unittest.TestCase):
         with self.assertRaises(costume.CostumeError):
             costume.convert(source, bytes(base), tables=self.tables(), grow=True)
 
+    def test_a_vertex_the_cat_names_is_left_alone(self):
+        source = build_doa2u([(0, 8, 12), (0, 4, 6)])
+        base = build_doa3_growable([(8, 6), (4, 6)])
+        header = u32(base, 8)
+        claim = costume._align(header, 0x20) + 0x60
+        # A cat word that names a vertex of the reference model, the shape the
+        # reference soft-body and morph tables use.
+        cat = struct.pack("<3I", 0, claim, 0)
+        converted, report = costume.convert(source, base, tables=self.tables(),
+                                            grow=True, base_cat=cat)
+        self.assertEqual(report["claimed"], 1)
+        model = costume.parse_doa3(converted)
+        for obj in model.objects:
+            start = obj.vertex_offset
+            end = start + obj.vertex_count * 0x20
+            self.assertFalse(start <= claim < end,
+                             f"object {obj.index} covers a vertex the cat names")
+        # The claim fragments the reference range, so the 8-vertex fill goes past
+        # the bank instead of over it.
+        self.assertGreater(report["appended"], 0)
+        self.assertGreaterEqual(max(obj.vertex_offset for obj in model.objects), len(base))
+
+    def test_a_run_that_crosses_a_claim_is_refused(self):
+        base = build_doa3_growable([(8, 6)])
+        header = u32(base, 8)
+        model = costume.parse_doa3(base)
+        table = costume.vertex_table(base)
+        fills = [(0, model.objects[0], b"", [])]
+        with self.assertRaises(costume.CostumeError) as caught:
+            costume._check_spans_unclaimed(bytearray(base), model, header, table,
+                                           [[header, header + 8 * 0x20]], fills,
+                                           [[header + 0x60, header + 0x80]])
+        self.assertIn("the cat names", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
