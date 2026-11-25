@@ -98,6 +98,12 @@ does not have.
 (`docs/doa2u-costumes.md`); `RECOMP_PART_BONE_START=<swap>` starts it at that
 present. The DOA2U port has the log option.
 
+`RECOMP_COSTUME_PROBE=1` checks every fighter-part draw (USA only): it logs the
+index and vertex addresses, the index range, how many named vertices hold
+garbage, and the address of any index of 8192 or more, which was overwritten
+after load. Pair an address with `RECOMP_WATCH` (a physical address: drop the
+`0x8` cached-alias bit) to name the writer (`docs/doa2u-costumes.md`).
+
 ## Runner flags
 
 | Flag | Effect |

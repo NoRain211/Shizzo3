@@ -3075,6 +3075,77 @@ static void part_bone_log(uint32_t primitive, uint32_t count, uint32_t index_dat
         matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], matrix[6], matrix[7],
         matrix[8], matrix[9], matrix[10], matrix[11], matrix[12], matrix[13], matrix[14], matrix[15]);
 }
+
+/* Debug-only costume geometry probe (RECOMP_COSTUME_PROBE=1).
+   For every fighter-part draw it scans the whole index list and the vertices
+   it names, and logs the index and vertex addresses with the index range and
+   how many named vertices hold garbage (non-finite or farther than 50 units
+   from the part's origin). Compare the addresses with the kernel's NtReadFile
+   lines for t:\kasNN.xpr to see which part of the bank a draw reads. One line
+   per distinct (index address, vertex address, count, bad or not). */
+static void costume_probe(uint32_t count, uint32_t index_data, uint32_t stride,
+    uint32_t vertex_data, const uint16_t *indices)
+{
+    enum { PROBE_SEEN = 16384, PROBE_LINES = 20000 };
+    static int enabled = -1;
+    static uint32_t seen[PROBE_SEEN];
+    static uint32_t seen_count;
+    static uint32_t lines;
+
+    if (enabled < 0) {
+        const char *setting = getenv("RECOMP_COSTUME_PROBE");
+        enabled = setting != NULL && *setting == '1';
+    }
+    if (!enabled || lines >= PROBE_LINES || stride != 0x20u || count == 0u) return;
+    const uint32_t device = *recomp_memory_u32(D3D_DEVICE_GLOBAL);
+    float matrix[16];
+    if (device == 0u || !read_transform(device, D3D_TRANSFORM_WORLD, matrix)) return;
+    uint32_t bank = 0u;
+    float score = 0.0f;
+    const int bone = part_bone_match(matrix, &bank, &score);
+    if (bone < 0 || score < 0.999f) return;
+
+    uint32_t low = 0xffffu, high = 0u, bad = 0u, first_bad = 0xffffffffu;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t index = indices[i];
+        if (index < low) low = index;
+        if (index > high) high = index;
+        const float *p = (const float *)(const void *)guest_span(vertex_data + index * stride, 12u);
+        const bool garbage = p == NULL || !isfinite(p[0]) || !isfinite(p[1]) || !isfinite(p[2]) ||
+            fabsf(p[0]) > 50.0f || fabsf(p[1]) > 50.0f || fabsf(p[2]) > 50.0f;
+        if (garbage) {
+            if (first_bad == 0xffffffffu) first_bad = index;
+            ++bad;
+        }
+    }
+    const uint32_t key = (index_data * 2654435761u) ^ (vertex_data * 40503u) ^ (count << 1u) ^
+        (bad != 0u ? 1u : 0u);
+    for (uint32_t i = 0u; i < seen_count; ++i) {
+        if (seen[i] == key) return;
+    }
+    if (seen_count < PROBE_SEEN) seen[seen_count++] = key;
+    ++lines;
+    const float *p = first_bad != 0xffffffffu ? (const float *)(const void *)guest_span(
+        vertex_data + first_bad * stride, 12u) : NULL;
+    fprintf(stderr,
+        "recomp costume-probe: swap=%" PRIu32 " fighter=%" PRIu32 " bone=%d idx=0x%08" PRIx32
+        " vtx=0x%08" PRIx32 " count=%" PRIu32 " range=%" PRIu32 "..%" PRIu32 " bad=%" PRIu32
+        " first-bad=%" PRId32 " p=%g,%g,%g\n",
+        recomp_d3d_frame_adapter_swap_counter(), bank, bone, index_data, vertex_data, count,
+        low, high, bad, first_bad == 0xffffffffu ? -1 : (int32_t)first_bad,
+        p ? p[0] : 0.0f, p ? p[1] : 0.0f, p ? p[2] : 0.0f);
+    /* A part never has 8192 vertices: such an index was written over after load.
+       Its address is what RECOMP_WATCH needs to name the writer. */
+    uint32_t reported = 0u;
+    for (uint32_t i = 0u; i < count && reported < 4u; ++i) {
+        if (indices[i] < 8192u) continue;
+        ++reported;
+        fprintf(stderr,
+            "recomp costume-probe: corrupt-index addr=0x%08" PRIx32 " pos=%" PRIu32
+            " value=0x%04x list=0x%08" PRIx32 "\n",
+            index_data + i * 2u, i, indices[i], index_data);
+    }
+}
 #endif
 
 static void doa3_draw_indexed_vertices(void)
@@ -3089,6 +3160,7 @@ static void doa3_draw_indexed_vertices(void)
     if (indices) {
 #if !defined(RECOMP_DOA3_JP_BINDINGS)
         part_bone_log(stack_argument(esp, 0u), count, data, stride, stream_vertices(base, stride));
+        costume_probe(count, data, stride, stream_vertices(base, stride), (const uint16_t *)indices);
 #endif
         submit_doa3_draw(stack_argument(esp, 0u), count,
             stream_vertices(base, stride), stride, (const uint16_t *)indices);
