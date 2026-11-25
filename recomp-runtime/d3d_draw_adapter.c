@@ -2919,7 +2919,15 @@ static uint32_t stream_vertices(uint32_t first, uint32_t stride)
    (object, bone) pair, bounded, plus each fighter's bone bank once.
    USA 1.0 only: the index-data base below is its address. */
 #if !defined(RECOMP_DOA3_JP_BINDINGS)
-enum { PART_BONE_BANKS = 4, PART_BONE_COUNT = 23, PART_BONE_SEEN = 4096 };
+/* A costume has ~70 objects, each drawn as several strip segments, and a
+   segment's key can change as the fighter moves; one fight fills a few
+   thousand lines, so the bound leaves room for several fights. */
+enum {
+    PART_BONE_BANKS = 4,
+    PART_BONE_COUNT = 23,
+    PART_BONE_SEEN = 65536,
+    PART_BONE_LINES = 200000,
+};
 
 static const uint32_t part_bone_bank_base[PART_BONE_BANKS] = {
     0x004785d0u, 0x00478b90u, 0x00479150u, 0x00479710u,
@@ -2974,7 +2982,8 @@ static int part_bone_match(const float matrix[16], uint32_t *bank_out, float *sc
     return best_bone;
 }
 
-static void part_bone_log(uint32_t count, uint32_t index_data, uint32_t stride, uint32_t vertex_data)
+static void part_bone_log(uint32_t primitive, uint32_t count, uint32_t index_data, uint32_t stride,
+    uint32_t vertex_data)
 {
     static int enabled = -1;
     static uint32_t start_frame;
@@ -2989,7 +2998,7 @@ static void part_bone_log(uint32_t count, uint32_t index_data, uint32_t stride, 
         enabled = setting != NULL && *setting == '1';
         start_frame = start != NULL ? (uint32_t)strtoul(start, NULL, 0) : 0u;
     }
-    if (!enabled || lines >= 5000u) return;
+    if (!enabled || lines >= PART_BONE_LINES) return;
     if (start_frame != 0u && recomp_d3d_frame_adapter_swap_counter() < start_frame) return;
     /* Fighter parts are 32-byte position/normal/UV vertices. */
     if (stride != 0x20u) return;
@@ -3051,11 +3060,13 @@ static void part_bone_log(uint32_t count, uint32_t index_data, uint32_t stride, 
         memcpy(corner[i], p, sizeof corner[i]);
     }
     fprintf(stderr,
-        "recomp part-bone: game=doa3 object=0x%" PRIx32 " data=0x%" PRIx32 " count=%" PRIu32
+        "recomp part-bone: game=doa3 object=0x%" PRIx32 " data=0x%" PRIx32
+        " vdata=0x%" PRIx32 " primitive=%" PRIu32 " swap=%" PRIu32 " count=%" PRIu32
         " first=%u,%u,%u,%u,%u,%u,%u,%u last=%u,%u,%u,%u"
         " p=%g,%g,%g|%g,%g,%g|%g,%g,%g|%g,%g,%g fighter=%" PRIu32 " bone=%d score=%.4f"
         " m=%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g\n",
-        object, index_data, count,
+        object, index_data, vertex_data, primitive, recomp_d3d_frame_adapter_swap_counter(),
+        count,
         index[0], index[1], index[2], index[3], index[4], index[5], index[6], index[7],
         last[0], last[1], last[2], last[3],
         corner[0][0], corner[0][1], corner[0][2], corner[1][0], corner[1][1], corner[1][2],
@@ -3077,7 +3088,7 @@ static void doa3_draw_indexed_vertices(void)
     const uint8_t *indices = count <= 65536u ? guest_span(data, count * 2u) : NULL;
     if (indices) {
 #if !defined(RECOMP_DOA3_JP_BINDINGS)
-        part_bone_log(count, data, stride, stream_vertices(base, stride));
+        part_bone_log(stack_argument(esp, 0u), count, data, stride, stream_vertices(base, stride));
 #endif
         submit_doa3_draw(stack_argument(esp, 0u), count,
             stream_vertices(base, stride), stride, (const uint16_t *)indices);
