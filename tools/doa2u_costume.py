@@ -508,6 +508,11 @@ class BoneTables:
     doa2u_objects: dict[int, int]
     doa3_objects: dict[int, int]
     bones: dict[int, int]
+    #: DOA3 slot -> the DOA2U objects it holds, bypassing the bone match.
+    pairs: dict[int, list[int]] = field(default_factory=dict)
+    #: DOA3 bone -> 3x3 rotation (rows) from the DOA2U bone's local axes to the
+    #: DOA3 bone's; a bone not listed shares its axes.
+    frames: dict[int, list[list[int]]] = field(default_factory=dict)
 
     def bone_for(self, object_index: int) -> int | None:
         """The DOA3 bone a DOA2U object belongs to, or None if unmapped."""
@@ -522,6 +527,8 @@ class BoneTables:
             doa2u_objects={int(k): int(v) for k, v in data["doa2u_objects"].items()},
             doa3_objects={int(k): int(v) for k, v in data["doa3_objects"].items()},
             bones={int(k): int(v) for k, v in data["bones"].items()},
+            pairs={int(k): [int(n) for n in v] for k, v in data.get("pairs", {}).items()},
+            frames={int(k): v for k, v in data.get("frames", {}).items()},
         )
 
 
@@ -540,7 +547,8 @@ class BoneTables:
 #: bones 3/9 draw the same two arms as DOA3 bones 3/9).
 KASUMI = BoneTables(
     doa2u_objects={
-        0: 1, 1: 1, 2: 1, 3: 2, 4: 9, 5: 6, 6: 0, 7: 9, 8: 12, 9: 0, 10: 0, 11: 9, 12: 9,
+        # 4 and 7 are the thighs: their shape matches the thigh parts 65 and 71.
+        0: 1, 1: 1, 2: 1, 3: 2, 4: 6, 5: 6, 6: 0, 7: 12, 8: 12, 9: 0, 10: 0, 11: 9, 12: 9,
         13: 10, 14: 2, 15: 2, 16: 2, 17: 2, 18: 3, 19: 8, 20: 4, 21: 3, 22: 4, 23: 5, 24: 2,
         25: 2, 26: 7, 27: 8, 28: 5, 29: 1, 30: 9, 31: 14, 32: 10, 33: 9, 34: 10, 35: 11,
         36: 2, 37: 2, 38: 13, 39: 14, 40: 11, 41: 7, 42: 2, 43: 0, 44: 0, 45: 1, 46: 2,
@@ -555,12 +563,37 @@ KASUMI = BoneTables(
         0: 0, 1: 9, 2: 4, 3: 10, 4: 1, 5: 2, 6: 1, 7: 1, 8: 3, 9: 8, 10: 4, 11: 15,
         12: 3, 13: 4, 14: 4, 15: 5, 16: 6, 17: 7, 18: 6, 19: 7, 20: 8, 21: 5, 22: 1,
         23: 9, 24: 14, 25: 10, 26: 16, 27: 9, 28: 10, 29: 10, 30: 11, 31: 12, 32: 13,
-        33: 12, 34: 13, 35: 10, 36: 11, 37: 1, 38: 0, 39: 0, 40: 1, 41: 2, 42: 3, 43: 4,
+        # 35 mirrors slot 20 (bone 8), as every slot k mirrors k + 15.
+        33: 12, 34: 13, 35: 14, 36: 11, 37: 1, 38: 0, 39: 0, 40: 1, 41: 2, 42: 3, 43: 4,
         44: 5, 45: 6, 46: 7, 47: 8, 48: 9, 49: 10, 50: 11, 51: 12, 52: 13, 53: 14,
         54: 0, 55: 1, 56: 2, 57: 1, 58: 1, 59: 0, 60: 1, 61: 1, 62: 12, 63: 1, 64: 1,
         65: 0, 66: 1, 67: 1, 68: 12,
     },
     bones={bone: bone for bone in range(23)},
+    # Sets the two models share in the same order, matched by vertex count and
+    # extent; matched by bone alone they landed in the wrong slots.
+    pairs={
+        # The three tiny parts (12, 8 and 4 vertices).
+        1: [11], 2: [12], 3: [13],
+        # The eyes (242 vertices, 0.02 across) on the eye bones 15 and 16.
+        11: [1], 26: [2],
+        # The low-detail body: hip, torso, chest, then arm, forearm, hand,
+        # thigh, shin and foot for each side (bones 0-14).
+        **{39 + k: [59 + k] for k in range(15)},
+        # The fifteen unit-sized volumes (about 1.0 across). By bone alone they
+        # landed in body slots and drew as giant spikes.
+        **{54 + k: [44 + k] for k in range(15)},
+    },
+    # Fitted by matching the low-detail body parts (DOA3 39-53, DOA2U 59-73)
+    # over the 24 axis rotations; each right-side bone is its left mirrored.
+    # Hip, torso, chest, upper arms and hands share their axes. The foot twist
+    # is the closest second fit, chosen because it keeps up as up.
+    frames={
+        4: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], 10: [[0, 0, -1], [0, 1, 0], [1, 0, 0]],
+        6: [[0, 0, 1], [-1, 0, 0], [0, -1, 0]], 12: [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
+        7: [[0, 0, -1], [-1, 0, 0], [0, 1, 0]], 13: [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
+        8: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], 14: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
+    },
 )
 
 #: Built-in tables, by the DOA2U costume name they convert.
@@ -667,6 +700,16 @@ def _merge_with_gap(pieces) -> tuple[bytes, list[int]]:
         vertices += packed
         indices += words
     return bytes(vertices), indices
+
+
+def _rotate(vertices: bytes, rows: list[list[int]]) -> bytes:
+    """Turn each DOA3 vertex's position and normal by a 3x3 rotation."""
+    out = bytearray(vertices)
+    for start in range(0, len(out), DOA3_VERTEX_STRIDE):
+        for offset in (start, start + 12):
+            v = struct.unpack_from("<3f", out, offset)
+            struct.pack_into("<3f", out, offset, *(sum(r * c for r, c in zip(row, v)) for row in rows))
+    return bytes(out)
 
 
 EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
@@ -974,16 +1017,22 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
     source = parse_doa2u(doa2u_xpr)
     base = parse_doa3(base_xpr)
 
+    by_index = {obj.index: obj for obj in source.objects}
+    pairs = {slot: [by_index[n] for n in numbers if n in by_index]
+             for slot, numbers in tables.pairs.items()}
+    paired = {obj.index for objs in pairs.values() for obj in objs}
     bone_by_slot: dict[int, int] = {}
     slots_by_bone: dict[int, list[Object]] = {}
     for slot in base.objects:
         bone = tables.doa3_objects.get(slot.index)
-        if bone is not None:
+        if bone is not None and slot.index not in pairs:
             bone_by_slot[slot.index] = bone
             slots_by_bone.setdefault(bone, []).append(slot)
     objects_by_bone: dict[int, list[Object]] = {}
     unplaced = []
     for obj in source.objects:
+        if obj.index in paired:
+            continue
         bone = tables.bone_for(obj.index)
         if bone is None or not obj.vertex_count or not obj.index_count:
             unplaced.append(obj.index)
@@ -991,8 +1040,11 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
         objects_by_bone.setdefault(bone, []).append(obj)
 
     if grow:
+        frames = {slot.index: tables.frames[bone] for slot in base.objects
+                  if (bone := tables.doa3_objects.get(slot.index)) in tables.frames}
         return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced,
-                              base_cat)
+                              base_cat, pairs, frames)
+    # shortcut: without grow a paired slot keeps the reference part; pairs need grow.
 
     vertex_room = _slot_room(base, len(base_xpr), "vertex_offset")
     index_room = _slot_room(base, len(base_xpr), "index_offset")
@@ -1031,7 +1083,9 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
 
 
 def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
-                   unplaced, base_cat: bytes | None = None) -> tuple[bytes, dict]:
+                   unplaced, base_cat: bytes | None = None,
+                   pairs: dict[int, list[Object]] | None = None,
+                   frames: dict[int, list[list[int]]] | None = None) -> tuple[bytes, dict]:
     """Fill every slot with its geometry, reusing the reference where it may.
 
     One object per slot of its bone; a bone with more objects than slots merges
@@ -1055,6 +1109,9 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
             chosen[last[bone]].extend(queue)
             queue.clear()
         unplaced.extend(obj.index for obj in queue)
+    for slot_index, objs in (pairs or {}).items():
+        if slot_index in chosen:
+            chosen[slot_index] = list(objs)
 
     fills = []
     placed = []
@@ -1065,6 +1122,8 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
             fills.append((position[slot.index], slot, EMPTY_VERTEX, EMPTY_INDICES))
             continue
         vertices, indices = _merge_with_gap(pieces)
+        if frames and slot.index in frames:
+            vertices = _rotate(vertices, frames[slot.index])
         written += len(vertices) // DOA3_VERTEX_STRIDE
         placed.extend(obj.index for obj in pieces)
         fills.append((position[slot.index], slot, vertices, indices))

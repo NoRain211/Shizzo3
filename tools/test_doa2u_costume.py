@@ -621,6 +621,35 @@ class SlotRoomTest(unittest.TestCase):
         self.assertNotIn(2, struct.unpack_from(f"<{model.objects[0].index_count}H",
                                                model.objects[0].indices))
 
+    def test_a_paired_slot_takes_its_object_regardless_of_size(self):
+        source = build_doa2u([(0, 3, 3), (0, 4, 6)])
+        base = build_doa3_growable([(8, 6), (8, 6)])
+        tables = costume.BoneTables(doa2u_objects={0: 3, 1: 3}, doa3_objects={0: 3, 1: 3},
+                                    bones={3: 3}, pairs={0: [0]})
+        converted, _ = costume.convert(source, base, tables=tables, grow=True)
+        # By bone alone slot 0 would take the larger object 1.
+        self.assertEqual([obj.vertex_count for obj in costume.parse_doa3(converted).objects],
+                         [3, 4])
+
+    def test_rotate_turns_position_and_normal_but_not_uv(self):
+        vertex = struct.pack("<8f", 1, 2, 3, 0, 0, 1, 0.25, 0.75)
+        rows = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]
+        self.assertEqual(struct.unpack("<8f", costume._rotate(vertex, rows)),
+                         (3, 2, -1, 1, 0, 0, 0.25, 0.75))
+
+    def test_a_bone_frame_rotates_the_slots_it_draws(self):
+        source = build_doa2u([(0, 4, 6), (0, 3, 3)])
+        base = build_doa3_growable([(8, 6), (4, 6)])
+        rows = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+        plain, _ = costume.convert(source, base, tables=self.tables(), grow=True)
+        tables = self.tables()
+        tables.frames = {3: rows}
+        turned, _ = costume.convert(source, base, tables=tables, grow=True)
+        a, b = costume.parse_doa3(plain).objects, costume.parse_doa3(turned).objects
+        first = lambda data, obj: data[obj.vertex_offset:obj.vertex_offset + 4 * 0x20]
+        self.assertEqual(first(turned, b[0]), costume._rotate(first(plain, a[0]), rows))
+        self.assertEqual(first(turned, b[1])[:3 * 0x20], first(plain, a[1])[:3 * 0x20])
+
     def test_a_slot_that_grows_is_appended(self):
         source = build_doa2u([(0, 3, 3), (0, 6, 6)])
         base = build_doa3_growable([(2, 6), (6, 6)])
