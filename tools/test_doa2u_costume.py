@@ -576,10 +576,16 @@ class HeaderRebuildTest(unittest.TestCase):
             self.assertEqual(header + u32(rebuilt, table + 12 * (position + 1) + 4),
                              obj.vertex_offset)
 
-    def test_shift_cat_moves_only_vertex_offsets(self):
-        cat = struct.pack("<4I", 0x1000, 0x1020, 0x1010, 7)
+    def test_shift_cat_moves_only_section_one_vertex_offsets(self):
+        # Header, section 0 at 0x14, section 1 at 0x18 (four words), section 2
+        # at 0x28 holding packed shorts that look like a vertex offset.
+        cat = struct.pack("<5I", 1, 0x14, 0x18, 0x28, 0x2c) + struct.pack(
+            "<I", 0x1000) + struct.pack("<4I", 0x1000, 0x1020, 0x1010, 7) + struct.pack(
+            "<2I", 0x1000, 0)
         shifted = costume.shift_cat(cat, 0x1000, 0x2000, 0x3000)
-        self.assertEqual(struct.unpack("<4I", shifted), (0x4000, 0x4020, 0x1010, 7))
+        self.assertEqual(struct.unpack_from("<4I", shifted, 0x18), (0x4000, 0x4020, 0x1010, 7))
+        self.assertEqual(struct.unpack_from("<I", shifted, 0x14)[0], 0x1000)
+        self.assertEqual(struct.unpack_from("<I", shifted, 0x28)[0], 0x1000)
 
 
 class SlotRoomTest(unittest.TestCase):
@@ -611,7 +617,8 @@ class SlotRoomTest(unittest.TestCase):
         base = build_doa3_growable([(8, 6), (4, 6)])
         slot = costume.parse_doa3(base).objects[0]
         claim = slot.vertex_offset + 2 * 0x20
-        cat = struct.pack("<3I", 0, claim, 0)
+        # Section 1 (from the header word at 8) names the claimed vertex.
+        cat = struct.pack("<5I", 1, 0x14, 0x14, 0x20, 0x20) + struct.pack("<3I", 0, claim, 0)
         converted, _ = costume.convert(source, base, tables=self.tables(), grow=True,
                                        base_cat=cat)
         # The joint skin welds onto that vertex, so it keeps the reference bytes and

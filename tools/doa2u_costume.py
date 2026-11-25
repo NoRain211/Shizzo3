@@ -716,17 +716,35 @@ EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 EMPTY_INDICES = [0, 0, 0, 0]
 
 
+def _cat_section(cat: bytes, number: int) -> tuple[int, int]:
+    """``(start, end)`` of section ``number`` (0-3); the header words at 4..0x10 start them."""
+    start = _u32(cat, 4 + 4 * number)
+    end = _u32(cat, 8 + 4 * number) if number < 3 else len(cat)
+    return start, end
+
+
+def _section1_words(cat: bytes, low: int, high: int):
+    """``(byte offset, word)`` of each section-1 word inside ``low`` .. ``high``.
+
+    Only section 1, the soft-body table, names model vertices by absolute
+    ``.xpr`` offset.  Section 2 is packed 16-bit data whose pairs often look
+    like such offsets (``0x50000`` is the shorts 0 and 5), so it must not count.
+    """
+    start, end = _cat_section(cat, 1)
+    for position in range(start, end - 3, 4):
+        word = _u32(cat, position)
+        if low <= word < high:
+            yield position, word
+
+
 def cat_vertex_claims(cat: bytes, low: int, high: int) -> set[int]:
     """The reference model vertices a DOA3 costume cat names by file offset.
 
-    The joint skin (the cat's ``LNK`` section) and its soft-body table weld onto
-    the rigid parts by the absolute ``.xpr`` offset of a vertex: every costume
-    cat holds tens to hundreds of 32-byte-aligned words inside its own model's
-    vertex data.  The game builds the joints from those addresses each frame, so
-    they must keep holding the reference costume's vertices.
+    The soft-body table (section 1) welds onto the rigid parts by the absolute
+    ``.xpr`` offset of a vertex.  The game builds the joints from those
+    addresses each frame, so they must keep holding the reference vertices.
     """
-    return {offset for offset in struct.unpack_from(f"<{len(cat) // 4}I", cat, 0)
-            if low <= offset < high}
+    return {word for _, word in _section1_words(cat, low, high)}
 
 
 def _skip_claimed(vertex_count: int, indices: list[int], claimed: list[int]):
@@ -989,11 +1007,11 @@ def shift_cat(cat: bytes, low: int, high: int, delta: int) -> bytes:
     """
     if not delta:
         return cat
-    words = list(struct.unpack_from(f"<{len(cat) // 4}I", cat))
-    for number, word in enumerate(words):
-        if low <= word < high and (word - low) % DOA3_VERTEX_STRIDE == 0:
-            words[number] = word + delta
-    return struct.pack(f"<{len(words)}I", *words) + cat[len(words) * 4:]
+    out = bytearray(cat)
+    for position, word in _section1_words(cat, low, high):
+        if (word - low) % DOA3_VERTEX_STRIDE == 0:
+            struct.pack_into("<I", out, position, word + delta)
+    return bytes(out)
 
 
 def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
