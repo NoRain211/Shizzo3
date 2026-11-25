@@ -22,7 +22,7 @@ import json
 import math
 import struct
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 MASK32 = 0xFFFFFFFF
@@ -521,6 +521,10 @@ class BoneTables:
     #: DOA3 bone -> 3x3 rotation (rows) from the DOA2U bone's local axes to the
     #: DOA3 bone's; a bone not listed shares its axes.
     frames: dict[int, list[list[int]]] = field(default_factory=dict)
+    #: Weighted DOA2U object -> (parent DOA3 bone, joint offset): the object
+    #: sits in its own bone's space with weight 1 on that bone and 0 on the
+    #: parent, whose space is the offset away along -y. See :func:`split_joint`.
+    joins: dict[int, tuple[int, float]] = field(default_factory=dict)
 
     def bone_for(self, object_index: int) -> int | None:
         """The DOA3 bone a DOA2U object belongs to, or None if unmapped."""
@@ -537,6 +541,7 @@ class BoneTables:
             bones={int(k): int(v) for k, v in data["bones"].items()},
             pairs={int(k): [int(n) for n in v] for k, v in data.get("pairs", {}).items()},
             frames={int(k): v for k, v in data.get("frames", {}).items()},
+            joins={int(k): (int(v[0]), float(v[1])) for k, v in data.get("joins", {}).items()},
         )
 
 
@@ -556,7 +561,9 @@ class BoneTables:
 KASUMI = BoneTables(
     doa2u_objects={
         # 4 and 7 are the thighs: their shape matches the thigh parts 65 and 71.
-        0: 1, 1: 1, 2: 1, 3: 2, 4: 6, 5: 6, 6: 0, 7: 12, 8: 12, 9: 0, 10: 0, 11: 9, 12: 9,
+        # 6 and 9 are the knee caps, in their shins' local space (origin at the
+        # knee); each leans the same way as its shin, 26 and 38.
+        0: 1, 1: 1, 2: 1, 3: 2, 4: 6, 5: 6, 6: 7, 7: 12, 8: 12, 9: 13, 10: 0, 11: 9, 12: 9,
         13: 10, 14: 2, 15: 2, 16: 2, 17: 2, 18: 3, 19: 8, 20: 4, 21: 3, 22: 4, 23: 5, 24: 2,
         25: 2, 26: 7, 27: 8, 28: 5, 29: 1, 30: 9, 31: 14, 32: 10, 33: 9, 34: 10, 35: 11,
         36: 2, 37: 2, 38: 13, 39: 14, 40: 11, 41: 7, 42: 2, 43: 0,
@@ -595,6 +602,10 @@ KASUMI = BoneTables(
         # bone alone they landed in body slots and drew as giant spikes.
         **{54 + k: [] for k in range(15)},
     },
+    # The knee caps' tops follow the thighs (bones 6 and 12). The knee is 0.4033
+    # down the thigh: the shin's translation in the thigh's space, read from a
+    # fight capture's world matrices.
+    joins={6: (6, 0.4033), 9: (12, 0.4033)},
     # Fitted by matching the low-detail body parts (DOA3 39-53, DOA2U 59-73)
     # over the 24 axis rotations; each right-side bone is its left mirrored.
     # Hip, torso, chest, upper arms and hands share their axes. The foot twist
@@ -609,6 +620,64 @@ KASUMI = BoneTables(
 
 #: Built-in tables, by the DOA2U costume name they convert.
 CHARACTER_TABLES: dict[str, BoneTables] = {"kas00": KASUMI}
+
+
+#: Triangles whose mean weight on their own bone is at least this stay with
+#: it, and those at most ``1 - JOIN_OVERLAP`` go to the parent; the band
+#: between is drawn by both, so the seam stays covered as the joint bends.
+JOIN_OVERLAP = 0.1
+
+
+def split_joint(obj: Object, offset: float) -> tuple[Object, Object]:
+    """Split a weighted object into its own bone's piece and its parent's.
+
+    DOA3 draws a costume part with one matrix, so a DOA2U part that blends two
+    bones (a knee cap: weight 1 on the shin at its bottom, 0 at its top) is cut
+    by triangle into two rigid pieces with an overlapping band.  The parent's
+    piece is moved by ``offset`` along -y, into the parent's space; this
+    assumes the two bones share their axes at rest, as the knees' fitted frames
+    do.  Each run of kept triangles becomes a strip command of its own, padded
+    to keep the original winding.
+    """
+    stride = DOA3_VERTEX_STRIDE + 4 * obj.weights
+    weight = [struct.unpack_from("<f", obj.vertices, i * stride + 12)[0]
+              for i in range(obj.vertex_count)]
+    moved = bytearray(obj.vertices)
+    for i in range(obj.vertex_count):
+        y = struct.unpack_from("<f", moved, i * stride + 4)[0]
+        struct.pack_into("<f", moved, i * stride + 4, y - offset)
+
+    def piece(keep, vertices) -> Object:
+        words = []
+        commands = bytearray(obj.material[:DOA2U_COMMANDS - DOA2U_LAYOUT_BLOCKS])
+        for command, start, count in _doa2u_commands(obj):
+            strip = struct.unpack_from(f"<{count}H", obj.indices, 2 * start)
+            runs, run = [], None
+            for t in range(count - 2):
+                mean = sum(weight[v] for v in strip[t:t + 3]) / 3
+                if keep(mean):
+                    run = run or [t, t]
+                    run[1] = t
+                elif run:
+                    runs.append(run)
+                    run = None
+            if run:
+                runs.append(run)
+            for first, last in runs:
+                part = list(strip[first:last + 3])
+                if first % 2:
+                    part.insert(0, part[0])
+                block = bytearray(command)
+                geometry = 0x70 + 16 * _u32(command, 0x64)
+                struct.pack_into("<2I", block, geometry + 4, len(words), len(part) - 2)
+                commands += block
+                words += part
+        return replace(obj, vertices=bytes(vertices), material=bytes(commands),
+                       index_count=len(words),
+                       indices=struct.pack(f"<{len(words)}H", *words))
+
+    return (piece(lambda w: w >= JOIN_OVERLAP, obj.vertices),
+            piece(lambda w: w <= 1 - JOIN_OVERLAP, moved))
 
 
 def _merge_objects(pieces, vertex_room: int, index_room: int):
@@ -919,6 +988,11 @@ LIGHTING_MODES = {3: 0, 1: 4, 2: 2, 0: 2}
 #: DOA2U draw paths (marker bits 0-2, model_draw) that queue a range for the
 #: sorted, blended pass, as DOA3's draw type 1 does (kasA0's hair and eyes).
 BLENDED_PATHS = {1, 3, 4, 5}
+#: The cull mode a block's first strip command sets, by the cull bits in its
+#: flags word (+0x0c), as DOA2U's engine maps them (DOA2.xbe 0x7b0278).  kasA0
+#: culls its blocks flagged 1 with 0x901, but a DOA2U part culled that way in
+#: DOA3 lost its front faces (the chest skin vanished).
+CULL_MODES = {0: 0, 1: 0x900, 2: 0x901, 3: 0}
 
 
 def _doa3_material(command: bytes, sphere) -> bytes:
@@ -926,13 +1000,15 @@ def _doa3_material(command: bytes, sphere) -> bytes:
 
     Words 0-8 are the marker (bit 0 turns fog off), the size (set with the
     commands, see :func:`_material_block`), the draw type (1 blended, 0
-    plain), a spare flags word, the bounding sphere and the lighting word.  The
-    D3DMATERIAL8 and the stages follow as in DOA2U, with ``S`` at +0x68 and the
+    plain), the flags word's cull bits, the bounding sphere and the lighting
+    word.  The D3DMATERIAL8 and the stages follow as in DOA2U, with ``S`` at
+    +0x68 and the
     stages, whose first word is a texture number, at +0x6c.
     """
     stages = _u32(command, 0x64)
     blended = int(_u32(command, 0) & 7 in BLENDED_PATHS)
-    head = struct.pack("<4I4fI", MATERIAL_BLOCK | (_u32(command, 0x0C) >> 2 & 1), 0, blended, 0,
+    flags = _u32(command, 0x0C)
+    head = struct.pack("<4I4fI", MATERIAL_BLOCK | (flags >> 2 & 1), 0, blended, flags & 3,
                        *sphere, LIGHTING_MODES[_u32(command, 0x68) & 3])
     return head + command[0x20:0x64] + struct.pack("<I", stages) + command[0x70:0x70 + 16 * stages]
 
@@ -945,17 +1021,18 @@ def _material_block(head: bytes, commands, base: int) -> bytes:
     """A DOA3 material block: ``head``, the strip count, a spare word, the commands.
 
     The fight draws a block's commands as one strip from the first command's
-    first index; each is ``(size, first index, triangles, cull)``.  The block
-    is ``29 + 4S + 4n`` dwords.
+    first index, culled as the first command says; each is ``(size, first
+    index, triangles, cull)``, and a later command's cull of 2 would add a
+    parity index, so every command carries the block's mode.  The block is
+    ``29 + 4S + 4n`` dwords.
     """
+    cull = CULL_MODES[_u32(head, 0x0C) & 3]
     stages = _u32(head, 0x68)
     block = bytearray(head)
     struct.pack_into("<I", block, 4, 29 + 4 * stages + 4 * len(commands))
     block += struct.pack("<2I", len(commands), 0)
     for _, size, start, count in commands:
-        # shortcut: cull 0 draws both sides; DOA2U's cull bits (+0x0c) are not
-        # carried, so a part is never culled. Map them if back faces show.
-        block += struct.pack("<4I", size, base + start, count, 0)
+        block += struct.pack("<4I", size, base + start, count, cull)
     return bytes(block)
 
 
@@ -1071,6 +1148,10 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
         if bone is None or not obj.vertex_count or not obj.index_count:
             unplaced.append(obj.index)
             continue
+        if obj.index in tables.joins and obj.weights:
+            parent, offset = tables.joins[obj.index]
+            obj, upper = split_joint(obj, offset)
+            objects_by_bone.setdefault(parent, []).append(upper)
         objects_by_bone.setdefault(bone, []).append(obj)
 
     if grow:
@@ -1246,6 +1327,30 @@ def drop_face_animation(cat: bytes) -> bytes:
     return bytes(out)
 
 
+def drop_joint_welds(cat: bytes) -> bytes:
+    """Switch off the reference model's per-item vertex rewrites.
+
+    Section 3 (header word 0x10) holds offsets to item records.  A record's
+    first word points to the destination byte-offset lists ``FUN_0004f5b8``
+    uses to weld joints every frame.  Those offsets and the optional source
+    lists selected by flag bits 0x10 and 0x20 belong to the reference model,
+    not the converted one.  A zero first control word skips the destination
+    lists; clearing those bits skips the source copies and transforms.  The
+    item records and their matrix offsets stay intact for binding and drawing.
+    """
+    out = bytearray(cat)
+    section = _u32(out, 0x10)
+    for item in range(16):
+        relative = _u32(out, section + 4 * item)
+        if relative == 0:
+            break
+        record = section + relative
+        weld = section + _u32(out, record)
+        struct.pack_into("<I", out, weld, 0)
+        out[record + 0x0B] &= ~0x30
+    return bytes(out)
+
+
 def find_costume(disc: Path, name: str) -> tuple[bytes, bytes]:
     """Read and decrypt one costume from a DOA2U disc folder."""
     archives = [
@@ -1322,8 +1427,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.out:
         parser.error("--out is required unless --report")
-    # Every conversion puts a DOA2U head over the reference's.
-    base_cat = drop_face_animation(args.base_cat.read_bytes()) if args.base_cat else None
+    # Every conversion puts DOA2U geometry over the reference's.
+    base_cat = (drop_joint_welds(drop_face_animation(args.base_cat.read_bytes()))
+                if args.base_cat else None)
     converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
                                 grow=not args.no_grow)
     args.out.mkdir(parents=True, exist_ok=True)

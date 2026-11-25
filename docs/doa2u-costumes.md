@@ -308,6 +308,7 @@ word. A block is `29 + 4S + 4n` dwords:
 | 0 | `0x80000000`; bit 0 turns fog off (`FUN_00156810`) |
 | 4 | the block's size in dwords |
 | 8 | draw type: 0 plain; 1 blended (`FUN_00158d60`/`FUN_00159620`, kasA0's hair and eyes); 2, 3 |
+| 0xc | cull bits: every `kasA0` block with 1 starts its strip with cull `0x901` |
 | 0x10 | bounding sphere: centre and radius |
 | 0x20 | lighting: 0 lighting and specular, 2 neither, 4 lighting only |
 | 0x24 | D3DMATERIAL8 |
@@ -337,8 +338,12 @@ same resources.
 So the converter rewrites every record with its own list after it, with one
 block per DOA2U command. Each range is cut into commands of at most 60
 triangles. The block's texture numbers index the DOA2U textures, which replace
-the reference's. The header grows by a 4 KiB multiple. Cull is 0 (both sides)
-for every command. The record before the listed ones, `kasA0`'s ponytail at
+the reference's. The header grows by a 4 KiB multiple. Each command culls by
+the DOA2U flags' cull bits as DOA2U's engine maps them: 1 is `0x900`, 2 is
+`0x901`. `kasA0`'s own blocks flagged 1 cull `0x901`, but mapped that way a
+DOA2U part lost its front faces. Drawn without culling, the back faces of the
+torso's skin layer (culled ranges under the gi) showed through the gi as skin
+patches at the shoulders and chest. The record before the listed ones, `kasA0`'s ponytail at
 `0x144`, is the model's object 0 (the `MDL`'s own list starts at `0x28`, one
 word before the one the converter reads). Its material named `kasA0`'s
 textures, so it is emptied.
@@ -369,6 +374,43 @@ the DOA2U head in slot 4 (kasA0's head and hair), those writes tore the face
 and chest apart; a write watch on a face vertex named `0x49b30`. The converter
 writes the table's count as 0, so none of the callbacks start and the face
 keeps its modelled expression.
+
+**Section 3 rewrites joint vertices by reference-model byte offset.** Its
+offset table names item records. `FUN_0004f4b9` relocates each record's first
+two offsets; the first is a list of control words and destination byte
+offsets, the second its transform data. The byte at `+8` selects the
+destination part through the per-fighter object table. `FUN_0004f5b8`, reached
+from `FUN_00047bc0`, walks that list every frame and writes the transformed
+position and normal at each destination offset. A control below `0x10` first
+selects that matrix; each following run is a source row's destination offsets,
+then `0xffffffff`. A second `0xffffffff` ends the control's runs, and a zero
+control ends the list. Runs cannot be empty: the writer stores before testing
+the destination terminator. Its transform data has a 128-byte basis followed by
+one 32-byte position/normal source vertex per run.
+
+Flag bits `0x10` and `0x20` can additionally use the lists at `+0xc` and
+`+0x10`. Each starts with a source part number, then has a source byte offset
+and one or more destination offsets ended by `0xffffffff`; a `0xffffffff`
+source offset ends the list. Bit 0 of the source offset suppresses the normal
+copy. The first list copies the source position directly; the second transforms
+it through the active matrix first. `kasA0` leaves both flag bits off. These
+are file lists, not pairs built by proximity at load.
+
+The converted slots do not have the reference's vertex layout or counts, so
+those writes pull cloth and skin out of place; a list can also run past a
+smaller converted slot into the next one. The converter writes a zero first
+control word to each item's destination list and clears the two optional
+source flags. It keeps the item records and their matrix offsets, which still
+bind and draw the parts.
+
+**The knee caps are split between thigh and shin.** DOA2U's caps (objects 6
+and 9) are weighted: they sit in their shin's space, origin at the knee, with
+weight 1 on the shin at the bottom ring and 0 at the top. DOA3 draws a costume
+part with one matrix, so `split_joint` cuts each cap by triangle: triangles
+with a mean shin weight of at least 0.1 go to the shin, those of at most 0.9
+to the thigh, moved 0.4033 down the thigh (the shin's translation in the
+thigh's space in a fight capture). The shared band covers most of the seam as
+the knee bends; a small notch still opens at the front of a bent knee.
 
 **The parts pair by shape, not only by bone.** Both models hold the same
 sets in the same order: three tiny parts (12, 8 and 4 vertices), the two eyes
@@ -493,13 +535,12 @@ Bones 15-22 hold no geometry on either side in these two costumes.
 
 - The face does not animate (no blinking, mouth or expressions): section 2's
   callbacks are off, since their data indexes `kasA0`'s vertices.
-- Skin shows through at the shoulders and wrists.
 - The volumes (DOA2U 44-58) are not drawn; the part table that would blend them
   is `kasA0`'s.
-- DOA2U's cull bits are not carried, so every part draws both sides.
 - Physics is dropped, so nothing swings.
 - Explicit vertex weights are dropped, so a part is rigid where DOA2U skinned
-  it.
+  it; the knee caps are split instead and still notch at a bent knee. The
+  elbows show a small step.
 - The DOA2U bones of objects 6, 9, 14, 41, 42 and the thin strands (24, 25, 36,
   37) are guesses: they are cloth and ribbons DOA2U's physics moves.
 - Only `kas00` was tried.

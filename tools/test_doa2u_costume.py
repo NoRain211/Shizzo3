@@ -473,6 +473,27 @@ class BonePlacementTest(unittest.TestCase):
         _, report = costume.convert(source, base, tables=tables)
         self.assertEqual(report["unmapped"], [1])
 
+    def test_knee_caps_ride_their_own_shins(self):
+        self.assertEqual(costume.KASUMI.bone_for(6), costume.KASUMI.bone_for(26))
+        self.assertEqual(costume.KASUMI.bone_for(9), costume.KASUMI.bone_for(38))
+
+    def test_split_joint_overlaps_and_keeps_winding(self):
+        weights = [1, 1, 1, 0, 0, 0]
+        vertices = b"".join(struct.pack("<3ff3f2f", 0, 0.5, 0, w, 0, 0, 1, 0, 0)
+                            for w in weights)
+        command = bytearray(0x80)
+        struct.pack_into("<2I", command, 0, 0x80000000, 0x80)
+        struct.pack_into("<4I", command, 0x70, 0x20, 0, 4, 0)
+        obj = costume.Object(index=6, weights=1, vertex_count=6, index_count=6,
+                             material=bytes(0x70) + bytes(command), vertices=vertices,
+                             indices=struct.pack("<6H", *range(6)))
+        own, parent = costume.split_joint(obj, 0.4)
+        self.assertEqual(struct.unpack("<5H", own.indices), (0, 1, 2, 3, 4))
+        self.assertEqual(struct.unpack("<6H", parent.indices), (1, 1, 2, 3, 4, 5))
+        self.assertEqual([c[1:] for c in costume._doa2u_commands(parent)], [(0, 6)])
+        self.assertAlmostEqual(struct.unpack_from("<f", parent.vertices, 4)[0], 0.1, places=6)
+        self.assertAlmostEqual(struct.unpack_from("<f", own.vertices, 4)[0], 0.5, places=6)
+
     def test_tables_round_trip_through_json(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "bones.json"
@@ -513,6 +534,22 @@ class PhysicsSectionTest(unittest.TestCase):
         self.assertEqual(dropped[:0x40], bytes(cat)[:0x40])
         self.assertEqual(dropped[0x44:], bytes(cat)[0x44:])
 
+    def test_dropping_joint_welds_disables_item_vertex_lists(self):
+        cat = bytearray(0x100)
+        struct.pack_into("<5I", cat, 0, 1, 20, 24, 28, 0x20)
+        struct.pack_into("<3I", cat, 0x20, 0x40, 0x80, 0)
+        for record, flags, weld in ((0x60, 0xF0 | 1, 0xC0), (0xA0, 1 << 5, 0xD0)):
+            struct.pack_into("<I", cat, record, weld)
+            cat[record + 0x0B] = flags
+            struct.pack_into("<I", cat, 0x20 + weld, 0x10)
+        dropped = costume.drop_joint_welds(bytes(cat))
+        self.assertEqual(u32(dropped, 0xE0), 0)
+        self.assertEqual(u32(dropped, 0xF0), 0)
+        self.assertEqual(dropped[0x6B], 0xC1)
+        self.assertEqual(dropped[0xAB], 0)
+        self.assertEqual(u32(dropped, 0x60), 0xC0)
+        self.assertEqual(u32(dropped, 0xA0), 0xD0)
+        self.assertEqual(u32(dropped, 0x28), 0)
 
 class GrowthTest(unittest.TestCase):
     def tables(self):
@@ -580,13 +617,13 @@ class GrowthTest(unittest.TestCase):
 
     def test_each_material_command_becomes_a_block(self):
         tables = costume.BoneTables(doa2u_objects={0: 3}, doa3_objects={0: 3}, bones={3: 3})
-        # Two ranges of one strip: [0, 6) and [6, 10), the second untextured,
-        # unlit and with fog off.
+        # Two ranges of one strip: [0, 6), culled (flag 1), and [6, 10),
+        # untextured, unlit and with fog off.
         unlit = bytearray(costume.EMPTY_COMMAND.ljust(0x80, b"\0"))
         struct.pack_into("<I", unlit, 4, 0x80)
         struct.pack_into("<I", unlit, 0x0C, 4)
         struct.pack_into("<4I", unlit, 0x70, 0x20, 6, 2, 0)
-        source = build_doa2u([(0, 8, 10)], commands={0: [doa2u_command(7, 0, 4), bytes(unlit)]})
+        source = build_doa2u([(0, 8, 10)], commands={0: [doa2u_command(7, 0, 4, flags=1), bytes(unlit)]})
         base = build_doa3_growable([(4, 6)])
         converted, _ = costume.convert(source, base, tables=tables, grow=True)
         slot = costume.parse_doa3(converted).objects[0]
@@ -597,6 +634,10 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<f", converted, lit + 0x24)[0], 1.0)
         self.assertEqual(u32(converted, dark), costume.MATERIAL_BLOCK | 1)
         self.assertEqual(u32(converted, dark + 0x20), 2)
+        # Flag 1 culls clockwise, as DOA2U's engine maps it.
+        self.assertEqual(u32(converted, lit + 0x0C), 1)
+        self.assertEqual(u32(converted, lit + 0x6C + 16 + 8 + 12), 0x900)
+        self.assertEqual(u32(converted, dark + 0x6C + 8 + 12), 0)
 
     def test_the_doa2u_textures_replace_the_reference(self):
         texels = [bytes([n]) * 0x100 for n in (1, 2)]
