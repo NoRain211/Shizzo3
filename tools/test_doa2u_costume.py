@@ -1,5 +1,6 @@
 """Tests for tools/doa2u_costume.py, on synthetic bytes only."""
 
+import re
 import struct
 import tempfile
 import unittest
@@ -505,6 +506,68 @@ class GrowthTest(unittest.TestCase):
         source = build_doa2u([(0, 4, 6)])
         base = bytearray(build_doa3_growable([(4, 6)]))
         struct.pack_into("<I", base, costume.vertex_table(bytes(base)) + 16, 0x40)
+        with self.assertRaises(costume.CostumeError):
+            costume.convert(source, bytes(base), tables=self.tables(), grow=True)
+
+
+class ReuseTest(unittest.TestCase):
+    """Growth fills the vertex ranges the reference slots free before appending."""
+
+    def tables(self):
+        return costume.BoneTables(doa2u_objects={0: 3, 1: 4},
+                                  doa3_objects={0: 3, 1: 4}, bones={3: 3, 4: 4})
+
+    def test_a_slot_reuses_the_range_it_frees(self):
+        source = build_doa2u([(0, 4, 6), (0, 3, 3)])
+        base = build_doa3_growable([(8, 6), (4, 6)])
+        converted, report = costume.convert(source, base, tables=self.tables(), grow=True)
+        header = u32(base, 8)
+        model = costume.parse_doa3(converted)
+        self.assertEqual(model.objects[0].vertex_offset, header)
+        self.assertEqual(model.objects[1].vertex_offset, header + 4 * 0x20)
+        self.assertLessEqual(model.objects[1].vertex_offset + 3 * 0x20, len(base))
+        self.assertEqual(report["reused"], 7 * 0x20)
+        self.assertEqual(u32(converted, 4), len(converted))
+        table = costume.vertex_table(converted)
+        for position, obj in enumerate(model.objects):
+            self.assertEqual(header + u32(converted, table + 12 * (position + 1) + 4),
+                             obj.vertex_offset)
+
+    def test_only_what_does_not_fit_is_appended(self):
+        source = build_doa2u([(0, 3, 3), (0, 6, 6)])
+        base = build_doa3_growable([(2, 6), (6, 6)])
+        converted, report = costume.convert(source, base, tables=self.tables(), grow=True)
+        header = u32(base, 8)
+        model = costume.parse_doa3(converted)
+        self.assertEqual(model.objects[0].vertex_offset, header)
+        self.assertGreaterEqual(model.objects[1].vertex_offset, len(base))
+        self.assertEqual(report["reused"], 3 * 0x20)
+        self.assertEqual(u32(converted, 4), len(converted))
+
+    def test_a_bank_past_the_costume_select_buffer_is_refused(self):
+        source = build_doa2u([(0, 3, 3)])
+        base = build_doa3_growable([(40000, 6), (30000, 6)])
+        self.assertGreater(len(base), costume.COSTUME_SELECT_LIMIT)
+        with self.assertRaises(costume.CostumeError) as caught:
+            costume.convert(source, base, tables=self.tables(), grow=True)
+        message = str(caught.exception)
+        self.assertIn(f"{costume.COSTUME_SELECT_LIMIT:#x}", message)
+        written = int(re.search(r"is (\d+) bytes", message).group(1))
+        self.assertGreater(written, costume.COSTUME_SELECT_LIMIT)
+
+    def test_refuses_a_span_another_table_entry_names(self):
+        source = build_doa2u([(0, 4, 6)])
+        base = bytearray(build_doa3_growable([(8, 6)]))
+        struct.pack_into("<I", base, costume.vertex_table(bytes(base)) + 4, 0x20)
+        with self.assertRaises(costume.CostumeError):
+            costume.convert(source, bytes(base), tables=self.tables(), grow=True)
+
+    def test_refuses_a_span_another_object_names(self):
+        source = build_doa2u([(0, 4, 6)])
+        base = bytearray(build_doa3_growable([(8, 6)]))
+        base[0x40:0x44] = b"OBJ\0"
+        struct.pack_into("<I", base, 0x50, 4)
+        struct.pack_into("<I", base, 0x54, u32(base, 8))
         with self.assertRaises(costume.CostumeError):
             costume.convert(source, bytes(base), tables=self.tables(), grow=True)
 

@@ -74,13 +74,20 @@ vertex_offset` for all 69 objects of `kasA0`).
 
 Capacity is the reason this matters: `kasA0` holds 21,671 indices and `kas00`
 38,018, so laying a DOA2U costume over the reference slots in place runs out of
-room. `convert_by_bone(..., grow=True)` instead appends every slot's vertices
-(16-byte aligned, in slot order) and then every slot's indices past the end of
-the bank, repoints the slot's record (`+0x0c` split, `+0x10` vertex count,
-`+0x14` vertex offset, `+0x18` index count, `+0x1c` index offset) and its
-vertex-table entry, and rewrites the total-size word. Nothing already in the
-file moves, so every other offset stays valid, and the object count and cat are
-untouched, which the bone binding depends on.
+room. `convert_by_bone(..., grow=True)` instead reuses the vertices each
+reference slot frees: every slot is repointed, so its old range
+(`vertex_offset` .. `+ vertex_count * 32`) is dead, and each new slot's vertices
+go first-fit into those ranges (16-byte aligned, in slot order). Only what does
+not fit is appended past the end of the bank, followed by every slot's indices.
+A range another object or table entry still names is not reused, and a bank
+longer than `0x200000` is refused: DOA3's costume select reads a costume `.xpr`
+into a 2 MiB buffer at `0x824d8000`. The slot's record (`+0x0c` split, `+0x10`
+vertex count, `+0x14` vertex offset, `+0x18` index count, `+0x1c` index offset)
+and its vertex-table entry are repointed, and the total-size word is rewritten.
+Nothing already in the file moves, so every other offset stays valid, and the
+object count and cat are untouched, which the bone binding depends on. `kas00`
+laid into `kasA0` reuses 566,400 of the 578,912 bytes its objects free and
+appends only the 76,312 index bytes, for a 1,624,600-byte bank.
 
 DOA3's material blocks (0x94 bytes each, ending in `[0x80][word][2][0]` and the
 `0x12345678` sentinel) have a different shape from DOA2U's 144-byte material

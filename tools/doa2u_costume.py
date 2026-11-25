@@ -39,6 +39,8 @@ VERTEX_TABLE_TAG = 0x00800001
 BANK_TOTAL_WORD = 0x04
 BANK_HEADER_WORD = 0x08
 BANK_TABLE_WORD = 0x10
+# DOA3's costume select reads a costume .xpr into a 2 MiB buffer at 0x824d8000.
+COSTUME_SELECT_LIMIT = 0x200000
 
 
 class CostumeError(Exception):
@@ -663,15 +665,81 @@ EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 EMPTY_INDICES = [0, 0, 0, 0]
 
 
-def _grow(buffer: bytearray, model: Model, fills) -> None:
-    """Append every filled slot's geometry past the bank and repoint the slot.
+def _free_spans(model: Model, fills) -> list[list[int]]:
+    """The reference vertex ranges the fills no longer name, merged when adjacent.
+
+    Every fill repoints its slot's record and vertex-table entry, so the slot's
+    own vertices are dead.  Nothing between two adjacent ranges is live either,
+    so they become one run.
+    """
+    rewritten = {slot.record_start for _, slot, _, _ in fills}
+    spans = [[obj.vertex_offset, obj.vertex_offset + obj.vertex_count * DOA3_VERTEX_STRIDE]
+             for obj in model.objects
+             if obj.record_start in rewritten and obj.vertex_offset and obj.vertex_count]
+    spans.sort()
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def _check_spans_unclaimed(buffer: bytearray, model: Model, header: int, table: int,
+                           spans: list[list[int]], fills) -> None:
+    """Refuse to reuse a span another object or vertex-table entry still names.
+
+    Object records are the table's objects plus any record outside it (a DOA3
+    bank carries an extra ``OBJ`` at the object table's end); a hit inside a
+    record or an index list is not a record's start and is skipped.
+    """
+    settled = set()
+    for obj in model.objects:
+        settled.add((obj.record_start, obj.record_end))
+        if obj.index_offset and obj.index_count:
+            settled.add((obj.index_offset, obj.index_offset + 2 * obj.index_count))
+    rewritten_records = {slot.record_start for _, slot, _, _ in fills}
+    rewritten_entries = {table + 12 * (position + 1) for position, _, _, _ in fills}
+
+    def claimed(start: int, end: int) -> bool:
+        return any(start < span[1] and span[0] < end for span in spans)
+
+    for tag in range(0, header - 0x1F, 4):
+        if buffer[tag:tag + 4] != OBJECT_TAG or tag in rewritten_records:
+            continue
+        if any(start <= tag < end for start, end in settled):
+            continue
+        count = _u32(buffer, tag + 0x10)
+        offset = _u32(buffer, tag + 0x14)
+        if count and offset and claimed(offset, offset + count * DOA3_VERTEX_STRIDE):
+            raise CostumeError(
+                f"object at {tag:#x} still names vertex data at {offset:#x}")
+
+    for entry in range(table, header - 11, 12):
+        if entry in rewritten_entries or _u32(buffer, entry) != VERTEX_TABLE_TAG:
+            continue
+        relative = _u32(buffer, entry + 4)
+        if not relative:
+            continue
+        offset = header + relative
+        if claimed(offset, offset + DOA3_VERTEX_STRIDE):
+            raise CostumeError(
+                f"vertex-table entry at {entry:#x} still names data at {offset:#x}")
+
+
+def _grow(buffer: bytearray, model: Model, fills) -> int:
+    """Lay every filled slot's geometry into the reference bank; return bytes reused.
 
     The vertex data of a DOA3 bank sits after the header, and the resource table
     names each buffer by a header-relative offset: the entry at table position
-    ``k + 1`` is object ``k``'s, which is checked for every object first.
-    Appending leaves every offset already in the file valid, so only the written
-    slots' records and table entries change.  The object count and the cat are
-    untouched, so the game's bone binding stays as it was.
+    ``k + 1`` is object ``k``'s, which is checked for every object first.  Each
+    fill repoints its slot's record and table entry, so the slot's own vertices
+    are dead: a fill's vertices go first-fit into those ranges (16-byte aligned)
+    and only what does not fit is appended past the bank.  The indices follow
+    the appended vertices.  Nothing already in the file moves, so every other
+    offset stays valid; the object count and the cat are untouched, so the
+    game's bone binding stays as it was.
     """
     header = _u32(buffer, BANK_HEADER_WORD)
     length = len(buffer)
@@ -686,35 +754,60 @@ def _grow(buffer: bytearray, model: Model, fills) -> None:
             raise CostumeError(
                 f"vertex table entry {position + 1} does not name object {slot.index}")
 
-    vertices = bytearray()
-    indices = bytearray()
+    free = _free_spans(model, fills)
+    _check_spans_unclaimed(buffer, model, header, table, free, fills)
+
+    append_start = _align(length, 16)
+    appended = bytearray()
     layout = []
+    reused = 0
     for position, slot, slot_vertices, slot_indices in fills:
-        vertex_offset = len(vertices)
-        vertices += slot_vertices
-        vertices += b"\0" * (-len(vertices) % 16)
-        index_offset = len(indices)
+        need = _align(len(slot_vertices), 16)
+        absolute = None
+        for span in free:
+            candidate = _align(span[0], 16)
+            if candidate + need <= span[1]:
+                span[0] = candidate + need
+                absolute = candidate
+                break
+        if absolute is None:
+            absolute = append_start + len(appended)
+            appended += slot_vertices
+            appended += b"\0" * (-len(appended) % 16)
+        else:
+            buffer[absolute:absolute + len(slot_vertices)] = slot_vertices
+            reused += len(slot_vertices)
+        layout.append((position, slot, absolute, len(slot_vertices), len(slot_indices),
+                       slot_indices))
+
+    index_start = append_start + len(appended)
+    indices = bytearray()
+    for *_, slot_indices in layout:
         if slot_indices:
             indices += struct.pack(f"<{len(slot_indices)}H", *slot_indices)
         indices += b"\0" * (-len(indices) % 4)
-        layout.append((position, slot, vertex_offset, len(slot_vertices),
-                       index_offset, len(slot_indices)))
 
-    vertex_start = _align(length, 16)
-    index_start = vertex_start + len(vertices)
-    buffer += b"\0" * (index_start + len(indices) - length)
-    buffer[vertex_start:vertex_start + len(vertices)] = vertices
+    buffer += b"\0" * (max(length, index_start + len(indices)) - length)
+    buffer[append_start:append_start + len(appended)] = appended
     buffer[index_start:index_start + len(indices)] = indices
-    for position, slot, vertex_offset, vertex_bytes, index_offset, index_count in layout:
-        absolute = vertex_start + vertex_offset
+
+    index_cursor = 0
+    for position, slot, absolute, vertex_bytes, index_count, _ in layout:
         count = vertex_bytes // DOA3_VERTEX_STRIDE
         struct.pack_into("<I", buffer, slot.record_start + 0x0C, count)
         struct.pack_into("<I", buffer, slot.record_start + 0x10, count)
         struct.pack_into("<I", buffer, slot.record_start + 0x14, absolute)
         struct.pack_into("<I", buffer, slot.record_start + 0x18, index_count)
-        struct.pack_into("<I", buffer, slot.record_start + 0x1C, index_start + index_offset)
+        struct.pack_into("<I", buffer, slot.record_start + 0x1C, index_start + index_cursor)
         struct.pack_into("<I", buffer, table + 12 * (position + 1) + 4, absolute - header)
+        index_cursor += index_count * 2
+        index_cursor += -index_cursor % 4
     struct.pack_into("<I", buffer, BANK_TOTAL_WORD, len(buffer))
+    if len(buffer) > COSTUME_SELECT_LIMIT:
+        raise CostumeError(
+            f"the grown bank is {len(buffer)} bytes, past the "
+            f"{COSTUME_SELECT_LIMIT:#x}-byte costume-select buffer")
+    return reused
 
 
 def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
@@ -727,9 +820,11 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
     merges the surplus into the bone's slots, up to their room.
 
     With ``grow`` the slots are no longer bounded by the reference: each one's
-    geometry is appended past the bank and its record and vertex-table entry are
+    geometry is laid first-fit into the vertices its slot frees and only the
+    rest is appended past the bank, with its record and vertex-table entry
     repointed at it (see :func:`_grow`), so a costume that needs more vertices
-    or indices than its reference still converts whole.  A slot with no object
+    or indices than its reference still converts whole.  A bank past the
+    costume-select buffer raises :class:`CostumeError`.  A slot with no object
     for its bone is then written as one degenerate fan instead of keeping the
     reference costume's part.
     """
@@ -831,13 +926,14 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
         fills.append((position[slot.index], slot, vertices, indices))
 
     buffer = bytearray(base_xpr)
-    _grow(buffer, base, fills)
+    reused = _grow(buffer, base, fills)
     report = {
         "objects": len(placed),
         "placed": len(placed),
         "slots": len(fills),
         "filled": sum(1 for slot in base.objects if chosen[slot.index]),
         "vertices": written,
+        "reused": reused,
         "missing": sorted(unplaced),
         "unmapped": sorted(unplaced),
     }
