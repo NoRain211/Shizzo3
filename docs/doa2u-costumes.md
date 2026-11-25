@@ -1,12 +1,13 @@
 # DOA2U costumes in DOA3
 
-Status: prototype. A Dead or Alive Ultimate costume is read from the player's
-own DOA2U disc, decrypted, and its geometry is laid into a DOA3 costume file.
-The vertex format converts and draws in game; the companion `.cat` has no DOA3
-equivalent here, so the DOA3 costume's skeleton, materials and draw plan are
-kept and only vertices move (see [In game](#in-game)). Nothing from either disc
-is tracked in this repository: `tools/doa2u_costume.py` reads the disc at run
-time.
+Status: prototype that draws a whole costume. A Dead or Alive Ultimate costume
+is read from the player's own DOA2U disc, decrypted, and its geometry is laid
+into a DOA3 costume file by the bone each part follows, so Kasumi's `kas00`
+fights as one model in DOA3 (see [In game](#in-game)). The companion `.cat` has
+no DOA3 equivalent here, so the DOA3 costume's skeleton, materials and draw plan
+are kept and only vertices move; the DOA2U soft-body section is carried over as
+it is ([physics](doa2u-physics.md)). Nothing from either disc is tracked in this
+repository: `tools/doa2u_costume.py` reads the disc at run time.
 
 ## The disc
 
@@ -59,6 +60,27 @@ starts where the list ends.
 Geometry offsets in DOA3 point past the `MDL` resource, into the vertex buffers
 the XPR lists at its 0x1992c-style table (12-byte entries: a `0x00800001` word,
 a header-relative offset, zero).
+
+### Bank layout and growth
+
+`kasA0.xpr` reads as: `XPR0`, the total size, the header size, a flag word, the
+resource table's offset, then the `MDL` at 0x14. Everything up to the header
+size is one packed blob — object records with their index lists right after
+them, then the resource table — and the vertex data starts at the header size,
+which is where the table's offsets are relative to. The table opens with five
+type-pair words and then 12-byte entries; its first entry is a spare, so entry
+`k + 1` holds object `k`'s vertex offset (`header + entry = object
+vertex_offset` for all 69 objects of `kasA0`).
+
+Capacity is the reason this matters: `kasA0` holds 21,671 indices and `kas00`
+38,018, so laying a DOA2U costume over the reference slots in place runs out of
+room. `convert_by_bone(..., grow=True)` instead appends every slot's vertices
+(16-byte aligned, in slot order) and then every slot's indices past the end of
+the bank, repoints the slot's record (`+0x0c` split, `+0x10` vertex count,
+`+0x14` vertex offset, `+0x18` index count, `+0x1c` index offset) and its
+vertex-table entry, and rewrites the total-size word. Nothing already in the
+file moves, so every other offset stays valid, and the object count and cat are
+untouched, which the bone binding depends on.
 
 DOA3's material blocks (0x94 bytes each, ending in `[0x80][word][2][0]` and the
 `0x12345678` sentinel) have a different shape from DOA2U's 144-byte material
@@ -167,13 +189,24 @@ that is the next thing to find.
 ```
 python tools/doa2u_costume.py --disc <DOA2U disc folder> --name kas00 \
     --base <DOA3 costume>.xpr --base-cat <DOA3 costume>.cat \
-    --out <folder> --as kas04
+    --out <folder> --as kas04 [--bones <tables>.json] [--physics]
 ```
 
 `--base` is a DOA3 costume of the same character (the player's Booster Disc
 files, or one read from their own DOA3 disc). `--report` prints both structures
 instead of writing. `--geometry-only` writes DOA2U vertices over the reference
 objects without changing any count or slot, to isolate the vertex data.
+
+`--bones` names the object-to-bone tables (below); without it the built-in table
+for `--name` is used, and `--write-tables` dumps the one a run used. `--physics`
+appends the DOA2U soft-body section to the DOA3 cat and rewrites the strand
+matrix slots through the same bone map ([physics](doa2u-physics.md));
+`--drop-physics` instead empties the reference costume's soft-body table.
+
+Each DOA2U object goes into the reference slot whose bone it follows, so the
+reference costume's cat, skeleton, material blocks and draw plan stay valid and
+only geometry moves. By default the slots grow (see below); `--no-grow` keeps
+each reference slot's size, which fits `kas00`'s body but not its indices.
 
 The output pair goes in the title's save folder
 (`.recomp-storage/partition1/TDATA/54430001`) under a name the game offers as a
@@ -194,39 +227,52 @@ Reference run, to separate the costume from the harness: with `kas04` holding a
 copy of the DOA3 `kasA0` pair, costume 4 shows the DOA3 model and the game runs
 on.
 
-Two conversions were tried.
+Three conversions were tried.
 
 **`--geometry-only` renders.** DOA2U vertices written over the reference
 objects, with the reference's own counts, index lists and materials, load and
 draw: Kasumi stands and fights in the DOA3 school uniform's materials but with
-DOA2U vertex positions, so the silhouette is torn — a spike from the chest, a
-spike for an arm, gaps at the head — because each DOA3 index list addresses
+DOA2U vertex positions, so the silhouette is torn - a spike from the chest, a
+spike for an arm, gaps at the head - because each DOA3 index list addresses
 vertices that belong to a different part of the DOA2U mesh. The game keeps
 running. Evidence: `private/doa2u-evidence/geometry-only-fight.png`.
 
 So the vertex format converts: 32-byte position/normal/UV vertices are accepted
 and drawn, and a costume with DOA2U positions renders.
 
-**Reassigning objects stops the game.** With the full conversion — DOA2U
-objects laid into reference slots by size, each object's counts, split word and
-index list rewritten — the game opens the pair, leaves costume 4's model pane
-empty, and stops:
-
-```
-recomp runtime: undeclared 4-byte guest memory access at 0xbf802180
-recomp runtime: undeclared access registers eax=0xbf802180 ... edi=0xbf800000
-recomp runtime: dispatch frame 0 target=0x0004a630 ... function=sub_0004C560
-recomp stop: memory:0xbf802180 ... kind=runtime-error exit_code=2
-```
-
-`edi` holds `-1.0`, a UV word from a vertex; the access comes from the
-character-select code's call into `0x0004a630`. Evidence:
+**Reassigning objects in place stops the game.** With DOA2U objects laid into
+reference slots by size, each object's counts, split word and index list
+rewritten inside the reference's room, the game opens the pair, leaves costume
+4's model pane empty, and stops on an undeclared access in `sub_0004C560`
+through the character-select code. Evidence:
 `private/doa2u-evidence/full-conversion-stop.txt`.
 
-The difference between the two runs is which object holds which vertices: the
-DOA3 cat names objects and bones, so an object's vertex count and split word are
-part of the skeleton binding, not free data. The prototype can only move
-vertices, not objects.
+**By bone, with the bank grown, it renders.** `kas00` laid into `kasA0` by the
+tables below places all 74 objects in the 69 slots and grows the bank from
+1,548,288 to 2,191,000 bytes; with its physics section appended the cat is
+354,384 bytes. The pair was installed as the save folder's `kasA0` (the run
+folder's own `.recomp-storage`, original kept aside) because Story Mode always
+loads that costume, and the input script that reaches it is `START` at poll
+11,600 and `A` at 11,900, 12,600, 13,300 and 14,000 (polls are port-0 samples,
+one a frame): title, Story Mode, character select with Kasumi already under the
+cursor, then the fight against Bass on the snow stage at swap ~13,000. Kasumi
+stands, fights and falls over as a whole model - the blue dress, the white
+sleeves and leggings, the ponytail and its ribbon all in place, no spikes and no
+gaps - and the game keeps running through a lost round into the continue
+prompt. Evidence: `private/doa2u-evidence/kas00-fight-143.png`,
+`kas00-fight-149.png`, `kas00-fight-152.png`, `kas00-fight-158.png`.
+
+That run is the converted mesh and not the reference, checked from the same
+log: of 9,162 draw lines, 284 have all four vertex positions in the converted
+bank's mesh and 212 in the original `kasA0` bank's (the two share the body
+mesh, which is why the reference still scores).
+
+An earlier attempt that laid the objects into reference slots by size stopped
+the game at an undeclared access in `sub_0004C560`
+(`private/doa2u-evidence/full-conversion-stop.txt`). The bone binding is the
+difference: a slot's mesh has to be the part its bone moves, and the bank
+growth is what lets each slot hold its own.
+
 
 ## Runtime bone binding
 
@@ -237,62 +283,107 @@ loads. A debug-only hook now logs it at the draw instead of guessing:
 |---|---|---|
 | Per-part draw | `D3DDevice_DrawIndexedVertices` `0x001B3940`, rebound in `d3d_draw_adapter.c` | `D3DDevice_DrawIndexedVertices` `0x348450`, rebound in `d3d8_draw_adapter.c` |
 | Index-data base | global `0x001C017C` (set by `D3DDevice_SetIndices`) | global `0x00355054` |
-| Part matrix | WORLD transform (state 6) in the device | vertex-program constants, shadow at `0x00354440` |
+| Part matrix | WORLD transform (state 6) in the device | WORLD transform at `device + 0xde0` in the D3D8 device |
 | Bone bank | 4 fighters at `0x004785D0`, stride `0x5C0`, 23 bones of 64 bytes | 4 fighters at `0x00875C20`, stride `0x800`, 32 bones of 64 bytes |
 
 Set `RECOMP_PART_BONE_LOG=1` to enable it (DOA3 also accepts
 `RECOMP_PART_BONE_START=<swap>`), in both ports. It prints one line per
-distinct object/bone pair: the index-data pointer, the index list's first
-eight and last four indices, the first four referenced vertex positions, the
-fighter, the matched bone, the alignment score and the 16 matrix floats. Each
-fighter's bone bank is printed once. The hook reads one environment variable
-and returns when off.
+distinct object/bone pair: the index-data pointer, the vertex buffer it read,
+the present it was drawn at, the index list's first eight and last four
+indices, the first four referenced vertex positions, the fighter, the matched
+bone, the alignment score and the 16 matrix floats. Each fighter's bone bank is
+printed once. The hook reads one environment variable and returns when off.
 
 The match compares each part matrix's three axis rows (or columns) with every
 candidate bone's, after normalising scale; a part matrix is the bone matrix
 times a per-part translation, so its rotation is the bone's. In DOA3 the draw
-is a triangle-strip *segment* of an object, so the log's `count` is not the
-object's index count; the object is identified by the index buffer pointer
-and the referenced positions, not by the count.
+is one segment of an object's index list, so the log's `count` is not the
+object's index count; the object is identified by its vertex buffer and the
+referenced positions, not by the count.
 
-### What was observed in DOA3
+### The two tables
 
-Kasumi's costume 4 (`kasA0`) was selected in a fight
-(`private/doa2u-evidence/kasA0-costume-select.png`,
-`kasA0-fight.png`). The hook reported these object/bone pairs for fighter 0
-(objects 0-53 of the costume's 70-entry table, bones 0-16). A slash separates
-runs that matched more than one bone, which is not yet resolved and may be a
-mis-identification:
+Each side was read from a fight reached with scripted input, and every draw was
+identified two ways: the index values it logged (eight from the head, four from
+the tail of the fan segment; they come from the object's index list and survive
+whatever the game did to the vertices) and the four vertex positions (they are
+that object's vertices unless the game deformed them, which it does for hair,
+cloth and faces). The bone is the world matrix the fighter's bank matched, at
+`score` 0.999 or better. The vertex-buffer pointer (`vdata`) that the log now
+carries groups a frame's draws by object before the vote.
+
+Kasumi's DOA2U costume `kas00` (74 objects, 32-bone bank; bones 0-16 carry
+geometry) was captured in a Time Attack fight: title, profile, mode select,
+character select, all on the default selections, which are Kasumi in `kas00`:
 
 ```
-0:0  5:2  11:15  12:3  13:4  14:4/19  16:6  17:6/7  19:6/7  20:4/8
-25:10  26:16  27:9  28:10  29:10/20  31:12  32:12  34:12/13
-35:10/14  37:1  39:0  40:1  41:2  42:3  43:4  44:5  45:6
-46:6/7  47:4/8  48:9  49:10  50:11  51:12  52:12/13  53:10/14
+bone  0: 6 9 10 43 44 49 55 59
+bone  1: 0 1 2 29 45 47 48 50 51 53 54 56 57 60
+bone  2: 3 14 15 16 17 24 25 36 37 42 46 61 67 73
+bone  3: 18 21 62 66    bone  4: 20 22    bone  5: 23 28 63 64
+bone  6: 5              bone  7: 26 41    bone  8: 19 27
+bone  9: 4 7 11 12 30 33 68 72
+bone 10: 13 32 34 65 71 bone 11: 35 40 69 70
+bone 12: 8 52 58        bone 13: 38      bone 14: 31 39
 ```
 
-The remaining objects produced no confident match in the captured frames
-(the log's 5000-line cap and the run's camera/costume state leave gaps), so
-this is a partial table, not the finished one. Bones are the DOA3 bank slots
-0-22; what each slot is anatomically is not established here.
+Her DOA3 costume `kasA0` (69 objects, 23-bone bank) was captured in the Story
+Mode fight the same input reaches. The capture itself only identified 18
+objects, so this table keeps the earlier partial capture's entries and fills
+the rest from geometry:
 
-The DOA2U hook compiles and was built, but the capture run did not reach a
-fight inside its watchdog: it spent the run in the archive checks that follow
-boot. No DOA2U object/bone table and no cross-game bone correspondence are
-therefore reported. The same log is the way to get both once a run reaches
-`kas00` in a fight.
+```
+bone  0: 0 38 39 54 59 65
+bone  1: 4 6 7 22 37 40 55 57 58 60 61 63 64 66 67
+bone  2: 5 18 41 56      bone  3: 8 12 42    bone  4: 2 13 14 43
+bone  5: 15 44           bone  6: 16 45      bone  7: 17 19 46
+bone  8: 20 47           bone  9: 1 23 27 33 48
+bone 10: 3 9 10 24 25 28 29 35 49
+bone 11: 21 30 36 50     bone 12: 31 32 51 62 68
+bone 13: 34 52           bone 14: 53         bone 15: 11    bone 16: 26
+```
+
+Two things are inferred, and `tools/doa2u_costume.py` says so where it holds
+the tables. A DOA2U object the capture never saw — the four weighted objects
+(4, 6, 7, 9, whose `0x24`-byte vertices the hook skips) and the small hair and
+ribbon pieces the game deforms before drawing — takes the bone of the DOA3 slot
+its vertices overlap, at a 2 cm threshold. A slot the DOA3 capture never saw
+takes the bone of the DOA2U object it overlaps. An entry the capture matched
+against two bones keeps the one the other game also names, so each body part
+has a slot on both sides.
+
+### The bone correspondence
+
+`bones` is the identity over bones 0-22: both games number the same skeleton,
+and the capture shows it. The arm and leg pairs land on the same numbers — DOA2U
+objects 21 and 33 are the two 724-vertex sleeves on bones 3 and 9, DOA3 slots 42
+and 48 are the same pair on 3 and 9; DOA2U 23/35 (818 vertices, bones 5/11) pair
+with DOA3 44/50. What each bone is can be read from where its geometry sits in
+model space (y up, x to the character's left):
+
+| bone | DOA2U geometry | reads as |
+|---|---|---|
+| 0 | y -0.18..1.21, a 1.4 m column | root/spine, the costume's long pieces |
+| 1 | y -0.32..1.03, the torso mesh (2760 + 1210 vertices) | spine/chest |
+| 2 | y -0.58..0.24, x +/-0.28 | hips, skirt and legs |
+| 3 | y -0.41..0.05 | thighs |
+| 4, 5 | x +0.04..0.23, y -0.06..0.06 | right arm, upper and lower |
+| 6, 7, 8 | y -0.39..0.01 | right leg joints |
+| 9 | y -0.41..0.13 | left thigh |
+| 10, 11 | x -0.23..0.02 | left arm, upper and lower |
+| 12 | y -0.38..1.08 with z -0.46 | the long hair |
+| 13, 14 | y -0.39..0.08 | left leg joints |
+
+Bones 15-22 hold no geometry on either side in these two costumes.
 
 ## What is missing
 
-- Object identity. With the DOA3 cat unchanged, each object's index and counts
-  are what the draw code names, so a mesh may only be moved into the object
-  that body part already occupies. The runtime builds a per-part table of
-  0x44-byte records with a bone index at `+0x1c` (`FUN_0008cbd0` reads it,
-  and `FUN_00156f10` draws one index range per 0x40-byte matrix). The
-  `RECOMP_PART_BONE_LOG` hook (above) reads the same draw and has produced a
-  partial DOA3 object/bone table; the DOA2U half and the cross-game bone
-  correspondence are still open, so the converter cannot place objects by
-  bone yet.
+- The inferred table entries. The hook skips the four weighted objects (4, 6,
+  7, 9) and the game deforms the hair and ribbon pieces before drawing them, so
+  neither the index values nor the positions name their object. They, and the
+  DOA3 slots the earlier capture missed, take the bone of whatever they overlap
+  at 2 cm. Every one of those is a guess; the weakest are the entries whose
+  overlap was under 0.2: `kas00` objects 4, 7, 52, 58, 65, 66, 71 and 72.
 - The DOA2U cat itself: bone order, draw bytecode, cloth. `apa\0`/`apv\0`
   blocks (`FUN_000602f0`) and the section A pair list (`FUN_0005b9f0`) are the
   entry points; the rest of the payload is packed and not yet decoded.
@@ -301,10 +392,12 @@ therefore reported. The same log is the way to get both once a run reaches
   reference object can leave the block understating the object.
 - Explicit vertex weights are dropped, so a loaded mesh is rigid where DOA2U
   skinned it: elbows, knees and joints would not bend.
-- Only `kas00` was tried. Another costume needs its own reference object counts
-  to check the slot fit, and the texture ordinals in the kept material blocks
-  stay the DOA3 costume's.
+- Only `kas00` was tried, and it went in as the save folder's `kasA0` because
+  Story Mode always loads that slot. The game never opened `kas04` in the runs
+  that reached a fight, so costume 4 itself is still unproven; the main menu's
+  Versus mode is where a costume can be picked, and the scripted input here
+  cannot reach it.
 
-The next step is a DOA2U cat reader for its section A pair list, so objects can
-be matched by bone rather than by size, then a real `.cat` conversion for the
-skeleton itself.
+The next step is a DOA2U cat reader for its section A pair list, so the weighted
+and deformed objects can be bound from the file instead of by overlap, then a
+real `.cat` conversion for the skeleton itself.
