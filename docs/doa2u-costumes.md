@@ -240,7 +240,7 @@ loads. A debug-only hook now logs it at the draw instead of guessing:
 | Part matrix | WORLD transform (state 6) in the device | vertex-program constants, shadow at `0x00354440` |
 | Bone bank | 4 fighters at `0x004785D0`, stride `0x5C0`, 23 bones of 64 bytes | 4 fighters at `0x00875C20`, stride `0x800`, 32 bones of 64 bytes |
 
-Set `RECOMP_PART_BONE_LOG=1` to enable it (optionally
+Set `RECOMP_PART_BONE_LOG=1` to enable it (DOA3 also accepts
 `RECOMP_PART_BONE_START=<swap>`), in both ports. It prints one line per
 distinct object/bone pair: the index-data pointer, the index list's first
 eight and last four indices, the first four referenced vertex positions, the

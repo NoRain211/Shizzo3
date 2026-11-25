@@ -96,7 +96,7 @@ does not have.
 
 `RECOMP_PART_BONE_LOG=1` logs the object/bone pairing at the per-part draw
 (`docs/doa2u-costumes.md`); `RECOMP_PART_BONE_START=<swap>` starts it at that
-present. The same option is in the DOA2U port.
+present. The DOA2U port has the log option.
 
 ## Runner flags
 
