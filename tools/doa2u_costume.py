@@ -417,7 +417,8 @@ def _convert_geometry_only(source: Model, base: Model, base_xpr: bytes) -> tuple
 
 
 def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False,
-            tables: BoneTables | None = None, grow: bool = False) -> tuple[bytes, dict]:
+            tables: BoneTables | None = None, grow: bool = False,
+            base_cat: bytes | None = None) -> tuple[bytes, dict]:
     """Lay DOA2U geometry into the DOA3 reference costume.
 
     With ``tables`` each DOA2U object goes into a reference slot bound to the
@@ -434,7 +435,7 @@ def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False,
     the vertex data from every other difference between the two formats.
     """
     if tables is not None and not geometry_only:
-        return convert_by_bone(doa2u_xpr, base_xpr, tables, grow=grow)
+        return convert_by_bone(doa2u_xpr, base_xpr, tables, grow=grow, base_cat=base_cat)
     source = parse_doa2u(doa2u_xpr)
     base = parse_doa3(base_xpr)
     if geometry_only:
@@ -658,7 +659,11 @@ def _merge_with_gap(pieces) -> tuple[bytes, list[int]]:
         words = [value + first for value in struct.unpack_from(
             f"<{len(piece.indices) // 2}H", piece.indices)]
         if indices and words:
-            indices += [indices[-1], words[0], words[0]]
+            # Degenerate joiners, and one more when needed so the next piece
+            # starts at an even strip position and keeps its winding.
+            indices += [indices[-1], words[0]]
+            if len(indices) % 2:
+                indices.insert(len(indices) - 1, indices[-2])
         vertices += packed
         indices += words
     return bytes(vertices), indices
@@ -668,19 +673,51 @@ EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 EMPTY_INDICES = [0, 0, 0, 0]
 
 
-def _grow(buffer: bytearray, model: Model, fills) -> tuple[int, int]:
+def cat_vertex_claims(cat: bytes, low: int, high: int) -> set[int]:
+    """The reference model vertices a DOA3 costume cat names by file offset.
+
+    The joint skin (the cat's ``LNK`` section) and its soft-body table weld onto
+    the rigid parts by the absolute ``.xpr`` offset of a vertex: every costume
+    cat holds tens to hundreds of 32-byte-aligned words inside its own model's
+    vertex data.  The game builds the joints from those addresses each frame, so
+    they must keep holding the reference costume's vertices.
+    """
+    return {offset for offset in struct.unpack_from(f"<{len(cat) // 4}I", cat, 0)
+            if low <= offset < high}
+
+
+def _skip_claimed(vertex_count: int, indices: list[int], claimed: list[int]):
+    """Spread vertices over a slot's positions, stepping over the claimed ones.
+
+    Returns ``(position of each vertex, remapped indices, vertices spanned)``.
+    """
+    taken = set(claimed)
+    positions = []
+    cursor = 0
+    for _ in range(vertex_count):
+        while cursor in taken:
+            cursor += 1
+        positions.append(cursor)
+        cursor += 1
+    span = positions[-1] + 1 if positions else 0
+    return positions, [positions[index] for index in indices], span
+
+
+def _grow(buffer: bytearray, model: Model, fills,
+          base_cat: bytes | None = None) -> tuple[int, int, int]:
     """Lay every filled slot's geometry into the reference bank.
 
-    Returns the bytes written in place and the bytes appended.
+    Returns the vertex bytes written in place, the vertex bytes appended and
+    how far the header rebuild moved the vertex data (see
+    :func:`_rebuild_header`, which puts every index list after its record).
 
     The vertex data of a DOA3 bank sits after the header, and the resource table
     names each buffer by a header-relative offset: the entry at table position
     ``k + 1`` is object ``k``'s, which is checked for every object first.  Each
     fill repoints its slot's record and table entry.  Each slot's geometry
     stays at its own range when it fits and is appended past the bank when it
-    grows; the indices follow the appended vertices.  Nothing else in the
-    file moves, so every other offset stays valid; the object count and the
-    cat are untouched, so the game's bone binding stays as it was.
+    grows.  The object count is untouched, so the game's bone binding stays
+    as it was.
     """
     header = _u32(buffer, BANK_HEADER_WORD)
     length = len(buffer)
@@ -706,51 +743,218 @@ def _grow(buffer: bytearray, model: Model, fills) -> tuple[int, int]:
     appended = bytearray()
     layout = []
     reused = 0
+    ends = [obj.vertex_offset + obj.vertex_count * DOA3_VERTEX_STRIDE
+            for obj in model.objects if obj.vertex_offset and obj.vertex_count]
+    claims = cat_vertex_claims(base_cat, header, max(ends)) if base_cat and ends else set()
+    # A slot written in place also steps over the vertices the cat names, so the
+    # joint skin keeps welding onto the reference positions it was built for; an
+    # appended slot leaves its old range, and so those vertices, untouched.
     for position, slot, slot_vertices, slot_indices in fills:
         room = slot.vertex_count * DOA3_VERTEX_STRIDE
-        absolute = slot.vertex_offset if slot.vertex_offset and len(slot_vertices) <= room else None
-        if absolute is None:
+        claimed = [(offset - slot.vertex_offset) // DOA3_VERTEX_STRIDE for offset in claims
+                   if slot.vertex_offset <= offset < slot.vertex_offset + room
+                   and (offset - slot.vertex_offset) % DOA3_VERTEX_STRIDE == 0]
+        spots, remapped, span = _skip_claimed(
+            len(slot_vertices) // DOA3_VERTEX_STRIDE, list(slot_indices), claimed)
+        if slot.vertex_offset and span * DOA3_VERTEX_STRIDE <= room:
+            absolute = slot.vertex_offset
+            for number, spot in enumerate(spots):
+                source = number * DOA3_VERTEX_STRIDE
+                target = absolute + spot * DOA3_VERTEX_STRIDE
+                buffer[target:target + DOA3_VERTEX_STRIDE] = \
+                    slot_vertices[source:source + DOA3_VERTEX_STRIDE]
+            reused += len(slot_vertices)
+            slot_indices = remapped
+            vertex_bytes = span * DOA3_VERTEX_STRIDE
+        else:
             absolute = append_start + len(appended)
             appended += slot_vertices
             appended += b"\0" * (max(room - len(slot_vertices), 0) + (-len(appended) % 16))
-        else:
-            buffer[absolute:absolute + len(slot_vertices)] = slot_vertices
-            reused += len(slot_vertices)
-        layout.append((position, slot, absolute, len(slot_vertices), len(slot_indices),
+            vertex_bytes = len(slot_vertices)
+        layout.append((position, slot, absolute, vertex_bytes, len(slot_indices),
                        slot_indices))
 
-    index_start = append_start + len(appended)
-    indices = bytearray()
-    for *_, slot_indices in layout:
-        if slot_indices:
-            indices += struct.pack(f"<{len(slot_indices)}H", *slot_indices)
-        indices += b"\0" * (-len(indices) % 4)
-
-    buffer += b"\0" * (max(length, index_start + len(indices)) - length)
+    buffer += b"\0" * (append_start + len(appended) - length)
     buffer[append_start:append_start + len(appended)] = appended
-    buffer[index_start:index_start + len(indices)] = indices
-
-    index_cursor = 0
-    for position, slot, absolute, vertex_bytes, index_count, _ in layout:
+    lists = {}
+    for position, slot, absolute, vertex_bytes, _, slot_indices in layout:
         count = vertex_bytes // DOA3_VERTEX_STRIDE
         struct.pack_into("<I", buffer, slot.record_start + 0x0C, count)
         struct.pack_into("<I", buffer, slot.record_start + 0x10, count)
         struct.pack_into("<I", buffer, slot.record_start + 0x14, absolute)
-        struct.pack_into("<I", buffer, slot.record_start + 0x18, index_count)
-        struct.pack_into("<I", buffer, slot.record_start + 0x1C, index_start + index_cursor)
         struct.pack_into("<I", buffer, table + 12 * (position + 1) + 4, absolute - header)
-        index_cursor += index_count * 2
-        index_cursor += -index_cursor % 4
-    struct.pack_into("<I", buffer, BANK_TOTAL_WORD, len(buffer))
+        lists[slot.record_start] = list(slot_indices)
+    # The records start with the first OBJ after the object table; that can be a
+    # record the table does not list (kasA0 has one at 0x144).
+    first = OBJECT_TABLE + 4 * model.object_count
+    while first < header and buffer[first:first + 4] != OBJECT_TAG:
+        first += 4
+    rebuilt, delta = _rebuild_header(bytes(buffer), first, lists)
+    buffer[:] = rebuilt
     if len(buffer) > COSTUME_SELECT_LIMIT:
         raise CostumeError(
             f"the grown bank is {len(buffer)} bytes, past the "
             f"{COSTUME_SELECT_LIMIT:#x}-byte costume-select buffer")
-    return reused, len(appended)
+    return reused, len(appended), delta
+
+
+#: Real triangles per strip command the rebuild writes; even, so every command
+#: after the first starts at an even strip position and keeps its winding.
+STRIP_CHUNK = 60
+RECORD_TRAILER = struct.pack("<2I", 0, 0x12345678)
+MATERIAL_BLOCK = 0x80000000
+
+
+def _strip_commands(strip: list[int]) -> tuple[list[int], list[tuple[int, int, int, int]]]:
+    """Cut one stitched triangle strip into DOA3 strip commands.
+
+    The fight draws each command as a strip of its own: ``(0, 0x40 + 0x20 * n,
+    start, n)`` with ``n`` real triangles.  The first command covers ``n + 2``
+    indices; every later one opens with two joiner indices (the previous
+    command's last index, then its own first), as the game's own lists do, and
+    covers ``n + 4``.  Consecutive commands overlap by two strip indices, so no
+    triangle is lost at a cut.
+    """
+    out: list[int] = []
+    commands = []
+    start = 0
+    while True:
+        remaining = len(strip) - start
+        count = remaining - 2 if remaining - 2 <= STRIP_CHUNK else STRIP_CHUNK
+        piece = strip[start:start + count + 2]
+        if out:
+            commands.append((0, 0x40 + 0x20 * count, len(out), count))
+            out += [out[-1], piece[0]] + piece
+        else:
+            commands.append((0, 0x40 + 0x20 * count, 0, count))
+            out += piece
+        if start + count + 2 >= len(strip):
+            return out, commands
+        start += count
+
+
+def _record_blocks(data: bytes, start: int) -> tuple[list[tuple[int, int]], int]:
+    """A DOA3 record's material blocks as ``(offset, length)`` and the record's end.
+
+    A block is ``[0x80000000][dwords]`` and ``dwords * 4`` bytes long in all;
+    the record ends with ``0, 0x12345678``.
+    """
+    blocks = []
+    cursor = start + 0x60
+    while _u32(data, cursor) == MATERIAL_BLOCK:
+        length = 4 * _u32(data, cursor + 4)
+        blocks.append((cursor, length))
+        cursor += length
+    if data[cursor:cursor + 8] != RECORD_TRAILER:
+        raise CostumeError(f"the record at {start:#x} does not end in its trailer")
+    return blocks, cursor + 8
+
+
+def _restripped_record(data: bytes, start: int, commands) -> bytes:
+    """The record with its first material block drawing ``commands`` and the rest none.
+
+    A block holds a 0x70-byte material, ``S`` 16-byte texture stages (``S`` at
+    +0x68, the last stage's last word is the command count), the commands and
+    one spare word: ``29 + 4 * S + 4 * n`` dwords.
+    """
+    blocks, end = _record_blocks(data, start)
+    out = bytearray(data[start:start + 0x60])
+    for number, (offset, _) in enumerate(blocks):
+        stages = _u32(data, offset + 0x68)
+        fixed = bytearray(data[offset:offset + 0x70 + 16 * stages])
+        drawn = commands if number == 0 else []
+        struct.pack_into("<I", fixed, 4, 29 + 4 * stages + 4 * len(drawn))
+        struct.pack_into("<I", fixed, 0x70 + 16 * stages - 4, len(drawn))
+        out += fixed
+        for command in drawn:
+            out += struct.pack("<4I", *command)
+        out += b"\0" * 4
+    return bytes(out + RECORD_TRAILER)
+
+
+def _rebuild_header(data: bytes, first_record: int, lists: dict[int, list[int]]):
+    """Put each record's index list straight after it, as the game reads it.
+
+    The fight draws a part from the list that follows its record, through the
+    strip commands in its material blocks, not through the record's index
+    pointer.  So the records are walked in file order and rewritten with their
+    lists after them (``lists`` replaces a record's list and restrips it); the
+    header grows by a 4 KiB multiple and the vertex data after it moves by the
+    same amount.  Returns the bank and that shift: vertex offsets the costume's
+    cat names must move with it (see :func:`shift_cat`).
+    """
+    header = _u32(data, BANK_HEADER_WORD)
+    starts = {}
+    region = bytearray()
+    cursor = first_record
+    records = []
+    while cursor < header and data[cursor:cursor + 4] == OBJECT_TAG:
+        _, end = _record_blocks(data, cursor)
+        count = _u32(data, cursor + 0x18)
+        if cursor in lists:
+            words, commands = _strip_commands(lists[cursor])
+            record = bytearray(_restripped_record(data, cursor, commands))
+        else:
+            source = _u32(data, cursor + 0x1C)
+            words = list(struct.unpack_from(f"<{count}H", data, source))
+            record = bytearray(data[cursor:end])
+        old_list_end = end + 2 * count
+        cursor = old_list_end + (-old_list_end % 4)
+        new_start = first_record + len(region)
+        starts[len(records)] = new_start
+        struct.pack_into("<I", record, 0x18, len(words))
+        struct.pack_into("<I", record, 0x1C, new_start + len(record))
+        region += record + struct.pack(f"<{len(words)}H", *words)
+        region += b"\0" * (-len(region) % 4)
+        records.append(record)
+    if not records:
+        raise CostumeError(f"no object record at {first_record:#x}")
+    tail = data[cursor:header]
+    grown = first_record + len(region) + len(tail) - header
+    delta = _align(max(grown, 0), 0x1000)
+    out = bytearray(data[:first_record] + region + tail + b"\0" * (delta - grown) + data[header:])
+
+    struct.pack_into("<I", out, BANK_HEADER_WORD, header + delta)
+    struct.pack_into("<I", out, BANK_TABLE_WORD, _u32(data, BANK_TABLE_WORD) + grown)
+    old_starts = []
+    cursor = first_record
+    while cursor < header and data[cursor:cursor + 4] == OBJECT_TAG:
+        old_starts.append(cursor)
+        _, end = _record_blocks(data, cursor)
+        list_end = end + 2 * _u32(data, cursor + 0x18)
+        cursor = list_end + (-list_end % 4)
+    moved = {old: starts[number] for number, old in enumerate(old_starts)}
+    for new_start in moved.values():
+        if _u32(out, new_start + 0x14):
+            struct.pack_into("<I", out, new_start + 0x14, _u32(out, new_start + 0x14) + delta)
+    count = _u32(data, MDL_OFFSET + 4)
+    for number in range(count):
+        entry = OBJECT_TABLE + 4 * number
+        old = _u32(data, entry)
+        if old in moved:
+            struct.pack_into("<I", out, entry, moved[old])
+    struct.pack_into("<I", out, BANK_TOTAL_WORD, len(out))
+    return bytes(out), delta
+
+
+def shift_cat(cat: bytes, low: int, high: int, delta: int) -> bytes:
+    """Move the vertex offsets a costume cat names by ``delta``.
+
+    Those are the vertices of the model (``low`` .. ``high``, 32-byte vertices
+    from ``low``) the joint skin welds onto; the header rebuild moves every
+    vertex by ``delta``.
+    """
+    if not delta:
+        return cat
+    words = list(struct.unpack_from(f"<{len(cat) // 4}I", cat))
+    for number, word in enumerate(words):
+        if low <= word < high and (word - low) % DOA3_VERTEX_STRIDE == 0:
+            words[number] = word + delta
+    return struct.pack(f"<{len(words)}I", *words) + cat[len(words) * 4:]
 
 
 def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
-                    grow: bool = False) -> tuple[bytes, dict]:
+                    grow: bool = False, base_cat: bytes | None = None) -> tuple[bytes, dict]:
     """Lay each DOA2U object into a DOA3 slot bound to the corresponding bone.
 
     The reference costume keeps its records, counts, split words, offsets and
@@ -787,7 +991,8 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
         objects_by_bone.setdefault(bone, []).append(obj)
 
     if grow:
-        return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced)
+        return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced,
+                              base_cat)
 
     vertex_room = _slot_room(base, len(base_xpr), "vertex_offset")
     index_room = _slot_room(base, len(base_xpr), "index_offset")
@@ -826,7 +1031,7 @@ def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
 
 
 def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
-                   unplaced) -> tuple[bytes, dict]:
+                   unplaced, base_cat: bytes | None = None) -> tuple[bytes, dict]:
     """Fill every slot with its geometry, reusing the reference where it may.
 
     One object per slot of its bone; a bone with more objects than slots merges
@@ -865,7 +1070,9 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
         fills.append((position[slot.index], slot, vertices, indices))
 
     buffer = bytearray(base_xpr)
-    reused, appended = _grow(buffer, base, fills)
+    reused, appended, shift = _grow(buffer, base, fills, base_cat)
+    vertex_end = max(obj.vertex_offset + obj.vertex_count * DOA3_VERTEX_STRIDE
+                     for obj in base.objects if obj.vertex_offset)
     report = {
         "objects": len(placed),
         "placed": len(placed),
@@ -874,6 +1081,8 @@ def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
         "vertices": written,
         "reused": reused,
         "appended": appended,
+        # Vertex offsets the reference cat names move with the vertex data.
+        "cat_shift": (_u32(base_xpr, BANK_HEADER_WORD), vertex_end, shift),
         "missing": sorted(unplaced),
         "unmapped": sorted(unplaced),
     }
@@ -978,7 +1187,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--out is required unless --report")
     base_cat = args.base_cat.read_bytes() if args.base_cat else None
     converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
-                                grow=not args.no_grow)
+                                grow=not args.no_grow, base_cat=base_cat)
+    if base_cat is not None and "cat_shift" in report:
+        base_cat = shift_cat(base_cat, *report["cat_shift"])
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.as_name or args.name
     (args.out / f"{name}.xpr").write_bytes(converted)

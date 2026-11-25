@@ -143,16 +143,19 @@ def build_doa3_growable(objects):
     ``objects`` is a list of ``(vertex_count, index_count)``.
     """
     count = len(objects)
-    header_end = 0x140
     table_end = costume.OBJECT_TABLE + 4 * count
-    cursor = max(header_end, table_end)
+    header_end = max(0x140, table_end)
+    cursor = header_end
+    # One material block with one texture stage and one strip command, then the
+    # record trailer: 0x60 + 4 * (29 + 4 + 4) + 8 bytes.
+    record_size = 0x60 + 4 * 37 + 8
     records = []
     for vertex_count, index_count in objects:
         record_start = cursor
-        index_offset = record_start + 0x60
+        index_offset = record_start + record_size
         records.append((record_start, index_offset, vertex_count, index_count))
         cursor = index_offset + 2 * index_count
-    cursor += -cursor % 4
+        cursor += -cursor % 4
     table = cursor
     cursor += 4 * 5 + 12 * (count + 1)
     header = cursor
@@ -175,7 +178,13 @@ def build_doa3_growable(objects):
         struct.pack_into("<I", out, record_start + 0x14, vertex_offset)
         struct.pack_into("<I", out, record_start + 0x18, index_count)
         struct.pack_into("<I", out, record_start + 0x1C, index_offset)
-        struct.pack_into("<I", out, record_start + 0x28, 0x12345678)
+        block = record_start + 0x60
+        triangles = max(index_count - 2, 0)
+        struct.pack_into("<II", out, block, 0x80000000, 37)
+        struct.pack_into("<I", out, block + 0x68, 1)
+        struct.pack_into("<I", out, block + 0x7C, 1)
+        struct.pack_into("<4I", out, block + 0x80, 0, 0x40 + 0x20 * triangles, 0, triangles)
+        struct.pack_into("<II", out, block + 4 * 37, 0, 0x12345678)
         for position in range(index_count):
             struct.pack_into("<H", out, index_offset + 2 * position, position % max(vertex_count, 1))
         for position in range(vertex_count):
@@ -471,11 +480,14 @@ class GrowthTest(unittest.TestCase):
         model = costume.parse_doa3(converted)
         self.assertEqual([obj.vertex_count for obj in model.objects], [6, 5])
         self.assertEqual([obj.index_count for obj in model.objects], [12, 9])
+        header = u32(converted, 8)
         for obj in model.objects:
             self.assertGreaterEqual(obj.vertex_offset, len(base))
-            self.assertGreaterEqual(obj.index_offset, len(base))
+            # The fight reads a part's list from straight after its record.
+            self.assertLess(obj.index_offset, header)
+            self.assertEqual(converted[obj.index_offset - 8:obj.index_offset],
+                             costume.RECORD_TRAILER)
         # The vertex-buffer entries name the same data the records do.
-        header = u32(converted, 8)
         table = costume.vertex_table(converted)
         for position, obj in enumerate(model.objects):
             self.assertEqual(header + u32(converted, table + 12 * (position + 1) + 4),
@@ -499,8 +511,9 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(report["placed"], 2)
         slot = costume.parse_doa3(converted).objects[0]
         self.assertEqual(slot.vertex_count, 9)
-        # The larger piece first, [0,1,2], then the gap [2,5,5], then [5,6,7].
-        self.assertEqual(list(struct.unpack_from("<9H", slot.indices)), [0, 1, 2, 2, 5, 5, 5, 6, 7])
+        # The larger piece first, [0,1,2], then degenerate joiners [2,2,5], so
+        # [5,6,7] starts at an even strip position and keeps its winding.
+        self.assertEqual(list(struct.unpack_from("<9H", slot.indices)), [0, 1, 2, 2, 2, 5, 5, 6, 7])
 
     def test_a_table_that_does_not_match_the_bank_is_refused(self):
         source = build_doa2u([(0, 4, 6)])
@@ -508,6 +521,63 @@ class GrowthTest(unittest.TestCase):
         struct.pack_into("<I", base, costume.vertex_table(bytes(base)) + 16, 0x40)
         with self.assertRaises(costume.CostumeError):
             costume.convert(source, bytes(base), tables=self.tables(), grow=True)
+
+
+class StripCommandTest(unittest.TestCase):
+    def triangles(self, strip):
+        """Non-degenerate triangles of a strip, wound as the strip draws them."""
+        out = []
+        for i in range(len(strip) - 2):
+            a, b, c = strip[i:i + 3]
+            if len({a, b, c}) == 3:
+                out.append((a, b, c) if i % 2 == 0 else (b, a, c))
+        return out
+
+    def test_commands_cover_the_list_and_keep_every_triangle(self):
+        strip = list(range(150))
+        words, commands = costume._strip_commands(strip)
+        drawn = []
+        for number, (_, size, start, count) in enumerate(commands):
+            self.assertEqual(size, 0x40 + 0x20 * count)
+            length = count + 2 if number == 0 else count + 4
+            drawn += self.triangles(words[start:start + length])
+        self.assertEqual(commands[-1][2] + commands[-1][3] + 4, len(words))
+        self.assertEqual(sorted(drawn), sorted(self.triangles(strip)))
+
+    def test_a_short_strip_is_one_command(self):
+        words, commands = costume._strip_commands([0, 1, 2, 3])
+        self.assertEqual(words, [0, 1, 2, 3])
+        self.assertEqual(commands, [(0, 0x80, 0, 2)])
+
+
+class HeaderRebuildTest(unittest.TestCase):
+    def test_lists_follow_their_records_and_the_data_moves(self):
+        base = build_doa3_growable([(4, 6), (4, 6)])
+        model = costume.parse_doa3(base)
+        lists = {model.objects[0].record_start: list(range(4)) * 40}
+        rebuilt, delta = costume._rebuild_header(base, model.header_end, lists)
+        self.assertEqual(delta % 0x1000, 0)
+        self.assertGreater(delta, 0)
+        self.assertEqual(u32(rebuilt, 8), u32(base, 8) + delta)
+        self.assertEqual(u32(rebuilt, 4), len(rebuilt))
+        after = costume.parse_doa3(rebuilt)
+        for old, new in zip(model.objects, after.objects):
+            self.assertEqual(new.vertex_offset, old.vertex_offset + delta)
+            self.assertEqual(rebuilt[new.index_offset - 8:new.index_offset], costume.RECORD_TRAILER)
+            self.assertEqual(rebuilt[new.vertex_offset:new.vertex_offset + 0x20],
+                             base[old.vertex_offset:old.vertex_offset + 0x20])
+        self.assertEqual(after.objects[1].indices, model.objects[1].indices)
+        # The vertex table moves with the header's tail and stays header-relative.
+        table = costume.vertex_table(rebuilt)
+        header = u32(rebuilt, 8)
+        for position, obj in enumerate(after.objects):
+            self.assertEqual(header + u32(rebuilt, table + 12 * (position + 1) + 4),
+                             obj.vertex_offset)
+
+    def test_shift_cat_moves_only_vertex_offsets(self):
+        cat = struct.pack("<4I", 0x1000, 0x1020, 0x1010, 7)
+        shifted = costume.shift_cat(cat, 0x1000, 0x2000, 0x3000)
+        self.assertEqual(struct.unpack("<4I", shifted), (0x4000, 0x4020, 0x1010, 7))
 
 
 class SlotRoomTest(unittest.TestCase):
@@ -533,6 +603,23 @@ class SlotRoomTest(unittest.TestCase):
         self.assertEqual(report["reused"], 7 * 0x20)
         self.assertEqual(report["appended"], 0)
         self.assertEqual(u32(converted, 4), len(converted))
+
+    def test_a_vertex_the_cat_names_keeps_the_reference(self):
+        source = build_doa2u([(0, 4, 6), (0, 3, 3)])
+        base = build_doa3_growable([(8, 6), (4, 6)])
+        slot = costume.parse_doa3(base).objects[0]
+        claim = slot.vertex_offset + 2 * 0x20
+        cat = struct.pack("<3I", 0, claim, 0)
+        converted, _ = costume.convert(source, base, tables=self.tables(), grow=True,
+                                       base_cat=cat)
+        # The joint skin welds onto that vertex, so it keeps the reference bytes and
+        # the converted vertices step over it: four vertices now span five spots.
+        self.assertEqual(converted[claim:claim + 0x20], base[claim:claim + 0x20])
+        model = costume.parse_doa3(converted)
+        self.assertEqual(model.objects[0].vertex_offset, slot.vertex_offset)
+        self.assertEqual(model.objects[0].vertex_count, 5)
+        self.assertNotIn(2, struct.unpack_from(f"<{model.objects[0].index_count}H",
+                                               model.objects[0].indices))
 
     def test_a_slot_that_grows_is_appended(self):
         source = build_doa2u([(0, 3, 3), (0, 6, 6)])
