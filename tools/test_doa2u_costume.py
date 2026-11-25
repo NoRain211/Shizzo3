@@ -510,39 +510,43 @@ class GrowthTest(unittest.TestCase):
             costume.convert(source, bytes(base), tables=self.tables(), grow=True)
 
 
-class ReuseTest(unittest.TestCase):
-    """Growth fills the vertex ranges the reference slots free before appending."""
+class SlotRoomTest(unittest.TestCase):
+    """Every slot keeps at least its reference-sized vertex buffer."""
 
     def tables(self):
         return costume.BoneTables(doa2u_objects={0: 3, 1: 4},
                                   doa3_objects={0: 3, 1: 4}, bones={3: 3, 4: 4})
 
-    def test_a_slot_reuses_the_range_it_frees(self):
+    def test_a_slot_that_shrinks_stays_over_its_own_range(self):
         source = build_doa2u([(0, 4, 6), (0, 3, 3)])
         base = build_doa3_growable([(8, 6), (4, 6)])
+        before = costume.parse_doa3(base)
         converted, report = costume.convert(source, base, tables=self.tables(), grow=True)
-        header = u32(base, 8)
         model = costume.parse_doa3(converted)
-        self.assertEqual(model.objects[0].vertex_offset, header)
-        self.assertEqual(model.objects[1].vertex_offset, header + 4 * 0x20)
-        self.assertLessEqual(model.objects[1].vertex_offset + 3 * 0x20, len(base))
+        # The game may still write all 8 reference vertices of slot 0; they stay
+        # inside slot 0's own range, short of slot 1's vertices.
+        self.assertEqual([obj.vertex_offset for obj in model.objects],
+                         [obj.vertex_offset for obj in before.objects])
+        self.assertLessEqual(model.objects[0].vertex_offset + 8 * 0x20,
+                             model.objects[1].vertex_offset)
+        self.assertEqual([obj.vertex_count for obj in model.objects], [4, 3])
         self.assertEqual(report["reused"], 7 * 0x20)
+        self.assertEqual(report["appended"], 0)
         self.assertEqual(u32(converted, 4), len(converted))
+
+    def test_a_slot_that_grows_is_appended(self):
+        source = build_doa2u([(0, 3, 3), (0, 6, 6)])
+        base = build_doa3_growable([(2, 6), (6, 6)])
+        converted, report = costume.convert(source, base, tables=self.tables(), grow=True)
+        model = costume.parse_doa3(converted)
+        self.assertGreaterEqual(model.objects[0].vertex_offset, len(base))
+        self.assertEqual(model.objects[1].vertex_offset, costume.parse_doa3(base).objects[1].vertex_offset)
+        self.assertEqual(report["appended"], 3 * 0x20)
+        header = u32(converted, 8)
         table = costume.vertex_table(converted)
         for position, obj in enumerate(model.objects):
             self.assertEqual(header + u32(converted, table + 12 * (position + 1) + 4),
                              obj.vertex_offset)
-
-    def test_only_what_does_not_fit_is_appended(self):
-        source = build_doa2u([(0, 3, 3), (0, 6, 6)])
-        base = build_doa3_growable([(2, 6), (6, 6)])
-        converted, report = costume.convert(source, base, tables=self.tables(), grow=True)
-        header = u32(base, 8)
-        model = costume.parse_doa3(converted)
-        self.assertEqual(model.objects[0].vertex_offset, header)
-        self.assertGreaterEqual(model.objects[1].vertex_offset, len(base))
-        self.assertEqual(report["reused"], 3 * 0x20)
-        self.assertEqual(u32(converted, 4), len(converted))
 
     def test_a_bank_past_the_costume_select_buffer_is_refused(self):
         source = build_doa2u([(0, 3, 3)])
@@ -554,56 +558,6 @@ class ReuseTest(unittest.TestCase):
         self.assertIn(f"{costume.COSTUME_SELECT_LIMIT:#x}", message)
         written = int(re.search(r"is (\d+) bytes", message).group(1))
         self.assertGreater(written, costume.COSTUME_SELECT_LIMIT)
-
-    def test_refuses_a_span_another_table_entry_names(self):
-        source = build_doa2u([(0, 4, 6)])
-        base = bytearray(build_doa3_growable([(8, 6)]))
-        struct.pack_into("<I", base, costume.vertex_table(bytes(base)) + 4, 0x20)
-        with self.assertRaises(costume.CostumeError):
-            costume.convert(source, bytes(base), tables=self.tables(), grow=True)
-
-    def test_refuses_a_span_another_object_names(self):
-        source = build_doa2u([(0, 4, 6)])
-        base = bytearray(build_doa3_growable([(8, 6)]))
-        base[0x40:0x44] = b"OBJ\0"
-        struct.pack_into("<I", base, 0x50, 4)
-        struct.pack_into("<I", base, 0x54, u32(base, 8))
-        with self.assertRaises(costume.CostumeError):
-            costume.convert(source, bytes(base), tables=self.tables(), grow=True)
-
-    def test_a_vertex_the_cat_names_is_left_alone(self):
-        source = build_doa2u([(0, 8, 12), (0, 4, 6)])
-        base = build_doa3_growable([(8, 6), (4, 6)])
-        header = u32(base, 8)
-        claim = costume._align(header, 0x20) + 0x60
-        # A cat word that names a vertex of the reference model, the shape the
-        # reference soft-body and morph tables use.
-        cat = struct.pack("<3I", 0, claim, 0)
-        converted, report = costume.convert(source, base, tables=self.tables(),
-                                            grow=True, base_cat=cat)
-        self.assertEqual(report["claimed"], 1)
-        model = costume.parse_doa3(converted)
-        for obj in model.objects:
-            start = obj.vertex_offset
-            end = start + obj.vertex_count * 0x20
-            self.assertFalse(start <= claim < end,
-                             f"object {obj.index} covers a vertex the cat names")
-        # The claim fragments the reference range, so the 8-vertex fill goes past
-        # the bank instead of over it.
-        self.assertGreater(report["appended"], 0)
-        self.assertGreaterEqual(max(obj.vertex_offset for obj in model.objects), len(base))
-
-    def test_a_run_that_crosses_a_claim_is_refused(self):
-        base = build_doa3_growable([(8, 6)])
-        header = u32(base, 8)
-        model = costume.parse_doa3(base)
-        table = costume.vertex_table(base)
-        fills = [(0, model.objects[0], b"", [])]
-        with self.assertRaises(costume.CostumeError) as caught:
-            costume._check_spans_unclaimed(bytearray(base), model, header, table,
-                                           [[header, header + 8 * 0x20]], fills,
-                                           [[header + 0x60, header + 0x80]])
-        self.assertIn("the cat names", str(caught.exception))
 
 
 if __name__ == "__main__":

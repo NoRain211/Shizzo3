@@ -74,28 +74,25 @@ vertex_offset` for all 69 objects of `kasA0`).
 
 Capacity is the reason this matters: `kasA0` holds 21,671 indices and `kas00`
 38,018, so laying a DOA2U costume over the reference slots in place runs out of
-room. `convert_by_bone(..., grow=True)` instead reuses the vertices each
-reference slot frees: every slot is repointed, so its old range
-(`vertex_offset` .. `+ vertex_count * 32`) is free, and each new slot's vertices
-go first-fit into those ranges (16-byte aligned, in slot order). Only what does
-not fit is appended past the end of the bank, followed by every slot's indices.
+room. `convert_by_bone(..., grow=True)` instead gives every slot at least its
+reference-sized vertex buffer: a slot whose geometry fits its reference
+`vertex_count` is written over its own range, and one that needs more is
+appended past the end of the bank with that much room, followed by every
+slot's indices.
 
-**The cat names some of those vertices.** The reference costume's
-companion script is carried over unchanged, and it names vertices of the
-reference model by their absolute offset in the `.xpr`: the soft-body
-descriptors' root vertices and their position and index lists, and the morph
-sets, all hold 32-byte-aligned words that land inside the model's vertex data
-(295 vertices in `kasA0`, merged into 214 runs). Every reference costume cat
-does: 32 to 351 such vertices each, while chance alone predicts under one per
-file. Whatever reads them keeps pointing at those addresses for as long as the
-costume's script is in use, so a freed range is only reusable where no such word
-points: `cat_vertex_claims` collects them, `_free_spans` cuts them out of the
-free runs, and `_check_spans_unclaimed` refuses a run that would still cross
-one.
-`kas00` laid into `kasA0` then reuses 478,080 bytes, appends 88,320 — one
-2,760-vertex slot no longer finds a long enough run — and the bank is
-1,712,920 bytes. Growing without `--base-cat` cannot know the claims and says
-so.
+**The game still writes the reference vertex counts.** Some slots are deformed
+every frame as if they held the reference costume's vertices: a strand stepper
+(`FUN_000418e0`, called from `FUN_000430f0`) writes vertex 4408 of `kasA0`'s
+4,894-vertex slot 4. A converted slot with fewer vertices than its reference
+then takes writes past its own data. When the layout packed slots tightly
+(reusing freed ranges first-fit), those writes landed in neighbouring slots and
+the appended index lists: in game the mesh shattered, and a costume-geometry
+probe (`RECOMP_COSTUME_PROBE=1`) found index values such as 48,417 and 64,971
+in lists the file held as at most 237, overwritten with vertex position floats
+every frame, which drew screen-filling, flickering triangles. A write watch on
+one of those words named the stepper. Keeping each slot's reference room keeps
+those writes inside the slot's own spare vertices. `kas00` laid into `kasA0`
+writes 227,936 bytes in place, appends 338,464 and the bank is 1,963,064 bytes.
 
 A bank longer than `0x200000` is refused: DOA3's costume select reads a costume
 `.xpr` into a 2 MiB buffer at `0x824d8000`. The slot's record (`+0x0c` split,
@@ -296,13 +293,12 @@ the game at an undeclared access in `sub_0004C560`
 difference: a slot's mesh has to be the part its bone moves, and the bank
 growth is what lets each slot hold its own.
 
-**The claims layout is not in game yet.** After the cat's vertex references were
-kept out of the reused ranges, the bank was rebuilt (1,712,920 bytes, drop
-physics) and installed as the save folder's `kas04`. The scripted runs that do
-reach a Story Mode fight draw the disc's own Kasumi: the run opens
-`t:\kasA0.xpr` but never reads it, so the model on screen is not the save
-folder's. The costume has to be picked in Versus, which the script cannot
-reach.
+**Picked as costume 4 in Versus.** The tightly packed layouts shattered in
+game (above). The reference-room layout (1,963,064 bytes, physics dropped) is
+installed as the save folder's `kas04` for a hand test. Scripted runs that
+reach a Story Mode fight draw the disc's own Kasumi (the run opens
+`t:\kasA0.xpr` but never reads it), so the costume has to be picked in
+Versus by hand.
 
 
 ## Runtime bone binding
