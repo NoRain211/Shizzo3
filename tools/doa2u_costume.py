@@ -18,6 +18,7 @@ converted and their CAT is not.
 from __future__ import annotations
 
 import argparse
+import json
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -34,6 +35,10 @@ DOA3_VERTEX_STRIDE = 0x20
 OBJECT_TABLE = MDL_OFFSET + 24
 DOA2U_LAYOUT_BLOCKS = 0x30
 DOA3_MATERIALS = 0x20
+VERTEX_TABLE_TAG = 0x00800001
+BANK_TOTAL_WORD = 0x04
+BANK_HEADER_WORD = 0x08
+BANK_TABLE_WORD = 0x10
 
 
 class CostumeError(Exception):
@@ -409,19 +414,25 @@ def _convert_geometry_only(source: Model, base: Model, base_xpr: bytes) -> tuple
     return bytes(buffer), report
 
 
-def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False) -> tuple[bytes, dict]:
+def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False,
+            tables: BoneTables | None = None, grow: bool = False) -> tuple[bytes, dict]:
     """Lay DOA2U geometry into the DOA3 reference costume.
 
+    With ``tables`` each DOA2U object goes into a reference slot bound to the
+    same bone (see :func:`convert_by_bone`).  Without them the objects are
+    placed by size: each one's vertices and indices go into a free reference
+    slot large enough to hold them, the largest objects first.
+
     The reference costume keeps what DOA2U cannot supply in DOA3's format: the
-    material blocks, the vertex-buffer table and the textures.  Each DOA2U
-    object's vertices and indices go into a free reference slot large enough to
-    hold them; the largest objects are placed first.
+    material blocks, the vertex-buffer table and the textures.
 
     With ``geometry_only`` no object is reslotted and no count changes: each
     DOA2U object's vertices are written over the reference object of the same
     index, and the reference keeps its own counts and index lists.  That isolates
     the vertex data from every other difference between the two formats.
     """
+    if tables is not None and not geometry_only:
+        return convert_by_bone(doa2u_xpr, base_xpr, tables, grow=grow)
     source = parse_doa2u(doa2u_xpr)
     base = parse_doa3(base_xpr)
     if geometry_only:
@@ -480,6 +491,379 @@ def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False) -> t
     return bytes(buffer), report
 
 
+@dataclass
+class BoneTables:
+    """Which bone each costume object is drawn with, and the map between them.
+
+    ``doa2u_objects`` and ``doa3_objects`` map an object index (the object
+    table's slot) to a bone index in that game's skeleton.  ``bones`` maps a
+    DOA2U bone to the DOA3 bone that moves the same body part.  The tables come
+    from the runtime's ``RECOMP_PART_BONE_LOG`` capture; see
+    ``docs/doa2u-costumes.md`` for the Kasumi tables and how they were read.
+    """
+
+    doa2u_objects: dict[int, int]
+    doa3_objects: dict[int, int]
+    bones: dict[int, int]
+
+    def bone_for(self, object_index: int) -> int | None:
+        """The DOA3 bone a DOA2U object belongs to, or None if unmapped."""
+        bone = self.doa2u_objects.get(object_index)
+        return None if bone is None else self.bones.get(bone)
+
+    @classmethod
+    def load(cls, path: Path) -> "BoneTables":
+        """Read the three tables from a JSON object."""
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(
+            doa2u_objects={int(k): int(v) for k, v in data["doa2u_objects"].items()},
+            doa3_objects={int(k): int(v) for k, v in data["doa3_objects"].items()},
+            bones={int(k): int(v) for k, v in data["bones"].items()},
+        )
+
+
+#: Kasumi's DOA2U costume ``kas00`` laid into her DOA3 costume ``kasA0``.
+#:
+#: The DOA2U half comes from a fight captured with ``RECOMP_PART_BONE_LOG``: a
+#: draw is identified by the index values it logged (they come from the object's
+#: index list) and by the four vertex positions it logged, and its bone is the
+#: world matrix the fighter's bank matched.  Three kinds of entry are inferred
+#: rather than captured, and are marked here because they are the least certain:
+#: the four weighted objects (4, 6, 7, 9), which the hook skips, and the small
+#: hair and ribbon pieces, which the game deforms before drawing.  They take the
+#: bone of the DOA3 slot their vertices overlap.  The DOA3 half is the earlier
+#: ``kasA0`` capture completed the same way.  ``bones`` is the identity: both
+#: games number the same skeleton, which the matching limb pairs show (DOA2U
+#: bones 3/9 draw the same two arms as DOA3 bones 3/9).
+KASUMI = BoneTables(
+    doa2u_objects={
+        0: 1, 1: 1, 2: 1, 3: 2, 4: 9, 5: 6, 6: 0, 7: 9, 8: 12, 9: 0, 10: 0, 11: 9, 12: 9,
+        13: 10, 14: 2, 15: 2, 16: 2, 17: 2, 18: 3, 19: 8, 20: 4, 21: 3, 22: 4, 23: 5, 24: 2,
+        25: 2, 26: 7, 27: 8, 28: 5, 29: 1, 30: 9, 31: 14, 32: 10, 33: 9, 34: 10, 35: 11,
+        36: 2, 37: 2, 38: 13, 39: 14, 40: 11, 41: 7, 42: 2, 43: 0, 44: 0, 45: 1, 46: 2,
+        47: 1, 48: 1, 49: 0, 50: 1, 51: 1, 52: 12, 53: 1, 54: 1, 55: 0, 56: 1, 57: 1,
+        58: 12, 59: 0, 60: 1, 61: 2, 62: 3, 63: 5, 64: 5, 65: 10, 66: 3, 67: 2, 68: 9,
+        69: 11, 70: 11, 71: 10, 72: 9, 73: 2,
+    },
+    doa3_objects={
+        0: 0, 1: 9, 2: 4, 3: 10, 4: 1, 5: 2, 6: 1, 7: 1, 8: 3, 9: 10, 10: 10, 11: 15,
+        12: 3, 13: 4, 14: 4, 15: 5, 16: 6, 17: 7, 18: 2, 19: 7, 20: 8, 21: 11, 22: 1,
+        23: 9, 24: 10, 25: 10, 26: 16, 27: 9, 28: 10, 29: 10, 30: 11, 31: 12, 32: 12,
+        33: 9, 34: 13, 35: 10, 36: 11, 37: 1, 38: 0, 39: 0, 40: 1, 41: 2, 42: 3, 43: 4,
+        44: 5, 45: 6, 46: 7, 47: 8, 48: 9, 49: 10, 50: 11, 51: 12, 52: 13, 53: 14,
+        54: 0, 55: 1, 56: 2, 57: 1, 58: 1, 59: 0, 60: 1, 61: 1, 62: 12, 63: 1, 64: 1,
+        65: 0, 66: 1, 67: 1, 68: 12,
+    },
+    bones={bone: bone for bone in range(23)},
+)
+
+#: Built-in tables, by the DOA2U costume name they convert.
+CHARACTER_TABLES: dict[str, BoneTables] = {"kas00": KASUMI}
+
+
+def _merge_objects(pieces, vertex_room: int, index_room: int):
+    """Concatenate DOA2U objects into one DOA3 object's vertex and index data.
+
+    ``pieces`` is a list of ``Object``; each one's vertices are appended (a
+    slot may hold several, as the task's mapping joins parts that share a
+    bone) and its indices are renumbered to the appended vertices.  The result
+    stops at the reference object's room: a piece that does not fit is left out
+    whole, so a slot never references vertices it did not receive.
+
+    Both games draw a part as a triangle fan, and one fan cannot be expressed
+    as another, so a fan that follows another in one index list draws with the
+    first fan's centre.  Only merge objects when the game reads them as
+    separate ranges.
+    """
+    vertices = bytearray()
+    indices: list[int] = []
+    used = []
+    for piece in pieces:
+        packed = _repack_vertices(piece.vertices, piece.weights)
+        count = len(packed) // DOA3_VERTEX_STRIDE
+        first = len(vertices) // DOA3_VERTEX_STRIDE
+        if not count:
+            continue
+        if len(vertices) + len(packed) > vertex_room:
+            continue
+        words = [value + first for value in struct.unpack_from(f"<{len(piece.indices) // 2}H",
+                                                               piece.indices)]
+        if len(indices) + len(words) > index_room:
+            continue
+        vertices += packed
+        indices.extend(words)
+        used.append(piece.index)
+    return bytes(vertices), indices, used
+
+
+def _write_slot(buffer: bytearray, slot, vertices: bytes, indices: list[int], capacity) -> None:
+    """Write a slot's merged data, keeping its record and counts unchanged.
+
+    The reference costume's counts, split word and offsets are what its cat and
+    draw plan name, so they stay; the unused tail of the index list is zeroed
+    (degenerate fans) and the unused vertices repeat the last one written.
+    """
+    vertex_room, index_room = capacity
+    packed_count = len(vertices) // DOA3_VERTEX_STRIDE
+    if packed_count:
+        tail = len(vertices) - DOA3_VERTEX_STRIDE
+        fill = vertices[tail:tail + DOA3_VERTEX_STRIDE]
+        padded = vertices + fill * ((vertex_room - len(vertices)) // DOA3_VERTEX_STRIDE)
+        buffer[slot.vertex_offset:slot.vertex_offset + len(padded)] = padded
+    data = struct.pack(f"<{len(indices)}H", *indices) if indices else b""
+    data += b"\0" * (index_room // 2 * 2 - len(data))
+    buffer[slot.index_offset:slot.index_offset + len(data)] = data
+
+
+def _align(value: int, alignment: int) -> int:
+    return value + (-value) % alignment
+
+
+def vertex_table(data: bytes) -> int:
+    """File offset of the bank's first vertex-buffer entry.
+
+    A DOA3 bank's header words are the total size (0x04), the header size
+    (0x08) and the resource table's offset (0x10).  The table opens with a few
+    type pairs, then 12-byte entries; a vertex-buffer entry is a ``0x00800001``
+    word, a header-relative data offset and zero.
+    """
+    start = _u32(data, BANK_TABLE_WORD)
+    if not 0x20 <= start < len(data) - 4:
+        raise CostumeError(f"the resource table at {start:#x} lies outside the bank")
+    for offset in range(start, min(start + 0x40, len(data) - 4), 4):
+        if _u32(data, offset) == VERTEX_TABLE_TAG:
+            return offset
+    raise CostumeError("the bank has no vertex-buffer entry")
+
+
+def _merge_with_gap(pieces) -> tuple[bytes, list[int]]:
+    """Concatenate objects into one index list a fan can restart inside.
+
+    Three repeated indices at a join make every triangle that spans it
+    degenerate, so the next piece draws as if it were a fan of its own.
+    """
+    vertices = bytearray()
+    indices: list[int] = []
+    for piece in pieces:
+        packed = _repack_vertices(piece.vertices, piece.weights)
+        count = len(packed) // DOA3_VERTEX_STRIDE
+        if not count:
+            continue
+        first = len(vertices) // DOA3_VERTEX_STRIDE
+        words = [value + first for value in struct.unpack_from(
+            f"<{len(piece.indices) // 2}H", piece.indices)]
+        if indices and words:
+            indices += [indices[-1], words[0], words[0]]
+        vertices += packed
+        indices += words
+    return bytes(vertices), indices
+
+
+EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+EMPTY_INDICES = [0, 0, 0, 0]
+
+
+def _grow(buffer: bytearray, model: Model, fills) -> None:
+    """Append every filled slot's geometry past the bank and repoint the slot.
+
+    The vertex data of a DOA3 bank sits after the header, and the resource table
+    names each buffer by a header-relative offset: the entry at table position
+    ``k + 1`` is object ``k``'s, which is checked for every object first.
+    Appending leaves every offset already in the file valid, so only the written
+    slots' records and table entries change.  The object count and the cat are
+    untouched, so the game's bone binding stays as it was.
+    """
+    header = _u32(buffer, BANK_HEADER_WORD)
+    length = len(buffer)
+    if not 0x20 <= header < length:
+        raise CostumeError(f"the header size {header:#x} lies outside the bank")
+    table = vertex_table(buffer)
+    for position, slot in enumerate(model.objects):
+        entry = table + 12 * (position + 1)
+        if entry + 12 > header:
+            raise CostumeError(f"the vertex table has no entry for object {slot.index}")
+        if header + _u32(buffer, entry + 4) != slot.vertex_offset:
+            raise CostumeError(
+                f"vertex table entry {position + 1} does not name object {slot.index}")
+
+    vertices = bytearray()
+    indices = bytearray()
+    layout = []
+    for position, slot, slot_vertices, slot_indices in fills:
+        vertex_offset = len(vertices)
+        vertices += slot_vertices
+        vertices += b"\0" * (-len(vertices) % 16)
+        index_offset = len(indices)
+        if slot_indices:
+            indices += struct.pack(f"<{len(slot_indices)}H", *slot_indices)
+        indices += b"\0" * (-len(indices) % 4)
+        layout.append((position, slot, vertex_offset, len(slot_vertices),
+                       index_offset, len(slot_indices)))
+
+    vertex_start = _align(length, 16)
+    index_start = vertex_start + len(vertices)
+    buffer += b"\0" * (index_start + len(indices) - length)
+    buffer[vertex_start:vertex_start + len(vertices)] = vertices
+    buffer[index_start:index_start + len(indices)] = indices
+    for position, slot, vertex_offset, vertex_bytes, index_offset, index_count in layout:
+        absolute = vertex_start + vertex_offset
+        count = vertex_bytes // DOA3_VERTEX_STRIDE
+        struct.pack_into("<I", buffer, slot.record_start + 0x0C, count)
+        struct.pack_into("<I", buffer, slot.record_start + 0x10, count)
+        struct.pack_into("<I", buffer, slot.record_start + 0x14, absolute)
+        struct.pack_into("<I", buffer, slot.record_start + 0x18, index_count)
+        struct.pack_into("<I", buffer, slot.record_start + 0x1C, index_start + index_offset)
+        struct.pack_into("<I", buffer, table + 12 * (position + 1) + 4, absolute - header)
+    struct.pack_into("<I", buffer, BANK_TOTAL_WORD, len(buffer))
+
+
+def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
+                    grow: bool = False) -> tuple[bytes, dict]:
+    """Lay each DOA2U object into a DOA3 slot bound to the corresponding bone.
+
+    The reference costume keeps its records, counts, split words, offsets and
+    material blocks, so its cat, skeleton and draw plan stay valid; only the
+    vertex and index bytes move.  A bone with more DOA2U objects than slots
+    merges the surplus into the bone's slots, up to their room.
+
+    With ``grow`` the slots are no longer bounded by the reference: each one's
+    geometry is appended past the bank and its record and vertex-table entry are
+    repointed at it (see :func:`_grow`), so a costume that needs more vertices
+    or indices than its reference still converts whole.  A slot with no object
+    for its bone is then written as one degenerate fan instead of keeping the
+    reference costume's part.
+    """
+    source = parse_doa2u(doa2u_xpr)
+    base = parse_doa3(base_xpr)
+
+    bone_by_slot: dict[int, int] = {}
+    slots_by_bone: dict[int, list[Object]] = {}
+    for slot in base.objects:
+        bone = tables.doa3_objects.get(slot.index)
+        if bone is not None:
+            bone_by_slot[slot.index] = bone
+            slots_by_bone.setdefault(bone, []).append(slot)
+    objects_by_bone: dict[int, list[Object]] = {}
+    unplaced = []
+    for obj in source.objects:
+        bone = tables.bone_for(obj.index)
+        if bone is None or not obj.vertex_count or not obj.index_count:
+            unplaced.append(obj.index)
+            continue
+        objects_by_bone.setdefault(bone, []).append(obj)
+
+    if grow:
+        return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced)
+
+    vertex_room = _slot_room(base, len(base_xpr), "vertex_offset")
+    index_room = _slot_room(base, len(base_xpr), "index_offset")
+    capacity = {obj.index: (vertex_room[obj.vertex_offset], index_room[obj.index_offset])
+                for obj in base.objects if obj.vertex_offset and obj.index_offset}
+
+    buffer = bytearray(base_xpr)
+    placed = []
+    written = 0
+    for bone, slots in slots_by_bone.items():
+        remaining = sorted(objects_by_bone.get(bone, []), key=lambda obj: obj.index)
+        for slot in slots:
+            if slot.index not in capacity:
+                continue
+            vertices, indices, used = _merge_objects(remaining, *capacity[slot.index])
+            remaining = [obj for obj in remaining if obj.index not in used]
+            _write_slot(buffer, slot, vertices, indices, capacity[slot.index])
+            written += len(vertices) // DOA3_VERTEX_STRIDE
+            for number in used:
+                placed.append((number, slot.index))
+        for obj in remaining:
+            unplaced.append(obj.index)
+
+    placed_objects = {source_index for source_index, _ in placed}
+    report = {
+        "objects": len(source.objects),
+        "placed": len(placed_objects),
+        "slots": len(capacity),
+        "filled": len({slot_index for _, slot_index in placed}),
+        "vertices": written,
+        "missing": sorted(obj.index for obj in source.objects
+                          if obj.vertex_count and obj.index not in placed_objects),
+        "unmapped": sorted(unplaced),
+    }
+    return bytes(buffer), report
+
+
+def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
+                   unplaced) -> tuple[bytes, dict]:
+    """Fill every slot by appending its geometry past the reference bank.
+
+    One object per slot of its bone; a bone with more objects than slots merges
+    the rest into its last slot, and a slot with nothing to hold becomes one
+    degenerate fan, so no part of the reference costume shows through.
+    """
+    position = {slot.index: index for index, slot in enumerate(base.objects)}
+    queues = {bone: sorted(objs, key=lambda obj: -obj.vertex_count)
+              for bone, objs in objects_by_bone.items()}
+    chosen: dict[int, list[Object]] = {slot.index: [] for slot in base.objects}
+    last: dict[int, int] = {}
+    for slot in base.objects:
+        queue = queues.get(bone_by_slot.get(slot.index))
+        if queue:
+            chosen[slot.index].append(queue.pop(0))
+            last[bone_by_slot[slot.index]] = slot.index
+    for bone, queue in queues.items():
+        if not queue:
+            continue
+        if bone in last:
+            chosen[last[bone]].extend(queue)
+            queue.clear()
+        unplaced.extend(obj.index for obj in queue)
+
+    fills = []
+    placed = []
+    written = 0
+    for slot in base.objects:
+        pieces = chosen[slot.index]
+        if not pieces:
+            fills.append((position[slot.index], slot, EMPTY_VERTEX, EMPTY_INDICES))
+            continue
+        vertices, indices = _merge_with_gap(pieces)
+        written += len(vertices) // DOA3_VERTEX_STRIDE
+        placed.extend(obj.index for obj in pieces)
+        fills.append((position[slot.index], slot, vertices, indices))
+
+    buffer = bytearray(base_xpr)
+    _grow(buffer, base, fills)
+    report = {
+        "objects": len(placed),
+        "placed": len(placed),
+        "slots": len(fills),
+        "filled": sum(1 for slot in base.objects if chosen[slot.index]),
+        "vertices": written,
+        "missing": sorted(unplaced),
+        "unmapped": sorted(unplaced),
+    }
+    return bytes(buffer), report
+
+
+
+def attach_physics(base_cat: bytes, section: bytes) -> bytes:
+    """Point a DOA3 costume cat's section 1 at an appended physics section.
+
+    The sections already in the file keep their offsets, so nothing inside them
+    has to move: section 1 is the soft-body table both games read, and every
+    pointer in it is relative to the section's own start.
+    """
+    cat = bytearray(base_cat)
+    offset = len(cat) + (-len(cat) % 4)
+    cat += b"\0" * (offset - len(cat))
+    struct.pack_into("<I", cat, 4, offset)
+    return bytes(cat) + section
+
+
+def empty_physics_section() -> bytes:
+    """A soft-body table with no records: the costume keeps nothing swinging."""
+    return struct.pack("<b3xI", -1, 0)
+
+
 def find_costume(disc: Path, name: str) -> tuple[bytes, bytes]:
     """Read and decrypt one costume from a DOA2U disc folder."""
     archives = [
@@ -522,32 +906,66 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--disc", type=Path, required=True, help="DOA2U disc folder")
     parser.add_argument("--name", required=True, help="costume name, e.g. kas00")
     parser.add_argument("--base", type=Path, required=True, help="DOA3 costume .xpr to lay into")
-    parser.add_argument("--base-cat", type=Path, help="DOA3 costume .cat (copied unchanged)")
+    parser.add_argument("--base-cat", type=Path, help="DOA3 costume .cat")
     parser.add_argument("--out", type=Path, help="output folder; required unless --report")
     parser.add_argument("--as", dest="as_name", help="output costume name (default: --name)")
     parser.add_argument("--geometry-only", action="store_true",
                         help="write vertices over the reference objects and change nothing else")
+    parser.add_argument("--bones", type=Path,
+                        help="object-to-bone tables as JSON; default: the built-in table for --name")
+    parser.add_argument("--physics", action="store_true",
+                        help="append the DOA2U soft-body section to --base-cat (needs --base-cat)")
+    parser.add_argument("--drop-physics", action="store_true",
+                        help="empty the costume's soft-body table (needs --base-cat)")
+    parser.add_argument("--write-tables", type=Path,
+                        help="write the object-to-bone tables this run used as JSON")
+    parser.add_argument("--no-grow", action="store_true",
+                        help="keep the reference slot sizes instead of appending geometry")
     parser.add_argument("--report", action="store_true", help="print both structures only")
     args = parser.parse_args(argv)
 
     xpr, cat = find_costume(args.disc, args.name)
     base_xpr = args.base.read_bytes()
+    tables = BoneTables.load(args.bones) if args.bones else CHARACTER_TABLES.get(args.name)
     if args.report:
         print("DOA2U source")
         print(describe(parse_doa2u(xpr)))
         print("DOA3 reference")
         print(describe(parse_doa3(base_xpr)))
         print(f"DOA2U .cat: {len(cat)} bytes")
+        if tables:
+            print(f"bones: {len(tables.doa2u_objects)} DOA2U objects, "
+                  f"{len(tables.doa3_objects)} DOA3 objects, {len(tables.bones)} bones")
         return 0
 
     if not args.out:
         parser.error("--out is required unless --report")
-    converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only)
+    converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
+                                grow=not args.no_grow)
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.as_name or args.name
     (args.out / f"{name}.xpr").write_bytes(converted)
+    if args.write_tables and tables is not None:
+        args.write_tables.write_text(json.dumps({
+            "doa2u_objects": {str(k): v for k, v in sorted(tables.doa2u_objects.items())},
+            "doa3_objects": {str(k): v for k, v in sorted(tables.doa3_objects.items())},
+            "bones": {str(k): v for k, v in sorted(tables.bones.items())},
+        }, indent=2) + "\n", encoding="utf-8")
     if args.base_cat:
-        (args.out / f"{name}.cat").write_bytes(args.base_cat.read_bytes())
+        if args.physics and args.drop_physics:
+            parser.error("--physics and --drop-physics are exclusive")
+        if args.physics:
+            import doa2u_physics
+            physics = doa2u_physics.convert_physics(
+                cat, bone_map=tables.bones if tables else None)
+            (args.out / f"{name}.cat").write_bytes(attach_physics(args.base_cat.read_bytes(),
+                                                                  physics.section))
+            print(f"physics: {physics.kind_counts}, dropped {physics.dropped_kinds}")
+        elif args.drop_physics:
+            (args.out / f"{name}.cat").write_bytes(
+                attach_physics(args.base_cat.read_bytes(), empty_physics_section()))
+        else:
+            (args.out / f"{name}.cat").write_bytes(args.base_cat.read_bytes())
     print(
         f"{name}: {report['placed']} of {report['objects']} objects placed in "
         f"{report['slots']} slots, {report['vertices']} vertices; "

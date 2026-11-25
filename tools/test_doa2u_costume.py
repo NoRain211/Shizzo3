@@ -133,6 +133,58 @@ def build_doa3(objects):
     return bytes(out)
 
 
+def build_doa3_growable(objects):
+    """A synthetic DOA3 XPR laid out like a retail bank.
+
+    Records and index lists are packed inside the header, the resource table
+    follows them with one vertex-buffer entry per slot plus a spare, and the
+    vertex data sits past the header, which is where growth appends.
+    ``objects`` is a list of ``(vertex_count, index_count)``.
+    """
+    count = len(objects)
+    header_end = 0x140
+    table_end = costume.OBJECT_TABLE + 4 * count
+    cursor = max(header_end, table_end)
+    records = []
+    for vertex_count, index_count in objects:
+        record_start = cursor
+        index_offset = record_start + 0x60
+        records.append((record_start, index_offset, vertex_count, index_count))
+        cursor = index_offset + 2 * index_count
+    cursor += -cursor % 4
+    table = cursor
+    cursor += 4 * 5 + 12 * (count + 1)
+    header = cursor
+    out = bytearray(header + 0x20 * sum(vertex_count for vertex_count, _ in objects))
+    out[0:4] = b"XPR0"
+    struct.pack_into("<II", out, 4, len(out), header)
+    struct.pack_into("<I", out, 0x0C, 0x80000000)
+    struct.pack_into("<I", out, 0x10, table)
+    # The spare entry, then one vertex-buffer entry per slot.
+    struct.pack_into("<III", out, table + 20, costume.VERTEX_TABLE_TAG, 0, 0)
+    out[0x14:0x18] = b"MDL\0"
+    struct.pack_into("<III", out, 0x18, count, 2, 1)
+    struct.pack_into("<II", out, 0x24, count, header_end - 0x14)
+    vertex_offset = header
+    for index, (record_start, index_offset, vertex_count, index_count) in enumerate(records):
+        struct.pack_into("<I", out, costume.OBJECT_TABLE + 4 * index, record_start)
+        out[record_start:record_start + 4] = b"OBJ\0"
+        struct.pack_into("<I", out, record_start + 0x0C, vertex_count)
+        struct.pack_into("<I", out, record_start + 0x10, vertex_count)
+        struct.pack_into("<I", out, record_start + 0x14, vertex_offset)
+        struct.pack_into("<I", out, record_start + 0x18, index_count)
+        struct.pack_into("<I", out, record_start + 0x1C, index_offset)
+        struct.pack_into("<I", out, record_start + 0x28, 0x12345678)
+        for position in range(index_count):
+            struct.pack_into("<H", out, index_offset + 2 * position, position % max(vertex_count, 1))
+        for position in range(vertex_count):
+            struct.pack_into("<3f", out, vertex_offset + 0x20 * position, 9.0, 9.0, 9.0)
+        struct.pack_into("<III", out, table + 20 + 12 * (index + 1),
+                         costume.VERTEX_TABLE_TAG, vertex_offset - header, 0)
+        vertex_offset += 0x20 * vertex_count
+    return bytes(out)
+
+
 class MtStreamTest(unittest.TestCase):
     def test_seed_5489_first_outputs(self):
         generator = costume.MT19937(5489)
@@ -314,6 +366,147 @@ class ConvertTest(unittest.TestCase):
         # The reference object keeps its own vertices past the converted ones.
         self.assertEqual(after.objects[0].vertices[4 * 0x20:],
                          before.objects[0].vertices[4 * 0x20:])
+
+
+class BonePlacementTest(unittest.TestCase):
+    def tables(self):
+        return costume.BoneTables(
+            doa2u_objects={0: 3, 1: 4},
+            doa3_objects={0: 4, 1: 3},
+            bones={3: 3, 4: 4},
+        )
+
+    def test_places_each_object_in_the_slot_of_its_bone(self):
+        source = build_doa2u([(0, 4, 6), (0, 2, 3)])
+        base = build_doa3([(8, 8), (8, 8)])
+        converted, report = costume.convert(source, base, tables=self.tables())
+        self.assertEqual(report["placed"], 2)
+        self.assertEqual(report["missing"], [])
+        model = costume.parse_doa3(converted)
+        # Source object 0 is bone 3, which is reference slot 1.
+        self.assertEqual(struct.unpack_from("<3f", model.objects[1].vertices, 0), (0.0, 1.0, 2.0))
+        self.assertEqual(struct.unpack_from("<3f", model.objects[1].vertices, 0x20), (0.5, 1.0, 2.0))
+        # Source object 1 is bone 4, which is reference slot 0.
+        self.assertEqual(struct.unpack_from("<3f", model.objects[0].vertices, 0), (0.0, 1.0, 2.0))
+        self.assertEqual(struct.unpack_from("<3f", model.objects[0].vertices, 0x20), (0.5, 1.0, 2.0))
+        # Counts stay the reference's.
+        for obj in model.objects:
+            self.assertEqual(obj.vertex_count, 8)
+            self.assertEqual(obj.index_count, 8)
+
+    def test_merges_two_objects_into_one_slot(self):
+        tables = costume.BoneTables(doa2u_objects={0: 7, 1: 7},
+                                    doa3_objects={0: 7}, bones={7: 7})
+        source = build_doa2u([(0, 3, 3), (0, 2, 3)])
+        base = build_doa3([(8, 8)])
+        converted, report = costume.convert(source, base, tables=tables)
+        self.assertEqual(report["placed"], 2)
+        model = costume.parse_doa3(converted)
+        slot = model.objects[0]
+        self.assertEqual(struct.unpack_from("<3f", slot.vertices, 3 * 0x20), (0.0, 1.0, 2.0))
+        self.assertEqual(struct.unpack_from("<3f", slot.vertices, 4 * 0x20), (0.5, 1.0, 2.0))
+        self.assertEqual(list(struct.unpack_from("<6H", slot.indices)), [0, 1, 2, 3, 4, 3])
+        # The rest of the reference index list is padded with degenerate fans.
+        self.assertEqual(list(struct.unpack_from("<2H", slot.indices, 12)), [0, 0])
+
+    def test_keeps_an_object_that_does_not_fit_out_of_the_slot(self):
+        tables = costume.BoneTables(doa2u_objects={0: 7, 1: 7},
+                                    doa3_objects={0: 7}, bones={7: 7})
+        source = build_doa2u([(0, 6, 12), (0, 6, 12)])
+        base = build_doa3([(8, 16)])
+        converted, report = costume.convert(source, base, tables=tables)
+        self.assertEqual(report["placed"], 1)
+        self.assertEqual(report["missing"], [1])
+        model = costume.parse_doa3(converted)
+        self.assertEqual(list(struct.unpack_from("<3H", model.objects[0].indices)), [0, 1, 2])
+
+    def test_reports_an_object_with_no_bone(self):
+        tables = costume.BoneTables(doa2u_objects={0: 3}, doa3_objects={0: 3}, bones={3: 3})
+        source = build_doa2u([(0, 3, 3), (0, 3, 3)])
+        base = build_doa3([(8, 8)])
+        _, report = costume.convert(source, base, tables=tables)
+        self.assertEqual(report["unmapped"], [1])
+
+    def test_tables_round_trip_through_json(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bones.json"
+            path.write_text('{"doa2u_objects": {"0": 3}, "doa3_objects": {"1": 3}, '
+                            '"bones": {"3": 5}}', encoding="utf-8")
+            tables = costume.BoneTables.load(path)
+        self.assertEqual(tables.doa2u_objects, {0: 3})
+        self.assertEqual(tables.doa3_objects, {1: 3})
+        self.assertEqual(tables.bones, {3: 5})
+        self.assertEqual(tables.bone_for(0), 5)
+        self.assertIsNone(tables.bone_for(9))
+
+
+class PhysicsSectionTest(unittest.TestCase):
+    def test_attaching_points_header_word_one_at_the_section(self):
+        base = bytearray(0x40)
+        struct.pack_into("<IIIII", base, 0, 1, 16, 32, 48, 56)
+        section = b"\xff\0\0\0\0\0\0\0"
+        cat = costume.attach_physics(bytes(base), section)
+        self.assertEqual(struct.unpack_from("<I", cat, 4)[0], 0x40)
+        self.assertEqual(cat[:4], bytes(base)[:4])
+        self.assertEqual(cat[8:0x0c], bytes(base)[8:0x0c])
+        self.assertEqual(cat[0x40:], section)
+
+    def test_an_empty_section_drops_every_record(self):
+        self.assertEqual(costume.empty_physics_section(), b"\xff\0\0\0\0\0\0\0")
+
+
+class GrowthTest(unittest.TestCase):
+    def tables(self):
+        return costume.BoneTables(doa2u_objects={0: 3, 1: 4},
+                                  doa3_objects={0: 3, 1: 4}, bones={3: 3, 4: 4})
+
+    def test_appends_geometry_past_the_bank(self):
+        source = build_doa2u([(0, 6, 12), (0, 5, 9)])
+        base = build_doa3_growable([(2, 6), (2, 6)])
+        converted, report = costume.convert(source, base, tables=self.tables(), grow=True)
+        self.assertEqual(report["placed"], 2)
+        self.assertGreater(len(converted), len(base))
+        self.assertEqual(u32(converted, 4), len(converted))
+        model = costume.parse_doa3(converted)
+        self.assertEqual([obj.vertex_count for obj in model.objects], [6, 5])
+        self.assertEqual([obj.index_count for obj in model.objects], [12, 9])
+        for obj in model.objects:
+            self.assertGreaterEqual(obj.vertex_offset, len(base))
+            self.assertGreaterEqual(obj.index_offset, len(base))
+        # The vertex-buffer entries name the same data the records do.
+        header = u32(converted, 8)
+        table = costume.vertex_table(converted)
+        for position, obj in enumerate(model.objects):
+            self.assertEqual(header + u32(converted, table + 12 * (position + 1) + 4),
+                             obj.vertex_offset)
+        self.assertEqual(struct.unpack_from("<3f", model.objects[1].vertices, 0), (0.0, 1.0, 2.0))
+
+    def test_a_slot_without_an_object_draws_nothing(self):
+        tables = costume.BoneTables(doa2u_objects={0: 3}, doa3_objects={0: 3, 1: 4}, bones={3: 3})
+        source = build_doa2u([(0, 4, 6)])
+        base = build_doa3_growable([(4, 6), (4, 6)])
+        converted, _ = costume.convert(source, base, tables=tables, grow=True)
+        model = costume.parse_doa3(converted)
+        self.assertEqual(model.objects[1].vertex_count, 1)
+        self.assertEqual(list(struct.unpack_from("<4H", model.objects[1].indices)), [0, 0, 0, 0])
+
+    def test_merging_marks_the_join_degenerate(self):
+        tables = costume.BoneTables(doa2u_objects={0: 3, 1: 3}, doa3_objects={0: 3}, bones={3: 3})
+        source = build_doa2u([(0, 4, 3), (0, 5, 3)])
+        base = build_doa3_growable([(4, 6)])
+        converted, report = costume.convert(source, base, tables=tables, grow=True)
+        self.assertEqual(report["placed"], 2)
+        slot = costume.parse_doa3(converted).objects[0]
+        self.assertEqual(slot.vertex_count, 9)
+        # The larger piece first, [0,1,2], then the gap [2,5,5], then [5,6,7].
+        self.assertEqual(list(struct.unpack_from("<9H", slot.indices)), [0, 1, 2, 2, 5, 5, 5, 6, 7])
+
+    def test_a_table_that_does_not_match_the_bank_is_refused(self):
+        source = build_doa2u([(0, 4, 6)])
+        base = bytearray(build_doa3_growable([(4, 6)]))
+        struct.pack_into("<I", base, costume.vertex_table(bytes(base)) + 16, 0x40)
+        with self.assertRaises(costume.CostumeError):
+            costume.convert(source, bytes(base), tables=self.tables(), grow=True)
 
 
 if __name__ == "__main__":
