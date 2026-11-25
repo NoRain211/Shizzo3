@@ -1,11 +1,12 @@
 # DOA2U costumes in DOA3
 
 Status: prototype. Kasumi's `kas00`, picked as costume 4 in Versus, draws as a
-whole body in the fight (see [What the fight reads](#what-the-fight-reads)), but
-with `kasA0`'s textures and one material per part, so its colours are wrong. A
-Dead or Alive Ultimate costume is read from the player's own DOA2U disc,
-decrypted, and its geometry is laid into a DOA3 costume file by the bone each
-part follows. The DOA3 costume's skeleton, cat and draw plan are kept. Nothing
+whole body in the fight with its own textures and materials (see [What the
+fight reads](#what-the-fight-reads)); the head is still torn (see [What is
+missing](#what-is-missing)). A Dead or Alive Ultimate costume is read
+from the player's own DOA2U disc, decrypted, and its geometry, materials and
+textures are laid into a DOA3 costume file by the bone each part follows. The
+DOA3 costume's skeleton and cat are kept. Nothing
 from either disc is tracked in this repository: `tools/doa2u_costume.py` reads
 the disc at run time.
 
@@ -73,40 +74,29 @@ type-pair words and then 12-byte entries; its first entry is a spare, so entry
 vertex_offset` for all 69 objects of `kasA0`).
 
 Capacity is the reason this matters: `kasA0` holds 21,671 indices and `kas00`
-38,018, so laying a DOA2U costume over the reference slots in place runs out of
-room. `convert_by_bone(..., grow=True)` instead gives every slot at least its
-reference-sized vertex buffer: a slot whose geometry fits its reference
-`vertex_count` is written over its own range, and one that needs more is
-appended past the end of the bank with that much room, followed by every
-slot's indices.
-
-**The game still writes the reference vertex counts.** Some slots are deformed
-every frame as if they held the reference costume's vertices: a strand stepper
-(`FUN_000418e0`, called from `FUN_000430f0`) writes vertex 4408 of `kasA0`'s
-4,894-vertex slot 4. A converted slot with fewer vertices than its reference
-then takes writes past its own data. When the layout packed slots tightly
-(reusing freed ranges first-fit), those writes landed in neighbouring slots and
-the appended index lists: in game the mesh shattered, and a costume-geometry
-probe (`RECOMP_COSTUME_PROBE=1`) found index values such as 48,417 and 64,971
-in lists the file held as at most 237, overwritten with vertex position floats
-every frame, which drew screen-filling, flickering triangles. A write watch on
-one of those words named the stepper. Keeping each slot's reference room keeps
-those writes inside the slot's own spare vertices. `kas00` laid into `kasA0`
-writes 227,936 bytes in place, appends 338,464 and the bank is 1,963,064 bytes.
+38,018, and `kas00`'s 84 textures take 1,234,304 bytes to `kasA0`'s 836,736, so
+the DOA2U costume does not fit over the reference. `convert_by_bone(...,
+grow=True)` rebuilds everything after the header instead: each slot's vertex
+buffer in turn, then the DOA2U textures, each 128-byte aligned. Each record
+(`+0x0c` split, `+0x10` vertex count, `+0x14` vertex offset, `+0x50` bounding
+sphere) and vertex-table entry is repointed, the texture entries after the
+vertex entries are replaced, and the total-size word is rewritten. The object
+count and cat are untouched, which the bone binding depends on. `kas00` laid
+into `kasA0` is 1,930,368 bytes.
 
 A bank longer than `0x200000` is refused: DOA3's costume select reads a costume
-`.xpr` into a 2 MiB buffer at `0x824d8000`. The slot's record (`+0x0c` split,
-`+0x10` vertex count, `+0x14` vertex offset, `+0x18` index count, `+0x1c` index
-offset) and its vertex-table entry are repointed, and the total-size word is
-rewritten. Nothing already in the file moves, so every other offset stays
-valid, and the object count and cat are untouched, which the bone binding
-depends on.
+`.xpr` into a 2 MiB buffer at `0x824d8000`. A layout that kept each slot's
+reference vertices (below) did not leave room for the textures.
 
-DOA3's material blocks (0x94 bytes each, ending in `[0x80][word][2][0]` and the
-`0x12345678` sentinel) have a different shape from DOA2U's 144-byte material
-commands, whose geometry record at +128 carries the declaration word, a first
-index and a strip triangle count. This prototype therefore keeps the DOA3
-costume's material blocks, textures and draw plan, and replaces only geometry.
+**The game wrote the reference vertex counts while kasA0's physics ran.** With
+`kasA0`'s soft-body table in place, a strand stepper (`FUN_000418e0`, called
+from `FUN_000430f0`) wrote vertex 4408 of `kasA0`'s 4,894-vertex slot 4. When
+the layout packed slots tightly, those writes landed in neighbouring slots and
+the index lists: in game the mesh shattered, and the costume probe
+(`RECOMP_COSTUME_PROBE=1`) found index values such as 48,417 and 64,971 in lists
+the file held as at most 237. The soft-body records also weld onto `kasA0`'s
+vertices by file offset. The grown layout keeps neither, so a converted costume
+must drop that table (`--drop-physics`) or replace it (`--physics`).
 
 ## `.cat`: the companion script
 
@@ -224,9 +214,10 @@ matrix slots through the same bone map ([physics](doa2u-physics.md));
 `--drop-physics` instead empties the reference costume's soft-body table.
 
 Each DOA2U object goes into the reference slot whose bone it follows, so the
-reference costume's cat, skeleton, material blocks and draw plan stay valid and
-only geometry moves. By default the slots grow (see below); `--no-grow` keeps
-each reference slot's size, which fits `kas00`'s body but not its indices.
+reference costume's cat and skeleton stay valid. By default the slots grow and
+take the DOA2U materials and textures (see below); `--no-grow` keeps each
+reference slot's size, materials and textures, which fits `kas00`'s body but
+not its indices.
 
 The output pair goes in the title's save folder
 (`.recomp-storage/partition1/TDATA/54430001`) under a name the game offers as a
@@ -307,24 +298,48 @@ These were found from the game code and from `RECOMP_COSTUME_PROBE` runs of
 costume 4 in Versus. Some earlier text in this document predates them.
 
 **A part is drawn from the list after its record.** The part drawer
-(`FUN_00157700`) walks the record's material blocks from `+0x60`. A block is
-`[0x80000000][dword count]`, a 0x70-byte material whose word at `+0x68` is the
-stage count `S`, `S` 16-byte texture stages, a group of strip commands and one
-spare zero word: `29 + 4S + 4n` dwords. The last word of the last stage is the
-group's command count `n`, and the word after it picks one of four
-vertex/index buffer pairs in the record (`+0x14`/`+0x1c` to `+0x44`/`+0x4c`).
-A command is `(size, start, triangles, next)`: the game draws the whole group
-as one strip from the index list, and reads each command's cull and parity
-word from the next command's slot. The record ends with `0, 0x12345678`. The
-index list sits right after that trailer; the record's `+0x1c` pointer is only
-used by the costume-select preview. `kasA0`'s part bounding sphere is at
-`+0x50`, and the draw is gated on it (`FUN_00155e70`).
+(`FUN_00157700`) walks the record's material blocks from `+0x60` until a zero
+word. A block is `29 + 4S + 4n` dwords:
 
-So the converter rewrites every record with its own list after it, cuts the
-converted strip into commands of at most 60 triangles, and puts them all in
-the first material block. The header grows by a 4 KiB multiple, and the vertex
-data, the resource table entries and the cat's vertex offsets move with it.
-A costume whose header grows, rebuilt from `kasA0`'s own geometry, draws whole.
+| Offset | Holds |
+|---|---|
+| 0 | `0x80000000`; bit 0 turns fog off (`FUN_00156810`) |
+| 4 | the block's size in dwords |
+| 8 | draw type: 0 plain; 1 blended (`FUN_00158d60`/`FUN_00159620`, kasA0's hair and eyes); 2, 3 |
+| 0x10 | bounding sphere: centre and radius |
+| 0x20 | lighting: 0 lighting and specular, 2 neither, 4 lighting only |
+| 0x24 | D3DMATERIAL8 |
+| 0x68 | stage count `S` |
+| 0x6c | `S` 16-byte stages: texture number (`0x888` none), a word, combiner mode, texture coordinates (`FUN_00156300`) |
+
+Then come the command count `n`, a spare word (it picks the record's
+vertex/index buffer pair) and `n` commands `(size, first index, triangles,
+cull)`. The game draws a block's commands as one strip from the first
+command's first index; cull 2 on a later command adds a parity index. The
+loader (`FUN_00080c30`) replaces each texture number with the bank's texture of
+that position. The record ends with `0, 0x12345678`. The index list sits right
+after that trailer; the record's `+0x1c` pointer is only used by the
+costume-select preview. The record's bounding sphere is at `+0x50`, and the
+draw is gated on it (`FUN_00155e70`).
+
+**DOA2U's material commands map one to one.** A DOA2U record keeps its material
+commands at `+0xa0`: `[0x8000000x][size in bytes]`, flags at `+0x0c` (bits 0-1
+cull, bit 2 fog off), a D3DMATERIAL8 at `+0x20`, `S` at `+0x64`, lighting (bit
+0) and specular (bit 1) at `+0x68`, the same stages at `+0x70`, then one strip
+range `[0x20, first index, triangles, flag]`. The ranges tile the object's
+index list, and each is a strip of its own. The marker's low bits pick the draw
+path (`model_draw`, DOA2.xbe `0x288aa0`): 1, 3, 4 and 5 queue the range for the
+sorted, blended pass, as DOA3's type 1 does. Both games store textures as the
+same resources.
+
+So the converter rewrites every record with its own list after it, with one
+block per DOA2U command. Each range is cut into commands of at most 60
+triangles. The block's texture numbers index the DOA2U textures, which replace
+the reference's. The header grows by a 4 KiB multiple. Cull is 0 (both sides)
+for every command. The record before the listed ones, `kasA0`'s ponytail at
+`0x144`, is the model's object 0 (the `MDL`'s own list starts at `0x28`, one
+word before the one the converter reads). Its material named `kasA0`'s
+textures, so it is emptied.
 
 **The cat has four sections.** The header words at 4, 8, 0xc and 0x10 start
 them (`0x14`, `0x400`, `0x7280`, `0x47ed8` in `kasA0.cat`):
@@ -336,16 +351,19 @@ them (`0x14`, `0x400`, `0x7280`, `0x47ed8` in `kasA0.cat`):
 | 2 | packed 16-bit data; many short pairs look like vertex offsets (`0x50000` is 5 and 0) but are not |
 | 3 | face morphs: lists of head vertex indices with base positions and deltas, which `FUN_00048300` writes into the head's vertex buffer |
 
-Only section 1 holds vertex offsets, so only section 1 moves when the vertex
-data moves. Moving section 2's look-alikes corrupted the face morphs and
-crashed the fight. `--drop-physics` replaces section 1 with an empty table.
+Only section 1 holds vertex offsets. Shifting section 2's look-alikes with
+them corrupted the face morphs and crashed the fight. `--drop-physics` replaces
+section 1 with an empty table.
 
 **The parts pair by shape, not only by bone.** Both models hold the same
 sets in the same order: three tiny parts (12, 8 and 4 vertices), the two eyes
 on bones 15 and 16, a low-detail body (DOA3 39-53, DOA2U 59-73) and fifteen
 volumes about 1.0 across (DOA3 54-68, DOA2U 44-58). `KASUMI.pairs` pins those
 slots to their objects. By bone alone, the volumes landed in body slots and
-drew as giant spikes.
+drew as giant spikes. `kasA0`'s volumes are black and untextured, and the part
+table blends them between two bones; the DOA2U ones have no texture stage and
+are not in the part table's vertex order. They drew as white blocks on the
+joints, so their slots are left empty.
 
 **DOA2U limbs use other local axes.** Slot 0 is the head (bone 0). The
 forearm, thigh, shin and foot bones (4, 6, 7, 8 and 10, 12, 13, 14) have other
@@ -458,14 +476,11 @@ Bones 15-22 hold no geometry on either side in these two costumes.
 
 ## What is missing
 
-- Textures and materials. The bank keeps `kasA0`'s textures, which do not fit
-  DOA2U's UVs (the face repeats across the head), and every part draws with its
-  first material block only.
-- `kasA0`'s ponytail still draws: it is the record the object table skips
-  (`0x144`, drawn on bone 1).
-- The neck shatters: the soft-body records still weld onto `kasA0`'s vertex
-  positions, and section 3's face morphs write `kasA0`'s face vertex indices
+- The head and chest tear: something still writes `kasA0`'s vertex positions
   into the DOA2U head.
+- The volumes (DOA2U 44-58) are not drawn; the part table that would blend them
+  is `kasA0`'s.
+- DOA2U's cull bits are not carried, so every part draws both sides.
 - Physics is dropped, so nothing swings.
 - Explicit vertex weights are dropped, so a part is rigid where DOA2U skinned
   it.

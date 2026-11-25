@@ -146,14 +146,6 @@
   ],
   "byte_literal_exceptions": [
     {
-      "sha256": "42080778280f6db1a6112b75787c91c8bfb1294f6de83ec3ff14c0b35d78d3c3",
-      "reason": "Synthetic costume .cat header (version and four section offsets) in test_doa2u_costume.py's shift_cat test."
-    },
-    {
-      "sha256": "041c048ab9a1f6d9a60ffdad03f455f989a4f04996bea491a54d154acfc7282e",
-      "reason": "Synthetic costume .cat header (version and four section offsets) in test_doa2u_costume.py's claimed-vertex test."
-    },
-    {
       "sha256": "3678064993b9a107c5cd38e2cd987029c88ad69b623c1d0e77efb39613a22e4a",
       "reason": "The default matchmaker's host:port XORed with 0x5a in netplay_menu.cpp; the runner's own server setting, not retail data."
     },
