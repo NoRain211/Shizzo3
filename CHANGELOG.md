@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Mirror matches on costumes with colour swaps.** Both players can pick the
+  same costume row of one character (Lei-Fang's qipao, Ayane's school
+  uniform) and choose different colour swaps by button. A button whose swap
+  the opponent holds does nothing. Costumes with a single look, such as save
+  costumes, still lock to one player.
+
 ## 0.8.4 — 2026-12-22
 
 DOA3++ 1.46a support, native DOA3 hands in DOAXBV swimsuits, the Jukebox

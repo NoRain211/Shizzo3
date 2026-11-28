@@ -41,10 +41,10 @@ WINDOWS_TOOLS = [
 VERSIONS = {
     "469cb086048020d04fbc45b05fd5c470b479f06013d77d736c0ea11df5de85df": dict(
         name="Japan 3.1", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, suffix="-jp",
-        program="094ba6a70f937313c14fc193946c7421c52ba559bb91aaab664861f43647d8f4", ebp=0),
+        program="fd04caf4737265442212c1f46b584b53c75bc79563f819881a819d210b7211ea", ebp=0),
     "e523dd15d0765899a43a1824c023e0219d129e9a8b41e8213e4e645755d2bfa3": dict(
         name="USA 3.0", recipe="doa3", forwards="program_forwards.c", jp=False, eur=False, suffix="",
-        program="976586103af331594aa8cda07da0efde502e8d0a65c27458d1719e17c3209714", ebp=0),
+        program="17cfedf80ca1ec8a82e94ebc28d11d09cbb7b4c8eebdcc518f4cfb34d54c367c", ebp=0),
     "2d1b63b072fdefcd97174afeb28a111ce9443633f3f2a12122a8dea3fca037ab": dict(
         name="Europe 3.2", recipe="doa3-eur", forwards="program_forwards_eur.c", jp=True, eur=True,
         suffix="-eur", program="96b5ace2180deecdbfa785e8790bd72ffabf121c7435c592f2f52f187c3a8a46", ebp=0),
@@ -52,7 +52,7 @@ VERSIONS = {
     "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60": dict(
         name="DOA3++ 1.49", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
         suffix="-pp", title="54430000",
-        program="4120d7286efc796ee0d3b0fe2b3d5fd8a64ad51824aa5441bf1af6dce95c6f0b", ebp=0),
+        program="e06cff941b7c4146b2ebdc900c73875a8fbc5451f8af42cfe0d74f8a0ff6e96d", ebp=0),
 }
 # A movie cut to its stream and audio header sectors holds no picture, so the
 # game's player ends it at once. A missing movie file stalls the game instead.
