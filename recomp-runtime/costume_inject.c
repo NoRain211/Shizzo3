@@ -8,6 +8,7 @@
 #include "input_pulse_source.h"
 #include "overlay_text.h"
 #include "costume_teams.h"
+#include "suit_hands.h"
 #include "suit_recipe.h"
 #include "suit_joints.h"
 #include "suit_legs.h"
@@ -139,6 +140,9 @@ static struct {
     RecompSuitSkirt *skirt[FIGHTERS];
     RecompSuitChain *chain[FIGHTERS];
     uint32_t skirt_serial[FIGHTERS];
+    /* Suit mode: each hand bone's shift onto the suit's wrist this present
+       (recomp_suit_hand_shift), for seating the fighter's own hands. */
+    float hand_shift[FIGHTERS][2][3];
 } inject;
 
 /* DOAX bone-local -> DOA3 bone-local rotation, row vectors (v3 = vX * C).
@@ -1625,6 +1629,13 @@ static bool head_part(const Part *p)
     return p->world_count == 1 && b == 0 && p->soft && p->soft_params[0] < 100.0f;
 }
 
+/* Suit mode skips the source girl's hands (single-bound body parts on bones
+   5 and 11), keeping the two-bone wrist joints and any cloth accessories. */
+static bool hand_part(const Part *p)
+{
+    return p->world_count == 1u && !(p->flags & 16u) && (p->bones[0] == 5u || p->bones[0] == 11u);
+}
+
 /* One damped spring per soft part, in its bone's frame, pushed opposite to
    the bone's acceleration (inertia). Two substeps per present at 60 Hz. */
 static void step_soft(unsigned f, Asset *a, float bank[DOAX_BONES][16], uint32_t present)
@@ -1985,6 +1996,16 @@ static void move_skirts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
     for (uint32_t i = 0; i < a->part_count && i < 256u; ++i) if (moved[i]) moved_normals(&a->parts[i]);
 }
 
+/* Suit mode keeps the fighter's own animated hands, seated on the suit's
+   wrists, in place of the suit's (RECOMP_COSTUME_NATIVE_HANDS=0 draws the
+   suit's hands, which follow DOA3's fists and flat hands). */
+static bool native_hands(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS"); on = !(t && *t == '0'); }
+    return inject.keep_head && on;
+}
+
 /* Poses every part the fighter draws: joints, legs, hands and skinning,
    then cloth onto the skin. */
 static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
@@ -1993,6 +2014,7 @@ static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
         Part *p = &a->parts[i];
         if (!p->vertex_count || !p->index_count) continue;
         if (inject.keep_head && head_part(p)) continue;
+        if (native_hands() && hand_part(p)) continue;
         if (p->joint) bend_joint(p, bank);
         if (p->leg_count) place_leg(a, p, bank);
         skin_hand[0] = skin_hand[1] = 0.0f;
@@ -2033,6 +2055,7 @@ static void submit_fighter(unsigned fighter, Asset *a, const float *template_mat
         Part *p = &a->parts[i];
         if (!p->vertex_count || !p->index_count) continue;
         if (inject.keep_head && head_part(p)) continue;
+        if (native_hands() && hand_part(p)) continue;
         const bool cloth = (p->flags & 16u) != 0, faded = cloth && opacity < 100;
         if (faded != (pass == 1) || (faded && opacity <= 0)) continue;
         /* Debug: RECOMP_COSTUME_SKIP=a-b leaves out asset-file parts a..b (bisecting a bad part). */
@@ -2259,6 +2282,13 @@ static void note_span(unsigned f, uint32_t present, uint32_t vertex_data)
    smallest draw (over 100 vertices) on her hand bone; its length sets how
    far the suit's hand goes toward the girl's fist or flat hand. */
 
+static bool hand_debug(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RECOMP_HAND_DEBUG") != NULL;
+    return on != 0;
+}
+
 static void measure_hands(uint32_t present, uint32_t vertex_data, const float world[16], const RecompD3dPresenterDrawCommand *draw)
 {
     (void)vertex_data;
@@ -2276,9 +2306,7 @@ static void measure_hands(uint32_t present, uint32_t vertex_data, const float wo
                     hands.fist[f][h] = clamp01((0.160f - x) / (0.160f - 0.095f));
                     hands.flat[f][h] = clamp01((x - 0.172f) / (0.180f - 0.172f));
                     /* Debug: RECOMP_HAND_DEBUG=1 reports hands crossing half closed or half flat. */
-                    static int debug = -1;
-                    if (debug < 0) debug = getenv("RECOMP_HAND_DEBUG") != NULL;
-                    if (debug && ((was_fist < 0.5f) != (hands.fist[f][h] < 0.5f) || (was_flat < 0.5f) != (hands.flat[f][h] < 0.5f)))
+                    if (hand_debug() && ((was_fist < 0.5f) != (hands.fist[f][h] < 0.5f) || (was_flat < 0.5f) != (hands.flat[f][h] < 0.5f)))
                         fprintf(stderr, "hand: present %u fighter %u hand %u length %.3f fist %.2f flat %.2f\n", present, f,
                             h ? 11u : 5u, x, hands.fist[f][h], hands.flat[f][h]);
                 }
@@ -2306,7 +2334,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
     const float *template_material)
 {
     if (!recomp_costume_inject_enabled()) return false;
-    measure_hands(present, vertex_data, world, template_draw);
+    if (!native_hands() || hand_debug()) measure_hands(present, vertex_data, world, template_draw);
     poll_keys(present);
     for (unsigned f = 0; f < FIGHTERS; ++f) {
         float bones[DOA3_BONES][16];
@@ -2428,6 +2456,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
             memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
             inject.have_lit[f] = true;
         }
+        const RecompD3dPresenterDrawCommand *original = template_draw;
         if (inject.injected_present[f] != present) {
             inject.injected_present[f] = present;
             RecompD3dPresenterDrawCommand lit_template;
@@ -2440,8 +2469,24 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
             float bank[DOAX_BONES][16];
             doax_bank(inject.fighter_asset[f], bones, bank);
             if (inject.keep_head) attach_head(inject.fighter_asset[f], bones, bank);
+            for (unsigned h = 0; h < 2u; ++h) recomp_suit_hand_shift(bones[h ? 11u : 5u], bank[h ? 11u : 5u], inject.hand_shift[f][h]);
             step_soft(f, inject.fighter_asset[f], bank, present);
             submit_fighter(f, inject.fighter_asset[f], template_material, bank, view, projection, template_draw);
+        }
+        /* Suit mode: the fighter's own hand (every piece DOA3 draws on the
+           hand bone, rigid and morphed by DOA3 into fists and open hands),
+           moved onto the suit's wrist. The bones keep DOA3's rotations, so
+           only the position changes; normals and lighting directions hold. */
+        if (native_hands() && original->blend_weight_count == 0u && (matched_bone == 5 || matched_bone == 11)) {
+            const float *s = inject.hand_shift[f][matched_bone == 11];
+            const float shift[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, s[0],s[1],s[2],1};
+            RecompD3dPresenterCommand command;
+            memset(&command, 0, sizeof command);
+            command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+            command.data.draw = *original;
+            multiply(shift, original->transform, command.data.draw.transform);
+            if (command.data.draw.directional.enabled) multiply(shift, world, command.data.draw.directional.world_transforms[0]);
+            recomp_d3d_frame_adapter_submit(&command);
         }
         return true;
     }
