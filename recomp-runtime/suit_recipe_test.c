@@ -1,6 +1,7 @@
 /* suit_recipe tests on synthetic archives (no game data): a copied piece and
    a CPU-skinned record with a transform, a weld (normal included) and trimming, read from a
    folder, from an XDVDFS image and through a pack. */
+#include "suit_hands.h"
 #include "suit_recipe.h"
 
 #include <math.h>
@@ -139,6 +140,23 @@ static Buf one_part(unsigned stride, unsigned mirrors)
     return r;
 }
 
+/* The hand shift is in the native bone's axes: a bone turned 90 degrees about z
+   (x toward world +y) and scaled by 2 moves (1, 0, 0.5) in world by (0, -0.5, 0.25). */
+static void check_hand_shift(void)
+{
+    const float native[16] = {0,2,0,0, -2,0,0,0, 0,0,2,0, 3,4,5,1};
+    const float posed[16] = {0,2,0,0, -2,0,0,0, 0,0,2,0, 4,4,5.5f,1};
+    float s[3];
+    recomp_suit_hand_shift(native, posed, s);
+    CHECK(fabsf(s[0]) < 1e-6f && fabsf(s[1] + 0.5f) < 1e-6f && fabsf(s[2] - 0.25f) < 1e-6f);
+    float moved[3];
+    for (int c = 0; c < 3; ++c) moved[c] = native[12 + c] + s[0] * native[c] + s[1] * native[4 + c] + s[2] * native[8 + c];
+    CHECK(fabsf(moved[0] - 4.0f) < 1e-6f && fabsf(moved[1] - 4.0f) < 1e-6f && fabsf(moved[2] - 5.5f) < 1e-6f);
+    const float flat[16] = {0};
+    recomp_suit_hand_shift(flat, posed, s);   /* a degenerate bone does not shift */
+    CHECK(s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f);
+}
+
 static void check_rejected(const char *disc_path)
 {
     RecompSuitDisc *disc = recomp_suit_disc_open(disc_path);
@@ -163,6 +181,7 @@ int main(void)
     write_file("suit_recipe_test_disc/datadvd.afs", &dvd);
     build_and_check(dir, &r);
     check_rejected(dir);
+    check_hand_shift();
 
     /* The same archives in a minimal XDVDFS image: root directory at sector 33. */
     Buf iso = {0};

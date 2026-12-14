@@ -84,3 +84,16 @@ bool recomp_suit_hand_shapes(const uint8_t *geometry, size_t geometry_size, cons
     *count = nv;
     return true;
 }
+
+void recomp_suit_hand_shift(const float native[16], const float posed[16], float shift[3])
+{
+    for (unsigned i = 0; i < 3u; ++i) {
+        const float *row = native + 4u * i;
+        float dot = 0.0f, len2 = 0.0f;
+        for (unsigned c = 0; c < 3u; ++c) {
+            dot += (posed[12 + c] - native[12 + c]) * row[c];
+            len2 += row[c] * row[c];
+        }
+        shift[i] = len2 > 1e-12f ? dot / len2 : 0.0f;
+    }
+}
