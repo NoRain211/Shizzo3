@@ -193,8 +193,9 @@ one, so the hair colour of the head draws decides.
   straightened back of the leg meets the heel.
 - A DOA3 costume with gloves keeps them: the glove is part of the
   fighter's hand.
-- With `RECOMP_COSTUME_NATIVE_HANDS=0` the suit's fingers keep DOAXBV's
-  relaxed rest pose.
+- With `RECOMP_COSTUME_NATIVE_HANDS=0`, the suit approximates hand poses
+  by blending toward a fist or a flat hand rather than reproducing every
+  DOA3 pose.
 - Cloth highlights are a little strong under some stages' lights.
 
 ## Runtime options
