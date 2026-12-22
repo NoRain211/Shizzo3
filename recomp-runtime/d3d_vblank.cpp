@@ -45,7 +45,11 @@ void sleepUntil(Clock::time_point deadline, Now now)
             TIMER_MODIFY_STATE | SYNCHRONIZE));
     }
     if (high_resolution_timer == nullptr) {
-        std::this_thread::sleep_for(deadline - now());
+        const auto sleep_wait = deadline - spin_window - now();
+        if (sleep_wait > Clock::duration::zero()) {
+            std::this_thread::sleep_for(sleep_wait);
+        }
+        while (now() < deadline) YieldProcessor();
         return;
     }
     const auto timer_wait = deadline - spin_window - now();
@@ -53,12 +57,13 @@ void sleepUntil(Clock::time_point deadline, Now now)
         LARGE_INTEGER due{};
         due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(
             timer_wait).count() / 100;
-        if (due.QuadPart < 0 &&
-            SetWaitableTimer(high_resolution_timer.get(), &due, 0, nullptr, nullptr, FALSE)) {
-            WaitForSingleObject(high_resolution_timer.get(), INFINITE);
-        } else {
-            std::this_thread::sleep_for(deadline - now());
-            return;
+        if (due.QuadPart < 0) {
+            if (SetWaitableTimer(high_resolution_timer.get(), &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(high_resolution_timer.get(), INFINITE);
+            } else {
+                std::this_thread::sleep_for(deadline - now());
+                return;
+            }
         }
     }
     while (now() < deadline) YieldProcessor();
