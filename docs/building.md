@@ -136,6 +136,27 @@ Non-Steam Game** in Desktop Mode. Under Steam the game and launcher open full
 screen. If one controller drives two player ports, turn Steam Input off for
 that shortcut.
 
+## Updating
+
+Clone once. To update, pull into the same clone and build again without the
+ISO; the build reuses the disc in `private/play-disc`, and your saves stay
+there:
+
+```bash
+cd doa3-re
+git pull
+git submodule update --init --recursive
+./build_game.sh
+```
+
+The build lifts again only when the update changes the lifter (including an
+edited checkout), the recipe's function list or manual functions, or the
+runtime forwards file it lifts against; otherwise it reuses the generated
+program. If it cannot find the disc, run it once with the ISO path as before.
+A release ZIP updates itself from its **UPDATE** page; the next start builds
+the updated sources again from the chosen version's play folder (on Windows
+the launcher asks for BUILD instead).
+
 ## Differences from the Windows build
 
 - SMAA needs the Direct3D 11 presenter. The launchers offer MSAA only.
@@ -157,9 +178,10 @@ offline.
 A program build also downloads miniupnpc 2.3.3, which asks the router to
 forward a netplay host's port, and checks its SHA-256 the same way
 (`FETCHCONTENT_SOURCE_DIR_MINIUPNPC`).
-Netplay pairs runners of one release and generated program, so a program
-build reads the release from `VERSION` or the Git commit; outside a
-checkout, set `RECOMP_NETPLAY_VERSION`.
+Netplay pairs runners of one generated program whose `recomp-runtime`,
+`xbe` and `tools/xboxrecomp` trees match, so a program build reads the
+release's `NETPLAY` file or those Git tree IDs ([matchmaking.md](matchmaking.md#build-pairing));
+outside a checkout, set `RECOMP_NETPLAY_VERSION`.
 
 ```bash
 cmake -S recomp-runtime -B build/recomp-runtime -G Ninja

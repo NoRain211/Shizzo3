@@ -9,6 +9,53 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Downloads to a .part sibling so a failed TLS/network fetch never truncates a
+# pre-existing file or leaves a 0-byte archive behind.
+function(recomp_download_verified url dest expected_sha256)
+    string(TOLOWER "${expected_sha256}" _expected_sha256)
+    set(_existing_note "")
+    if(IS_DIRECTORY "${dest}")
+        message(FATAL_ERROR
+            "Expected pinned file at ${dest}, but found a directory.\n"
+            "  Remove it and rerun, or place the file from \"${url}\" there (expected SHA-256 ${_expected_sha256}).")
+    endif()
+    if(EXISTS "${dest}")
+        file(SHA256 "${dest}" _actual_sha256)
+        string(TOLOWER "${_actual_sha256}" _actual_sha256)
+        if(_actual_sha256 STREQUAL "${_expected_sha256}")
+            return()
+        endif()
+        file(SIZE "${dest}" _existing_size)
+        set(_existing_note
+            "\n  existing file: size=${_existing_size}, sha256=${_actual_sha256}, expected=${_expected_sha256}")
+    endif()
+    get_filename_component(_dest_dir "${dest}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_dest_dir}")
+    set(_tmp "${dest}.part")
+    file(REMOVE "${_tmp}")
+    file(DOWNLOAD "${url}" "${_tmp}" STATUS _status)
+    list(GET _status 0 _code)
+    list(GET _status 1 _msg)
+    if(NOT _code EQUAL 0)
+        file(REMOVE "${_tmp}")
+        message(FATAL_ERROR
+            "Failed to download ${dest}\n"
+            "  from url: \"${url}\"\n"
+            "  status: [${_code};\"${_msg}\"]${_existing_note}")
+    endif()
+    file(SHA256 "${_tmp}" _downloaded_sha256)
+    string(TOLOWER "${_downloaded_sha256}" _downloaded_sha256)
+    if(NOT _downloaded_sha256 STREQUAL "${_expected_sha256}")
+        file(REMOVE "${_tmp}")
+        message(FATAL_ERROR
+            "Downloaded ${dest} failed SHA-256 verification\n"
+            "  from url: \"${url}\"\n"
+            "  got: ${_downloaded_sha256}\n"
+            "  expected: ${_expected_sha256}${_existing_note}")
+    endif()
+    file(RENAME "${_tmp}" "${dest}")
+endfunction()
+
 # Official SDL3 VC or MinGW build for the Windows input host; SDL3.dll is
 # copied beside each target that uses it.
 if(WIN32)
@@ -37,10 +84,10 @@ if(WIN32)
     set(RECOMP_SHADERC_DLL "${CMAKE_BINARY_DIR}/_deps/shaderc/windows/x64/org/lwjgl/shaderc/shaderc.dll")
     if(NOT EXISTS "${RECOMP_SHADERC_DLL}")
         set(_shaderc_jar "${CMAKE_BINARY_DIR}/_deps/lwjgl-shaderc-3.4.3-natives-windows.jar")
-        file(DOWNLOAD
-            https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar
+        recomp_download_verified(
+            "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar"
             "${_shaderc_jar}"
-            EXPECTED_HASH SHA256=e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc)
+            "e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc")
         file(ARCHIVE_EXTRACT INPUT "${_shaderc_jar}" DESTINATION "${CMAKE_BINARY_DIR}/_deps/shaderc"
             PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll)
         if(NOT EXISTS "${RECOMP_SHADERC_DLL}")
@@ -182,8 +229,8 @@ set(RECOMP_PROGRAM_MANIFEST_SHA256 "" CACHE STRING
 option(RECOMP_DOA3_JP "The lifted XBE is Japan 3.1 (D3D8 4134)" OFF)
 # Europe 3.2 is XDK 4134 too: it takes the Japan bindings at Europe addresses.
 option(RECOMP_DOA3_EUR "The lifted XBE is Europe 3.2 (D3D8 4134)" OFF)
-# DOA3++ 1.46a is a mod of the Japan XBE: the Japan bindings plus doa3_pp.c.
-option(RECOMP_DOA3_PP "The lifted XBE is DOA3++ 1.46a (Japan 3.1 mod)" OFF)
+# DOA3++ 1.49 is a mod of the Japan XBE: the Japan bindings plus doa3_pp.c.
+option(RECOMP_DOA3_PP "The lifted XBE is DOA3++ 1.49 (Japan 3.1 mod)" OFF)
 if(RECOMP_DOA3_PP)
     set(RECOMP_DOA3_JP ON)
 endif()
@@ -333,6 +380,7 @@ add_executable(recomp_runtime_test
     kernel_memory.c
     kernel_memory_test.c
     kernel_file.c
+    afs_slots.c
     kernel_file_save_test.c
     save_transaction.cpp
     kernel_rtl.c
@@ -440,6 +488,7 @@ if(RECOMP_ENTRY_SOURCE)
         kernel_device.c
         kernel_interrupt.c
         kernel_file.c
+        afs_slots.c
         save_transaction.cpp
         kernel_memory.c
         kernel_rtl.c
@@ -698,6 +747,12 @@ if(RECOMP_PROGRAM_DIR)
         d3d_draw_adapter.c
         costume_inject.c
         costume_teams.c
+        combo_hud.c
+        combo_hud_model.c
+        frame_meter.c
+        frame_data.c
+        frame_data_doa3.c
+        hold_feedback.c
         suit_recipe.c
         suit_joints.c
         suit_hands.c
@@ -706,11 +761,25 @@ if(RECOMP_PROGRAM_DIR)
         suit_chain.c
         body_joints.c
         free_camera.c
+        free_camera_input.c
+        free_camera_photo.c
         free_camera_adapter.c
+        hud_text.c
+        hud_text_doa3.c
         menu_quit.c
+        menu_categories.c
+        vs_cpu.c
+        cpu_costume.c
+        stage_select.c
+        select_memory.c
         quit_icon.c
+        jukebox.c
+        jukebox_import.c
+        jukebox_toast.c
+        adx_decoder.c
         scene_freeze.c
         scene_freeze_adapter.c
+        ko_replay.c
         quit_prompt.c
         screenshot.c
         overlay_text.c
@@ -753,6 +822,8 @@ if(RECOMP_PROGRAM_DIR)
         input_model.c
         input_adapter.c
         input_host_win32.c
+        input_bindings.c
+        controller_names.c
         input_pulse_source.c
         symbolic_link_model.c
         kernel_ordinals.c
@@ -765,6 +836,7 @@ if(RECOMP_PROGRAM_DIR)
         kernel_device.c
         kernel_interrupt.c
         kernel_file.c
+        afs_slots.c
         save_transaction.cpp
         kernel_memory.c
         kernel_rtl.c
@@ -780,6 +852,8 @@ if(RECOMP_PROGRAM_DIR)
         synctest_modules.c
         netplay_upnp.c
         netplay_session.cpp
+        hidden_draw_skip.c
+        netplay_desync_dump.cpp
         game_state.c
         game_storage.cpp
         netplay_menu.cpp
@@ -787,6 +861,7 @@ if(RECOMP_PROGRAM_DIR)
         netplay_menu_find.cpp
         overlay.c
         perf_overlay.c
+        netplay_stats.c
         input_keyboard_win32.c
         "${_missing_source}"
         ${_recomp_program_sources}
@@ -808,15 +883,23 @@ if(RECOMP_PROGRAM_DIR)
     if(TARGET SDL3::SDL3)
         target_link_libraries(recomp_program_objects PRIVATE SDL3::SDL3)
     endif()
-    # Netplay pairs runners of one release (VERSION) or commit and one program,
-    # whatever the host; the runner adds the XBE hash at startup.
-    set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Release or commit netplay pairs on; empty reads VERSION or Git")
+    # Netplay pairs runners whose runtime, executable reader and lifter trees match and that
+    # run one program, whatever the host; the runner adds the XBE hash at startup.
+    # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
+    # hotfix to tools or launchers alone still pairs with the release before it.
+    set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Tree IDs netplay pairs on; empty reads NETPLAY or Git")
     set(_netplay_version "${RECOMP_NETPLAY_VERSION}")
-    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
-        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" _netplay_version LIMIT_COUNT 1)
+    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY" _netplay_version LIMIT_COUNT 1)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
     elseif(NOT _netplay_version)
-        execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." RESULT_VARIABLE _git_result
             OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        string(REGEX REPLACE "[ \r\n]+" " " _netplay_version "${_netplay_version}")
+        if(_git_result)
+            set(_netplay_version "")
+        endif()
         # Configure again when HEAD moves: a checkout rewrites HEAD, a commit its branch's ref and HEAD's log.
         execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             OUTPUT_VARIABLE _git_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -835,7 +918,7 @@ if(RECOMP_PROGRAM_DIR)
         endforeach()
     endif()
     if(NOT _netplay_version)
-        message(FATAL_ERROR "Netplay needs a VERSION file, a Git checkout or RECOMP_NETPLAY_VERSION")
+        message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
     endif()
     string(SHA256 _netplay_build "${_netplay_version}\n${RECOMP_PROGRAM_MANIFEST_SHA256}\n")
     message(STATUS "Netplay build ${_netplay_build} (${_netplay_version})")
@@ -926,7 +1009,7 @@ if(WIN32)
     add_executable(recomp_audio_output_xaudio2_test audio_output_xaudio2_test.cpp)
     add_executable(recomp_audio_capture_xapo_test audio_capture_xapo_test.cpp)
     target_link_libraries(recomp_audio_capture_xapo_test PRIVATE ole32)
-    add_executable(recomp_input_host_test input_host_win32.c input_host_win32_test.c)
+    add_executable(recomp_input_host_test input_host_win32.c input_bindings.c controller_names.c input_host_win32_test.c)
     target_link_libraries(recomp_input_host_test PRIVATE user32)
     recomp_use_sdl3(recomp_input_host_test)
 endif()
@@ -950,7 +1033,7 @@ endif()
 if(NOT WIN32)
     add_executable(recomp_audio_output_sdl_test audio_output_sdl.cpp audio_output_sdl_test.cpp)
     recomp_use_sdl3(recomp_audio_output_sdl_test)
-    add_executable(recomp_input_host_test input_host_win32.c input_host_win32_test.c)
+    add_executable(recomp_input_host_test input_host_win32.c input_bindings.c controller_names.c input_host_win32_test.c)
     recomp_use_sdl3(recomp_input_host_test)
     add_executable(recomp_win32_compat_test win32_compat.c win32_compat_test.c)
     add_test(NAME recomp-runtime-win32-compat COMMAND recomp_win32_compat_test)
@@ -983,20 +1066,51 @@ add_executable(recomp_movie_color_test movie_color_model.c movie_color_model_tes
 if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_perf_overlay_test perf_overlay.c perf_overlay_test.c)
     recomp_use_sdl3(recomp_perf_overlay_test)
+    add_executable(recomp_netplay_stats_test netplay_stats.c netplay_stats_test.c)
+    recomp_use_sdl3(recomp_netplay_stats_test)
 endif()
-add_executable(recomp_free_camera_test free_camera.c free_camera_test.c)
+add_executable(recomp_free_camera_test free_camera.c free_camera_input.c game_state.c free_camera_test.c)
 if(NOT MSVC)
     target_link_libraries(recomp_free_camera_test PRIVATE m)
 endif()
+add_executable(recomp_free_camera_photo_test free_camera_photo.c free_camera_photo_test.c)
 add_executable(recomp_costume_teams_test costume_teams.c costume_teams_test.c)
 add_executable(recomp_quit_prompt_test quit_prompt.c quit_prompt_test.c)
-add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c quit_prompt.c d3d_texture_model.c
+add_executable(recomp_menu_quit_test menu_quit.c menu_categories.c quit_icon.c quit_prompt.c d3d_texture_model.c
     menu_quit_test.c)
 if(NOT MSVC)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
 endif()
 add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
+# The selects: Versus against the CPU, random CPU costumes (Japan and USA
+# calling conventions), Stage Select's Random default and remembered picks.
+add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
+add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
+target_compile_definitions(recomp_cpu_costume_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
+add_executable(recomp_cpu_costume_usa_test cpu_costume.c cpu_costume_test.c)
+add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
+add_executable(recomp_select_memory_test select_memory.c stage_select.c select_memory_test.c)
+add_executable(recomp_select_memory_jp_test select_memory.c stage_select.c select_memory_test.c)
+target_compile_definitions(recomp_select_memory_jp_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
+# The Jukebox: the ADX codec, bgm.afs's slots (afs_slots.c), the player and
+# its now-playing toast, and the encoder tools/import_soundtrack.py runs.
+add_executable(recomp_adx_decoder_test adx_decoder.c adx_decoder_test.c)
+add_executable(recomp_adx_encoder_test adx_encoder.c adx_decoder.c adx_encoder_test.c)
+add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
+add_executable(recomp_afs_slots_test afs_slots.c afs_slots_test.c)
+add_executable(recomp_jukebox_test jukebox_test.c afs_slots.c adx_encoder.c adx_decoder.c)
+add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_adx_encoder_test PRIVATE m)
+    target_link_libraries(recomp_adx_encode PRIVATE m)
+    target_link_libraries(recomp_jukebox_test PRIVATE m)
+endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
+add_executable(recomp_hidden_draw_skip_test hidden_draw_skip.c hidden_draw_skip_test.c)
+add_executable(recomp_game_decomp_harness_test game_decomp_harness_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_game_decomp_harness_test PRIVATE m)
+endif()
 add_executable(recomp_screenshot_test screenshot.c screenshot_test.c)
 if(WIN32)
     # screenshot.c asks the shell for the Pictures folder.
@@ -1024,6 +1138,9 @@ include(CTest)
 if(TARGET recomp_perf_overlay_test)
     add_test(NAME recomp-runtime-perf-overlay COMMAND recomp_perf_overlay_test)
 endif()
+if(TARGET recomp_netplay_stats_test)
+    add_test(NAME recomp-runtime-netplay-stats COMMAND recomp_netplay_stats_test)
+endif()
 add_test(NAME recomp-runtime-custom-music COMMAND recomp_runtime_test --custom-music)
 set_tests_properties(recomp-runtime-custom-music PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME recomp-runtime-movie-color COMMAND recomp_movie_color_test)
@@ -1032,11 +1149,30 @@ add_test(NAME recomp-runtime-suit-joints COMMAND recomp_suit_joints_test)
 add_test(NAME recomp-runtime-suit-skirt COMMAND recomp_suit_skirt_test)
 add_test(NAME recomp-runtime-suit-chain COMMAND recomp_suit_chain_test)
 add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
+add_test(NAME recomp-runtime-free-camera-photo COMMAND recomp_free_camera_photo_test)
 add_test(NAME recomp-runtime-costume-teams COMMAND recomp_costume_teams_test)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
+add_executable(recomp_menu_categories_test menu_categories.c menu_categories_test.c)
+add_test(NAME recomp-runtime-menu-categories COMMAND recomp_menu_categories_test)
 add_test(NAME recomp-runtime-overlay-text COMMAND recomp_overlay_text_test)
+add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
+add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
+add_test(NAME recomp-runtime-cpu-costume-usa COMMAND recomp_cpu_costume_usa_test)
+add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
+add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
+add_test(NAME recomp-runtime-select-memory-jp COMMAND recomp_select_memory_jp_test)
+add_test(NAME recomp-runtime-adx-decoder COMMAND recomp_adx_decoder_test)
+add_test(NAME recomp-runtime-adx-encoder COMMAND recomp_adx_encoder_test)
+add_test(NAME recomp-runtime-afs-slots COMMAND recomp_afs_slots_test)
+add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
+add_test(NAME recomp-runtime-jukebox-toast COMMAND recomp_jukebox_toast_test)
 add_test(NAME recomp-runtime-scene-freeze COMMAND recomp_scene_freeze_test)
+add_test(NAME recomp-runtime-hidden-draw-skip COMMAND recomp_hidden_draw_skip_test)
+add_test(NAME recomp-runtime-hidden-draw-skip-env-off COMMAND recomp_hidden_draw_skip_test env-off)
+set_tests_properties(recomp-runtime-hidden-draw-skip-env-off PROPERTIES
+    ENVIRONMENT RECOMP_NETPLAY_SKIP_HIDDEN_DRAWS=0)
+add_test(NAME recomp-runtime-game-decomp-harness COMMAND recomp_game_decomp_harness_test)
 add_test(NAME recomp-runtime-screenshot COMMAND recomp_screenshot_test)
 add_test(NAME recomp-runtime-xbox-adpcm COMMAND recomp_xbox_adpcm_test)
 add_test(NAME recomp-runtime-dsound-hrtf COMMAND recomp_dsound_hrtf_test)
@@ -1057,6 +1193,9 @@ if(TARGET recomp_input_host_test)
     set_tests_properties(recomp-runtime-input-host-alt-enter PROPERTIES ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
     add_test(NAME recomp-runtime-input-host-keyboard-menu COMMAND recomp_input_host_test keyboard-menu)
     set_tests_properties(recomp-runtime-input-host-keyboard-menu PROPERTIES ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
+    add_test(NAME recomp-runtime-input-host-keyboard-json COMMAND recomp_input_host_test keyboard-json)
+    set_tests_properties(recomp-runtime-input-host-keyboard-json PROPERTIES
+        ENVIRONMENT "RECOMP_KEYBOARD_PORT=2;RECOMP_TEST_FOCUSED=1")
 endif()
 if(TARGET recomp_d3d_presenter_sdl_gpu_test)
     add_test(NAME recomp-runtime-d3d-presenter COMMAND recomp_d3d_presenter_sdl_gpu_test)
@@ -1182,6 +1321,8 @@ endif()
 
 add_executable(recomp_controller_settings_test controller_settings.cpp controller_settings_test.cpp)
 add_test(NAME recomp-runtime-controller-settings COMMAND recomp_controller_settings_test)
+add_executable(recomp_controller_names_test controller_names.c controller_names_test.c)
+add_test(NAME recomp-runtime-controller-names COMMAND recomp_controller_names_test)
 
 add_executable(recomp_guest_heap_test guest_heap.c guest_heap_test.c)
 add_test(NAME recomp-runtime-guest-heap COMMAND recomp_guest_heap_test)
@@ -1193,12 +1334,35 @@ add_test(NAME recomp-runtime-unpaced COMMAND "${CMAKE_COMMAND}" -E env
 
 add_executable(recomp_doa3_collision_test doa3_collision_test.c doa3_collision_adapter.c)
 add_test(NAME recomp-runtime-doa3-collision COMMAND recomp_doa3_collision_test)
+add_executable(recomp_ko_replay_test ko_replay.c ko_replay_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_ko_replay_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-ko-replay COMMAND recomp_ko_replay_test)
 
 add_executable(recomp_doa3_pp_test doa3_pp_test.c doa3_pp.c)
 add_test(NAME recomp-runtime-doa3-pp COMMAND recomp_doa3_pp_test)
 
 add_executable(recomp_costume_pages_test costume_pages.c costume_pages_test.c)
 add_test(NAME recomp-runtime-costume-pages COMMAND recomp_costume_pages_test)
+
+add_executable(recomp_hud_text_test hud_text.c hud_text_test.c)
+add_test(NAME recomp-runtime-hud-text COMMAND recomp_hud_text_test)
+
+add_executable(recomp_combo_hud_model_test combo_hud_model.c combo_hud_model_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_combo_hud_model_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-combo-hud-model COMMAND recomp_combo_hud_model_test)
+
+add_executable(recomp_frame_meter_test frame_meter.c frame_meter_test.c)
+add_test(NAME recomp-runtime-frame-meter COMMAND recomp_frame_meter_test)
+
+add_executable(recomp_frame_data_test frame_data.c frame_meter.c frame_data_test.c)
+add_test(NAME recomp-runtime-frame-data COMMAND recomp_frame_data_test)
+
+add_executable(recomp_hold_feedback_test hold_feedback.c hold_feedback_test.c)
+add_test(NAME recomp-runtime-hold-feedback COMMAND recomp_hold_feedback_test)
 
 add_executable(recomp_math_test recomp_math.c recomp_math_test.c)
 add_test(NAME recomp-runtime-math COMMAND recomp_math_test)
@@ -1208,6 +1372,8 @@ add_test(NAME recomp-runtime-input-log COMMAND recomp_input_log_test)
 
 add_executable(recomp_guest_snapshot_test guest_snapshot.c guest_snapshot_test.c)
 add_test(NAME recomp-runtime-guest-snapshot COMMAND recomp_guest_snapshot_test)
+add_executable(recomp_netplay_desync_dump_test netplay_desync_dump.cpp guest_snapshot.c netplay_desync_dump_test.cpp)
+add_test(NAME recomp-runtime-netplay-desync-dump COMMAND recomp_netplay_desync_dump_test)
 add_executable(recomp_synctest_test synctest.c guest_snapshot.c synctest_test.c)
 target_include_directories(recomp_synctest_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME recomp-runtime-synctest COMMAND recomp_synctest_test)

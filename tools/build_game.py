@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -40,18 +41,18 @@ WINDOWS_TOOLS = [
 VERSIONS = {
     "469cb086048020d04fbc45b05fd5c470b479f06013d77d736c0ea11df5de85df": dict(
         name="Japan 3.1", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, suffix="-jp",
-        program="d0883e26b10492aff445b53de7f73b4436f767a232ba72b7cf442a02b6f1d8d1", ebp=0),
+        program="094ba6a70f937313c14fc193946c7421c52ba559bb91aaab664861f43647d8f4", ebp=0),
     "e523dd15d0765899a43a1824c023e0219d129e9a8b41e8213e4e645755d2bfa3": dict(
         name="USA 3.0", recipe="doa3", forwards="program_forwards.c", jp=False, eur=False, suffix="",
-        program="ac7749ae9b0a91665c613f18fa30ae71f683d4e2eecf7de8ac24cbaa054db8a3", ebp=0),
+        program="976586103af331594aa8cda07da0efde502e8d0a65c27458d1719e17c3209714", ebp=0),
     "2d1b63b072fdefcd97174afeb28a111ce9443633f3f2a12122a8dea3fca037ab": dict(
         name="Europe 3.2", recipe="doa3-eur", forwards="program_forwards_eur.c", jp=True, eur=True,
-        suffix="-eur", program="6580d45e9288f5fe260ac7f1c6144e5986721b9cef242f9f39ef2a6021e8f854", ebp=0),
+        suffix="-eur", program="96b5ace2180deecdbfa785e8790bd72ffabf121c7435c592f2f52f187c3a8a46", ebp=0),
     # DOA3++ is a mod of the Japan XBE with the same layout, saving under its own title ID.
-    "efcdec5eb29d13974e9e4251574b41cbab06dde2b5d091dc3a6d9d3d6b58c030": dict(
-        name="DOA3++ 1.46a", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
+    "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60": dict(
+        name="DOA3++ 1.49", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
         suffix="-pp", title="54430000",
-        program="b92ce6d327a1538f82be41a26e783cef097a478769c682d020f344d1dd4449b0", ebp=0),
+        program="4120d7286efc796ee0d3b0fe2b3d5fd8a64ad51824aa5441bf1af6dce95c6f0b", ebp=0),
 }
 # A movie cut to its stream and audio header sectors holds no picture, so the
 # game's player ends it at once. A missing movie file stalls the game instead.
@@ -84,7 +85,10 @@ def use_windows_newlines(generated):
     for path in generated.iterdir():
         if path.is_file():
             data = path.read_bytes()
-            path.write_bytes(data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            converted = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            # A later build may reuse this program folder, so an unchanged file keeps its time.
+            if converted != data:
+                path.write_bytes(converted)
 
 
 def rename_retrying(source, target):
@@ -107,6 +111,52 @@ def program_manifest(generated):
     return hashlib.sha256(manifest.encode("utf-8")).hexdigest(), ebp
 
 
+def lifter_revision():
+    """The pinned lifter's commit: its checkout's, or the pin a release ZIP records.
+    A checkout with changes is marked, so an edited lifter is not reused."""
+    if not (LIFTER / ".git").exists():
+        # A release ZIP ships the pinned lifter as plain files, without Git.
+        manifest = json.loads((ROOT / "public-export.json").read_text(encoding="utf-8"))
+        return next(link["commit"] for link in manifest["gitlinks"] if link["path"] == "tools/xboxrecomp")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=LIFTER, text=True).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=LIFTER, text=True).strip():
+        digest = hashlib.sha256(subprocess.check_output(["git", "diff", "HEAD"], cwd=LIFTER))
+        # git diff leaves out new files, so hash their names and contents too.
+        untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z"],
+                                            cwd=LIFTER)
+        for name in sorted(filter(None, untracked.split(b"\0"))):
+            digest.update(name + b"\0" + (LIFTER / name.decode()).read_bytes())
+        revision += "+" + digest.hexdigest()[:12]
+    return revision
+
+
+def program_recipe(xbe, functions_bytes, recipe_dir, forwards):
+    """What the generated program comes from: the disc's executable, the lifter
+    and Capstone that lift it, the recipe's function list and manual functions,
+    and the forwards file the lift leaves out."""
+    return dict(xbe_sha256=sha256(xbe), lifter_commit=lifter_revision(), capstone=CAPSTONE,
+                functions_sha256=hashlib.sha256(functions_bytes).hexdigest(),
+                manual_functions_sha256=sha256(recipe_dir / "manual_functions.json"),
+                forwards_sha256=sha256(forwards))
+
+
+def reusable_program(folders, recipe, validated):
+    """The existing program folder whose receipt says its generated program came
+    from this exact recipe, is unchanged, and is the validated one: lifting again
+    would write the same files and takes minutes. None when no folder matches."""
+    for folder in sorted(folders, key=lambda path: path.stat().st_mtime, reverse=True):
+        try:
+            receipt = json.loads((folder / "receipt.json").read_text(encoding="utf-8"))
+            manifest = program_manifest(folder / "generated")
+        except (OSError, ValueError):
+            continue
+        if (isinstance(receipt, dict) and receipt.get("recipe") == recipe
+                and manifest == (receipt.get("manifest_sha256"), receipt.get("ebp_count"))
+                and manifest == tuple(validated)):
+            return folder
+    return None
+
+
 def movies_cut(disc):
     return any(movie.stat().st_size == MOVIE_STUB for movie in disc.glob("*.sfd"))
 
@@ -117,7 +167,7 @@ def disc_version(disc):
     version = VERSIONS.get(sha256(xbe)) if xbe else None
     if version is None:
         raise ValueError("This build supports Dead or Alive 3 (Xbox) Japan 3.1, USA 3.0, Europe 3.2 "
-                         "and DOA3++ 1.46a only: default.xbe is not one of them")
+                         "and DOA3++ 1.49 only: default.xbe is not one of them")
     return xbe, version
 
 
@@ -143,11 +193,19 @@ def installed_versions(record):
              "xbe": record.get("xbe", "default.xbe"), "build_dir": "build/recomp-program"}]
 
 
+def installed_release(root=ROOT):
+    """The release ZIP's VERSION, or None in a source checkout."""
+    version = root / "VERSION"
+    return version.read_text(encoding="utf-8").strip() if version.is_file() else None
+
+
 def record_install(version, play, xbe, build_dir):
     """Add this build to private/build.json's installed list, keeping every other
     version, so the launchers can offer all of them. The top-level keys stay the
     ones the last build wrote. An entry whose runner folder this build replaced
-    goes: a record older than the list kept Japan 3.1 in USA's build/recomp-program."""
+    goes: a record older than the list kept Japan 3.1 in USA's build/recomp-program.
+    The release ZIP's VERSION is recorded too, so a later start can tell when an
+    update has made the runner older than the sources."""
     path = ROOT / "private" / "build.json"
     try:
         previous = json.loads(path.read_text(encoding="utf-8"))
@@ -155,13 +213,15 @@ def record_install(version, play, xbe, build_dir):
         previous = {}
     installed = (installed_versions(previous) if isinstance(previous, dict)
                  and (previous.get("version") or previous.get("installed")) else [])
+    release = installed_release(ROOT)
     entry = {"version": version, "play_disc": play, "xbe": xbe,
              "build_dir": Path(build_dir).relative_to(ROOT).as_posix()}
-    path.write_text(json.dumps(
-        {"version": version, "play_disc": play, "xbe": xbe,
-         "installed": [each for each in installed if each.get("version") != version
-                       and each.get("build_dir") != entry["build_dir"]] + [entry]},
-        indent=2) + "\n", encoding="utf-8")
+    record = {"version": version, "play_disc": play, "xbe": xbe}
+    if release is not None:  # a source checkout has no release to record
+        entry["release"] = record["release"] = release
+    record["installed"] = [each for each in installed if each.get("version") != version
+                           and each.get("build_dir") != entry["build_dir"]] + [entry]
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
 def extracted_disc(imported):
@@ -305,6 +365,38 @@ def ask_movies(source):
     return not answer.strip().casefold().startswith("n")
 
 
+def on_steamos():
+    """Whether this host is SteamOS, which has no compiler or pip. Inside
+    build_steamdeck.sh's container os-release names Ubuntu, so this is false there."""
+    try:
+        return "ID=steamos" in Path("/etc/os-release").read_text().splitlines()
+    except OSError:
+        return False
+
+
+def check_tools():
+    """Refuse a build this host cannot run before the long disc import, and
+    install Capstone now when it is missing."""
+    if sys.platform.startswith("linux") and on_steamos():
+        raise ValueError("SteamOS cannot build the game itself. Run ./build_steamdeck.sh with your ISO,"
+                         " or choose BUILD in ./launcher.sh; see docs/building.md")
+    if sys.platform != "win32":
+        if shutil.which("cmake") is None:
+            raise ValueError("Install CMake 3.20 or newer and add it to PATH")
+        if shutil.which("ninja") is None:
+            raise ValueError("Install Ninja and add it to PATH")
+    try:
+        import capstone
+        ready = capstone.__version__ == CAPSTONE
+    except ImportError:
+        ready = False
+    if not ready:
+        if importlib.util.find_spec("pip") is None:
+            raise ValueError(f"{sys.executable} has no pip to install Capstone {CAPSTONE}."
+                             " Run ./build_game.sh, which sets up private/venv, or install pip")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", f"capstone=={CAPSTONE}"])
+
+
 def physical_memory():
     """Installed memory in bytes, or 0 when it cannot be read."""
     try:
@@ -365,12 +457,22 @@ def available_memory():
     return memory
 
 
-def cache_moved(build_dir):
-    """True when build_dir's cache was made in another folder, as when an older
-    release's build folder is copied into a new one; CMake refuses such a cache."""
-    text = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
-    match = re.search(r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.*)$", text, re.M)
-    return bool(match) and os.path.normcase(os.path.abspath(match.group(1))) != os.path.normcase(os.path.abspath(build_dir))
+def cache_moved(build_dir, source_dir=None):
+    """True when build_dir's cache, or a FetchContent subbuild's under _deps, was made in another
+    folder, or the cache's source folder is not source_dir; CMake refuses such a cache, as after an
+    older release's build folder is copied into a new one or the checkout is renamed."""
+    def recorded(cache, var):
+        match = re.search(rf"^{var}:\w+=(.+)$", cache.read_text(encoding="utf-8", errors="replace"), re.M)
+        return match and os.path.normcase(os.path.realpath(match.group(1).strip()))
+
+    def elsewhere(path, value):
+        return value is not None and value != os.path.normcase(os.path.realpath(path))
+
+    root = build_dir / "CMakeCache.txt"
+    for cache in [root, *(build_dir / "_deps").glob("*/CMakeCache.txt")]:
+        if cache.is_file() and elsewhere(cache.parent, recorded(cache, "CMAKE_CACHEFILE_DIR")):
+            return True
+    return bool(source_dir) and root.is_file() and elsewhere(source_dir, recorded(root, "CMAKE_HOME_DIRECTORY"))
 
 
 def drop_stale_cache(build_dir, compiler):
@@ -515,6 +617,8 @@ def install_costumes(play, title="54430001"):
 
 def build(source, movies=True, extractor=None, costumes=True):
     windows = sys.platform == "win32"
+    # Check the tools before extracting, so a missing one stops before the long import.
+    check_tools()
     disc = find_disc(source, movies, extractor)
     xbe, version = disc_version(disc)
     play = "play-disc" + version["suffix"]
@@ -524,48 +628,53 @@ def build(source, movies=True, extractor=None, costumes=True):
     if windows:
         os.environ["PATH"] = os.pathsep.join(map(str, windows_tools() + [os.environ["PATH"]]))
         shutil.rmtree(ROOT / "private" / "w64devkit-2.11.0", ignore_errors=True)  # 0.5's toolchain, 720 MB
-    elif shutil.which("cmake") is None:
-        raise ValueError("Install CMake 3.20 or newer and add it to PATH")
-    elif shutil.which("ninja") is None:
-        raise ValueError("Install Ninja and add it to PATH")
-    try:
-        import capstone
-        ready = capstone.__version__ == CAPSTONE
-    except ImportError:
-        ready = False
-    if not ready:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", f"capstone=={CAPSTONE}"])
 
-    work = ROOT / "private" / ("program-" + uuid.uuid4().hex[:8])
-    work.mkdir(parents=True)
-    generated = work / "generated"
-    recipe = ROOT / "tools" / version["recipe"]
+    recipe_dir = ROOT / "tools" / version["recipe"]
     # The recipe's stored disassembly result spares every build about three minutes.
-    functions = work / "functions.json"
-    functions.write_bytes(gzip.decompress((recipe / "functions.json.gz").read_bytes()))
-    print(f"Lifting {xbe.name} takes a few minutes.", flush=True)
-    # The missing disasm/func-id/ABI/icall paths keep the lifter to the recipe's inputs.
-    run_logged([sys.executable, "-u", "-m", "tools.recomp", xbe, "--all", "--split", "1000",
-                "--game-name", "Dead or Alive 3",
-                "--functions", functions, "--disasm-dir", work / "none",
-                "--func-id-dir", work / "none", "--abi-dir", work / "none",
-                "--icall-sites", work / "none.json",
-                "--manual-functions", recipe / "manual_functions.json",
-                "--exclude-manual", ROOT / "recomp-runtime" / version["forwards"],
-                "--gen-dir", generated, "--output-dir", work / "metadata"],
-               work / "lift.log", LIFTER)
-    use_windows_newlines(generated)
+    functions_bytes = gzip.decompress((recipe_dir / "functions.json.gz").read_bytes())
+    recipe = program_recipe(xbe, functions_bytes, recipe_dir, ROOT / "recomp-runtime" / version["forwards"])
+    work = reusable_program((ROOT / "private").glob("program-????????"), recipe,
+                            (version["program"], version["ebp"]))
+    if work is not None:
+        generated = work / "generated"
+        print("The generated program already matches this disc and lifter; skipping the lift.", flush=True)
+    else:
+        work = ROOT / "private" / ("program-" + uuid.uuid4().hex[:8])
+        work.mkdir(parents=True)
+        generated = work / "generated"
+        functions = work / "functions.json"
+        functions.write_bytes(functions_bytes)
+        print(f"Lifting {xbe.name} takes a few minutes.", flush=True)
+        # The missing disasm/func-id/ABI/icall paths keep the lifter to the recipe's inputs.
+        run_logged([sys.executable, "-u", "-m", "tools.recomp", xbe, "--all", "--split", "1000",
+                    "--game-name", "Dead or Alive 3",
+                    "--functions", functions, "--disasm-dir", work / "none",
+                    "--func-id-dir", work / "none", "--abi-dir", work / "none",
+                    "--icall-sites", work / "none.json",
+                    "--manual-functions", recipe_dir / "manual_functions.json",
+                    "--exclude-manual", ROOT / "recomp-runtime" / version["forwards"],
+                    "--gen-dir", generated, "--output-dir", work / "metadata"],
+                   work / "lift.log", LIFTER)
+        use_windows_newlines(generated)
+    # run_logged refuses a log that exists, and a reused program folder still has the old ones.
+    for log in ("configure.log", "build.log"):
+        (work / log).unlink(missing_ok=True)
     manifest, ebp = program_manifest(generated)
     if (manifest, ebp) != (version["program"], version["ebp"]):
         raise ValueError(f"Generated program {manifest} differs from the validated {version['program']}")
+    # What a later build may reuse: this program's recipe and the manifest it wrote.
+    (work / "receipt.json").write_text(json.dumps(
+        {"recipe": recipe, "manifest_sha256": manifest, "ebp_count": ebp}, indent=2) + "\n", encoding="utf-8")
 
     build_dir = runner_dir(version)
     # A build folder cannot change generator; earlier Windows builds used
     # Visual Studio, then Ninja with w64devkit's GCC.
     generator = ["-G", "MinGW Makefiles" if windows else "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
     cache = build_dir / "CMakeCache.txt"
-    if cache.exists() and (f"CMAKE_GENERATOR:INTERNAL={generator[1]}\n" not in cache.read_text(errors="replace")
-                           or cache_moved(build_dir)):
+    # A move leaves FetchContent's _deps subbuilds stale too, even once the root cache is gone, so the
+    # whole folder goes, downloads included.
+    if build_dir.exists() and (cache_moved(build_dir, ROOT / "recomp-runtime") or cache.exists() and
+                               f"CMAKE_GENERATOR:INTERNAL={generator[1]}\n" not in cache.read_text(errors="replace")):
         shutil.rmtree(build_dir)
     if windows:
         generator += ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]

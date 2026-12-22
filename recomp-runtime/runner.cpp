@@ -3,7 +3,9 @@
 #include "runner_boot.h"
 #ifdef RECOMP_FULL_PROGRAM
 #include "xapi_time_adapter.h"
+#include "afs_slots.h"
 #include "audio_output.h"
+#include "jukebox.h"
 #include "custom_music.h"
 #include "soundtrack_adapter.h"
 #include "d3d_presenter.h"
@@ -327,6 +329,7 @@ void onPresent(std::uint32_t swap)
     ++inputFrame;
     recomp_input_adapter_next_frame();
     recomp_netplay_session_on_swap(swap);
+    recomp_jukebox_pump();
 }
 
 namespace {
@@ -521,10 +524,10 @@ bool mapXbe(
     }
 #ifdef RECOMP_DOA3_PP_BINDINGS
     // DOA3++ patches .text, .rdata and .data but keeps the retail section
-    // digests, so the whole file must be the v1.46a XBE this program was
+    // digests, so the whole file must be the v1.49 XBE this program was
     // lifted from (tools/build_game.py VERSIONS).
-    if (metadata.fileSha256 != "efcdec5eb29d13974e9e4251574b41cbab06dde2b5d091dc3a6d9d3d6b58c030") {
-        error = "default.xbe is not DOA3++ 1.46a; build again from that disc";
+    if (metadata.fileSha256 != "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60") {
+        error = "default.xbe is not DOA3++ 1.49; build again from that disc";
         return false;
     }
 #endif
@@ -609,6 +612,7 @@ int main(int argc, char **argv)
     std::string ramHashPath;
     bool inputStartPulseEnabled = false;
     bool vsyncPresent = false;
+    int keyboardPortArg = -1;
     RecompNetplayLaunch netplayLaunch;
     std::string replayPath;
     std::vector<std::uint64_t> inputStartPulsePolls;
@@ -631,7 +635,8 @@ std::vector<AnalogPulse> inputAnalogPulses;
             arg == "--input-paused-analog-file" || arg == "--input-record" ||
             arg == "--input-replay" || arg == "--ram-hash-log" ||
             arg == "--netplay-host" || arg == "--netplay-delay" ||
-            arg == "--netplay-join" || arg == "--replay";
+            arg == "--netplay-join" || arg == "--replay" ||
+            arg == "--keyboard-port";
 
         if (wantsValue && i + 1 >= argc) {
             std::cerr << "recomp runner: " << arg << " needs a value\n";
@@ -668,6 +673,13 @@ std::vector<AnalogPulse> inputAnalogPulses;
             netplayLaunch.join = argv[++i];
         } else if (arg == "--replay") {
             replayPath = argv[++i];
+        } else if (arg == "--keyboard-port") {
+            const std::string value = argv[++i];
+            if (value.size() != 1u || value[0] < '0' || value[0] > '3') {
+                std::cerr << "recomp runner: invalid --keyboard-port '" << value << "' (expected 0-3)\n";
+                return 64;
+            }
+            keyboardPortArg = value[0] - '0';
         } else if (arg == "--input-wait-after-poll") {
             const std::string value = argv[++i];
             if (!parsePositiveU64(value, inputWaitAfterPoll) ||
@@ -1078,11 +1090,25 @@ std::vector<AnalogPulse> inputAnalogPulses;
         recomp_soundtrack_shutdown(); // closes decoders before Media Foundation stops
         recomp_music_shutdown();
     });
+    {
+        // The Jukebox (jukebox.h): RECOMP_JUKEBOX, else jukebox/ beside private/
+        // (the launchers start the runner there). Every bgm.afs slot must hold
+        // its largest track; each boot's install applies the assignments.
+        recomp_afs_slots_reserve(recomp_jukebox_prepare(recomp_disc_root_path, std::getenv("RECOMP_JUKEBOX")));
+        recomp_afs_slots_install((std::string(recomp_disc_root_path) + "/bgm.afs").c_str());
+    }
+    std::atexit([] {
+        recomp_jukebox_shutdown();
+        recomp_afs_slots_shutdown();
+    });
     std::atexit(recomp_input_host_stop_vibration);
     std::atexit(recomp_netplay_session_exit);
     /* The guest Swap seam paces updates independently of the host
        monitor. --vsync additionally synchronizes presentation to scanout. */
     recomp_d3d_presenter_set_immediate_present(!vsyncPresent);
+    if (keyboardPortArg >= 0) {
+        recomp_input_host_set_keyboard_port(static_cast<std::uint32_t>(keyboardPortArg));
+    }
     RecompInputSampleSource inputSource = recomp_input_host_sample;
     if (inputStartPulseEnabled) {
         recomp_input_pulse_source_init(
@@ -1143,6 +1169,7 @@ std::vector<AnalogPulse> inputAnalogPulses;
     bootGuest();
     return 0;
 #else
+    (void)keyboardPortArg;
     // A full program initializes saves on each boot instead.
     if (!recomp_save_initialize(recomp_disc_root_path)) {
         std::cerr << "recomp runner: save recovery failed; guest not started\n";

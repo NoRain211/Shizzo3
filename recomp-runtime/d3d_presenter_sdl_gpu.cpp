@@ -4,6 +4,7 @@
 #include "overlay_sdl_gpu.h"
 #include "screenshot.h"
 #include "d3d_draw_model.h"
+#include "d3d_hdr_state.h"
 #include "d3d_texture_model.h"
 #include "d3d_vertex_program.h"
 #include "widescreen.h"
@@ -452,6 +453,7 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *frontbuffer_copy = nullptr;
     SDL_GPUTexture *present_texture = nullptr;  // the shown picture with mips, for a smaller window
     bool present_texture_failed = false;  // creation failed once; blit from mip 0 from then on
+    HdrPresent hdr;
     SDL_GPUTexture *dummy_texture = nullptr;
     uint32_t msaa_count = 1u;
     SDL_GPUSampleCount msaa_samples = SDL_GPU_SAMPLECOUNT_1;
@@ -619,6 +621,10 @@ void pumpEvents(RecompD3dPresenter *presenter)
                 recomp_input_keyboard_char(static_cast<unsigned char>(*c));
         } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             recomp_input_keyboard_reset();
+        } else if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+                (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && presenter->hdr.suspended)) {
+            presenter->hdr.suspended = false;
+            presenter->hdr.changed = true;
         } else if (event.type == SDL_EVENT_QUIT) {
             presenter->close_requested = true;
         } else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -676,13 +682,13 @@ const char *frameDumpPath(RecompD3dPresenter *presenter, uint32_t present_count,
 }
 
 /* Writes BGRA rows, top row first, as a bottom-up 24-bit BMP. */
-void writeBmp(const char *path, const uint8_t *pixels, uint32_t width, uint32_t height)
+bool writeBmp(const char *path, const uint8_t *pixels, uint32_t width, uint32_t height)
 {
     const uint32_t row_bytes = width * 3u;
     const uint32_t padded = (row_bytes + 3u) & ~3u;
     const uint32_t image_bytes = padded * height;
     FILE *file = std::fopen(path, "wb");
-    if (file == nullptr) return;
+    if (file == nullptr) return false;
     uint8_t header[54]{};
     const uint32_t total = 54u + image_bytes, offset = 54u, info_size = 40u;
     const uint16_t planes = 1u, bpp = 24u;
@@ -703,7 +709,7 @@ void writeBmp(const char *path, const uint8_t *pixels, uint32_t width, uint32_t 
         for (uint32_t x = 0u; x < width; ++x) std::memcpy(&row[x * 3u], src + x * 4u, 3u);
         std::fwrite(row.data(), 1, padded, file);
     }
-    std::fclose(file);
+    return std::fclose(file) == 0;
 }
 
 SDL_GPUCommandBuffer *getCommandBuffer(RecompD3dPresenter *presenter)
@@ -2461,6 +2467,8 @@ bool ensureGammaPass(RecompD3dPresenter *p)
     return p->gamma_pipeline != nullptr;
 }
 
+#include "d3d_hdr_sdl.h"
+
 SDL_GPUGraphicsPipeline *getOrCreatePipeline(RecompD3dPresenter *presenter,
                                              const RecompD3dPresenterDrawCommand &draw,
                                              const RecompD3dVertexLayout &layout,
@@ -3382,6 +3390,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     p->draw_index_buffer = ib;
     p->draw_vertex_transfer = vtb;
     p->draw_index_transfer = itb;
+    startHdr(p);
 
     std::fprintf(stderr, "[presenter] initialized driver=%s scale=%.2f resolution=%ux%u window=%ux%u widescreen=%d msaa=%ux\n",
         SDL_GetGPUDeviceDriver(device), scale, main_w, main_h, win_w, win_h, widescreen ? 1 : 0, msaa_count);
@@ -3501,6 +3510,7 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         if (presenter->close_requested) {
             return RECOMP_D3D_PRESENTER_CLOSED;
         }
+        if (presenter->hdr.changed) updateHdr(presenter);
 
         SDL_GPUCommandBuffer *cmdbuf = getCommandBuffer(presenter);
         SDL_GPUTexture *shown = presenter->backbuffer_resolve;
@@ -3523,9 +3533,22 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         Uint32 swap_w = 0, swap_h = 0;
         if (SDL_WaitAndAcquireGPUSwapchainTexture(
                 cmdbuf, presenter->window, &swapchain_tex, &swap_w, &swap_h)) {
-            if (swapchain_tex && swap_w > 0 && swap_h > 0) {
+            SDL_GPUTexture *window_image = swapchain_tex;
+            if (window_image && hdrActive(presenter) && swap_w > 0 && swap_h > 0)
+                window_image = hdrImage(presenter, swap_w, swap_h);
+            if (swapchain_tex && !window_image) {
+                // No scRGB image this frame: show black, not an unwritten swapchain image.
+                SDL_GPUColorTargetInfo black{};
+                black.texture = swapchain_tex;
+                black.clear_color.a = 1.0f;
+                black.load_op = SDL_GPU_LOADOP_CLEAR;
+                black.store_op = SDL_GPU_STOREOP_STORE;
+                if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmdbuf, &black, 1, nullptr))
+                    SDL_EndGPURenderPass(pass);
+            }
+            if (swapchain_tex && window_image && swap_w > 0 && swap_h > 0) {
                 SDL_GPUBlitInfo blit{};
-                blit.destination.texture = swapchain_tex;
+                blit.destination.texture = window_image;
 
                 const float src_aspect = static_cast<float>(
                     presentClientWidth(presenter, mainHeight(presenter))) / mainHeight(presenter);
@@ -3576,8 +3599,9 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
                 // buffer.
                 RecompOverlayText overlay;
                 recomp_overlay_take(&overlay);
-                recomp_overlay_sdl_gpu_draw(presenter->device, presenter->window, cmdbuf,
-                    swapchain_tex, swap_w, swap_h, &overlay);
+                recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, cmdbuf,
+                    window_image, swap_w, swap_h, &overlay);
+                if (window_image != swapchain_tex) hdrPresent(presenter, cmdbuf, window_image, swapchain_tex);
             }
         }
 
@@ -3621,10 +3645,12 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
                 SDL_ReleaseGPUFence(presenter->device, fence);
                 if (const auto *pixels = static_cast<const uint8_t *>(
                         SDL_MapGPUTransferBuffer(presenter->device, dump, false))) {
-                    writeBmp(dump_path, pixels, dump_w, dump_h);
+                    const bool wrote = writeBmp(dump_path, pixels, dump_w, dump_h);
                     SDL_UnmapGPUTransferBuffer(presenter->device, dump);
-                    std::fprintf(stderr, "recomp d3d presenter: frame dump path=%s size=%ux%u present=%u\n",
-                        dump_path, dump_w, dump_h, presenter->present_count + 1u);
+                    if (wrote) {
+                        std::fprintf(stderr, "recomp d3d presenter: frame dump path=%s size=%ux%u present=%u\n",
+                            dump_path, dump_w, dump_h, presenter->present_count + 1u);
+                    }
                 }
             }
             SDL_ReleaseGPUTransferBuffer(presenter->device, dump);
@@ -4177,6 +4203,8 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(
     p->pipelines.clear();
     if (p->gamma_pipeline) SDL_ReleaseGPUGraphicsPipeline(p->device, p->gamma_pipeline);
     if (p->gamma_target) SDL_ReleaseGPUTexture(p->device, p->gamma_target);
+    if (p->hdr.pipeline) SDL_ReleaseGPUGraphicsPipeline(p->device, p->hdr.pipeline);
+    if (p->hdr.image) SDL_ReleaseGPUTexture(p->device, p->hdr.image);
 
     // Release compiled shaders
     for (auto &pair : p->shader_cache) {
@@ -4241,7 +4269,7 @@ void recomp_d3d_presenter_set_immediate_present(bool enabled)
             ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
         SDL_SetGPUSwapchainParameters(
             active_presenter->device, active_presenter->window,
-            SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
+            active_presenter->hdr.composition, mode);
     }
 }
 

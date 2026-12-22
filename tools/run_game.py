@@ -10,6 +10,8 @@ import string
 import subprocess
 import sys
 
+from build_game import installed_release, movies_cut, on_steamos
+
 ROOT = Path(__file__).resolve().parents[1]
 # Pad buttons and keys that private/keyboard.json may bind; the codes are Windows virtual keys.
 # F10 is left out because Windows treats it as a system key, and F11 is reserved.
@@ -31,11 +33,12 @@ def keyboard_map():
     if not isinstance(bindings, dict):
         raise ValueError("private/keyboard.json must be an object such as {\"a\": \"Space\"}")
     for action, key in bindings.items():
-        if action not in KEY_ACTIONS or not isinstance(key, str) or key.upper() not in KEY_CODES:
+        if action not in KEY_ACTIONS or not isinstance(key, str) or (key != "" and key.upper() not in KEY_CODES):
             raise ValueError(f"private/keyboard.json: cannot bind {action!r} to {key!r}; buttons are "
                              f"{', '.join(KEY_ACTIONS)}; keys are A-Z, 0-9, F1-F9, F12, Up, Down, Left, Right, "
                              "Enter, Backspace, Space, Tab, Shift, Ctrl and Esc")
-    return ",".join(f"{action}={KEY_CODES[key.upper()]:x}" for action, key in bindings.items())
+    return ",".join(f"{action}={KEY_CODES[key.upper()]:x}" if key else f"{action}=0"
+                    for action, key in bindings.items())
 
 
 def runner(version):
@@ -184,13 +187,61 @@ def launcher_settings():
         settings = json.loads((ROOT / "private" / "launcher.json").read_text(encoding="utf-8"))
         # Settings saved before 16:10 hold a widescreen flag.
         screen = settings.get("screen") or ("16:9" if settings.get("widescreen") else "4:3")
+        raw_port = settings.get("keyboardPort", 0)
+        keyboard_port = max(0, min(3, int(raw_port))) if not isinstance(raw_port, bool) else 0
         return {"RECOMP_D3D_SCALE": f"{int(settings.get('height', 480)) / 480:.4f}",
                 "RECOMP_D3D_MSAA": str(int(settings.get("msaa", 1))),
                 "RECOMP_D3D_WIDESCREEN": "0" if screen == "4:3" else str(screen),
                 "RECOMP_AUDIO_GAIN": f"{int(settings.get('volume', 100)) / 100:.4f}",
-                "RECOMP_FREE_CAMERA": "1" if settings.get("free_camera") else "0"}
+                "RECOMP_FREE_CAMERA": "1" if settings.get("free_camera") else "0",
+                "RECOMP_KEYBOARD_PORT": str(keyboard_port)}
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return {}
+
+
+def adx_encoder(runner_path):
+    """The build's recomp_adx_encode, beside its runner, or None until the runtime has one."""
+    tool = runner_path.with_name("recomp_adx_encode.exe" if sys.platform == "win32" else "recomp_adx_encode")
+    return tool if tool.is_file() else None
+
+
+def rebuild_after_update(version):
+    """An update replaces the runtime source but not the runner built from it, so a
+    release whose VERSION differs from this version's recorded build is built again,
+    from its own play folder, before it plays. A source checkout has no VERSION and
+    rebuilds by hand."""
+    release = installed_release(ROOT)
+    if release is None:
+        return
+    try:
+        record = json.loads((ROOT / "private" / "build.json").read_text(encoding="utf-8"))
+        entries = record["installed"] if isinstance(record.get("installed"), list) else [record]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return
+    built = next((entry.get("release") for entry in entries
+                  if isinstance(entry, dict) and entry.get("version") == version["version"]), None)
+    if built == release:
+        return
+    disc = ROOT / "private" / version["play_disc"]
+    if not disc.is_dir():
+        # Without this version's play folder the build would take whichever disc was used last.
+        if runner(version).is_file():
+            print(f"Updated to {release}, but {disc} is missing; playing the earlier build."
+                  " Run ./build_game.sh with your disc to build it again.", file=sys.stderr)
+            return
+        raise ValueError(f"Updated to {release}, but {disc} is missing. Run ./build_game.sh with your disc")
+    print(f"Updated to {release}: building the game again before it starts. This takes a while.", flush=True)
+    # SteamOS has no compiler; its script builds in the container that made the first build.
+    # Otherwise the build script runs, as the player would.
+    command = [str(ROOT / ("build_steamdeck.sh" if on_steamos() else "build_game.sh"))]
+    # The installed disc, so this version is the one built; keep its movie choice.
+    command += [str(disc), "--no-movies" if movies_cut(disc) else "--movies"]
+    if subprocess.call(command, cwd=ROOT):
+        if runner(version).is_file():
+            print(f"The build after the update to {release} failed; playing the earlier build.", file=sys.stderr)
+            return
+        raise ValueError(f"The build after the update to {release} failed. Run ./build_game.sh with your disc;"
+                         " if that fails too, report its last line")
 
 
 def main():
@@ -201,6 +252,8 @@ def main():
                         help="Also synchronize presentation to the display")
     parser.add_argument("--version", metavar="NAME",
                         help='Play this installed version, such as "Japan 3.1", instead of the remembered one')
+    parser.add_argument("--keyboard-port", type=int, choices=(0, 1, 2, 3), default=None,
+                        help="Player port the keyboard controls (0=P1 .. 3=P4)")
     args = parser.parse_args()
     version = chosen_version(args.version)
     if version is None:
@@ -227,6 +280,11 @@ def main():
             print("The game is not built yet. Run ./build_game.sh with your ISO first.", file=sys.stderr)
             return 1
         runner_path = runner(version)
+    try:
+        rebuild_after_update(version)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
     disc = play_disc(version)
     env = dict(os.environ)
     # Test-harness settings would speed the game up or stop it after a timeout.
@@ -234,6 +292,16 @@ def main():
     env.pop("RECOMP_WATCHDOG_MS", None)
     for name, value in launcher_settings().items():
         env.setdefault(name, value)
+    if args.keyboard_port is not None:
+        env["RECOMP_KEYBOARD_PORT"] = str(args.keyboard_port)
+    env.setdefault("RECOMP_KEYBOARD_SETTINGS", str(ROOT / "private" / "keyboard.json"))
+    # The Jukebox's IMPORT DISC runs the importer with this Python; it levels and encodes with the
+    # version being played, whose build holds the encoder.
+    env["RECOMP_PYTHON"] = sys.executable
+    env["RECOMP_SOUNDTRACK_IMPORT"] = str(ROOT / "tools/import_soundtrack.py")
+    encoder = adx_encoder(runner_path)
+    if encoder is not None:
+        env["RECOMP_ADX_ENCODE"] = str(encoder)
     try:
         keymap = keyboard_map()
     except ValueError as error:

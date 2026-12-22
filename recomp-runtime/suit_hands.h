@@ -31,6 +31,12 @@ extern "C" {
 bool recomp_suit_hand_shapes(const uint8_t *geometry, size_t geometry_size, const uint8_t *joints, size_t joints_size,
     uint32_t vbo, float **fist, float **flat, uint32_t *count);
 
+/* Suit mode keeps the fighter's own hand and seats it on the suit's wrist:
+   the shift, in the native hand bone's own axes (rows of `native`), that
+   moves its origin onto the posed suit bone's origin. Shifting the hand's
+   world matrix by it (shift * world) also keeps mirrored passes aligned. */
+void recomp_suit_hand_shift(const float native[16], const float posed[16], float shift[3]);
+
 #ifdef __cplusplus
 }
 #endif

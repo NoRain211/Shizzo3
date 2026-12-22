@@ -2427,8 +2427,9 @@ static void attach_doa3_fog(const RecompD3dVertexLayout *layout,
    fights use none of them. Stage 1 must be off or the captured fighter chain
    below; the host adds only its diffuse. */
 static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *layout,
-    RecompD3dPresenterDrawCommand *draw)
+    RecompD3dPresenterDrawCommand *draw, RecompD3dSceneLights *scene_lights)
 {
+    if (scene_lights) memset(scene_lights, 0, sizeof *scene_lights);
     if (draw->program_count || layout->pretransformed ||
         layout->normal_offset == RECOMP_D3D_FVF_ABSENT ||
         layout->diffuse_offset != RECOMP_D3D_FVF_ABSENT ||
@@ -2458,9 +2459,13 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     const float *m = (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 0x44u);
     if (!m) return;
     for (uint32_t i = 0u; i < 17u; ++i) if (!isfinite(m[i])) return;
+    const bool specular_enabled = *recomp_memory_u32(DOA3_LIGHTING + 4u) != 0u;
     const uint32_t ambient = *recomp_memory_u32(DOA3_AMBIENT);
+    if (scene_lights) scene_lights->specular_enabled = specular_enabled;
     for (uint32_t c = 0u; c < 3u; ++c) {
-        result.ambient_emissive[c] = m[12u + c] + m[4u + c] * ((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        if (scene_lights) scene_lights->scene_ambient[c] = scene_c;
+        result.ambient_emissive[c] = m[12u + c] + m[4u + c] * scene_c;
         result.material_diffuse[c] = m[c];
     }
     result.material_diffuse[3] = m[3];
@@ -2479,6 +2484,10 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
             result.positions[i][c] = l[13u + c];
             if (type == 3u) result.directions[i][c] = -l[16u + c] / length;
             result.attenuation[i][c] = l[21u + c];
+            if (scene_lights) {
+                scene_lights->light_ambient[i][c] = l[9u + c];
+                scene_lights->light_specular[i][c] = specular_enabled ? l[5u + c] : 0.0f;
+            }
         }
         result.positions[i][3] = type == 1u;
         result.attenuation[i][3] = l[19];
@@ -2493,7 +2502,7 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     }
     /* LOCALVIEWER is off in DOA3: the viewer direction is eye-space -Z in world space. */
     float view[16];
-    if (*recomp_memory_u32(DOA3_LIGHTING + 4u)) {
+    if (specular_enabled) {
         if (*recomp_memory_u32(DOA3_LIGHTING + 8u) || !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
         float length = sqrtf(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]);
         if (!(length > 0.0f)) return;
@@ -2504,6 +2513,7 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     result.stage_mode = true;
     result.enabled = true;
     draw->directional = result;
+    if (scene_lights) scene_lights->valid = true;
 }
 
 /* Chrome materials (FUN_00156300 layer mode 0x1000000, e.g. Zack's third
@@ -2851,7 +2861,8 @@ static void submit_doa3_draw(uint32_t primitive, uint32_t count,
     }
     attach_texture(stage, draw);
     attach_frame_buffer_texture(device, draw);
-    attach_doa3_lighting(device, &layout, draw);
+    RecompD3dSceneLights scene_lights = {0};
+    attach_doa3_lighting(device, &layout, draw, &scene_lights);
     attach_doa3_reflection_texgen(device, &layout, draw);
     attach_doa3_fog(&layout, draw);
     if (attach_doa3_water(device, &layout, draw)) { ++draw_submitted; goto finished; }
@@ -2873,7 +2884,8 @@ static void submit_doa3_draw(uint32_t primitive, uint32_t count,
             read_transform(device, D3D_TRANSFORM_PROJECTION, projection) &&
             recomp_costume_inject_draw(recomp_d3d_frame_adapter_swap_counter() + 1u,
                 vertices, world, view, projection, draw,
-                (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 68u)))
+                (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 68u),
+                scene_lights.valid ? &scene_lights : NULL))
             goto finished;
     }
     if (overlay_draw_hidden(fvf)) { ++draw_submitted; goto finished; }

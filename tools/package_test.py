@@ -18,7 +18,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 # Agent notes and dev-only submodule metadata stay out of the tester package.
 SUBMODULES = ("tools/xboxrecomp", "third_party/smaa")
-EXCLUDE = {"AGENTS.md", ".gitmodules", *SUBMODULES}
+# Netplay pairs builds whose trees match (recomp-runtime/CMakeLists.txt reads NETPLAY), so a hotfix
+# to anything else, such as tools or launchers, keeps pairing with the release before it.
+NETPLAY_TREES = ("recomp-runtime", "xbe", "tools/xboxrecomp")
+# desync_diff.py reads two players' private/play-logs dumps: a developer tool, not for players.
+EXCLUDE = {"AGENTS.md", ".gitmodules", "tools/desync_diff.py", "tools/test_desync_diff.py", *SUBMODULES}
 # The build reads only SMAA.hlsl and Textures; the demo is 48 MB of media.
 SKIP = "third_party/smaa/Demo/"
 # extract-xiso.exe and its LICENSE.TXT, copied from the DOAXBV alpha package.
@@ -26,10 +30,19 @@ ARTIFACTS = ROOT / "private" / "release-assets"
 # The C# compiler every Windows ships builds both exes from tools/launcher.cs and launcher_update.cs.
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
 LAUNCHERS = {"Launcher.exe": [], "DOA3.exe": ["/define:PLAY_ONLY"]}
+# JukeboxEditor.exe names the Jukebox's tracks and assigns them, with a preview (tools/jukebox_editor.cs).
+# It is not signed with the launchers, so it is always built here.
+JUKEBOX_EDITOR = "JukeboxEditor.exe"
 # Optional private icon: fan art with Tecmo's characters and logo, so it stays untracked. The exes embed the
 # .ico; the macOS and Linux launchers load the .png from the package's private/ folder.
 ICON = ROOT / "private" / "launcher-icon.ico"
 ICON_PNG = ROOT / "private" / "launcher-icon.png"
+# The exes embed only the icon sizes up to 48x48: the 64-256 images are about 190 KB of compressed PNG, which
+# made the 0.8 launchers mostly high-entropy data that antivirus models read as packed (#183, as #57 found).
+ICON_MAX = 48
+# pip, its unsigned distlib stub exes and ensurepip's wheel draw antivirus heuristics (#183). The Capstone wheel is
+# unpacked at build_game.CAPSTONE's version (tested), so build_game.py never needs pip; without it, it says so.
+PYTHON_SKIP = ("Lib/site-packages/pip/", "Lib/site-packages/pip-", "Lib/ensurepip/")
 # The Windows ZIP carries Python with Capstone, so players install nothing. Each is (URL, SHA-256,
 # the archive folder that ships); the wheel is installed by unpacking it. Capstone matches build_game.CAPSTONE.
 PYTHON = ("https://www.nuget.org/api/v2/package/python/3.12.10",
@@ -37,14 +50,18 @@ PYTHON = ("https://www.nuget.org/api/v2/package/python/3.12.10",
 WHEELS = [("https://files.pythonhosted.org/packages/70/39/2138d890a8e827636b9de9924fbc8527fe83e38b6d26605b30ac55e30ebe/"
            "capstone-5.0.7-py3-none-win_amd64.whl",
            "4ab8bcb7da8f221ff45926ca168ca33e76f7237d06fbf3c10780002faa2670e1", "")]
+# SDL3's official VC build, release 3.4.16 as recomp-runtime/CMakeLists.txt pins: Launcher.exe loads
+# SDL3.dll beside itself to name a PlayStation pad's buttons. The runner keeps its own copy.
+SDL3 = ("https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip",
+        "1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de", "SDL3-3.4.16/")
 
 
 def git(*args, cwd=ROOT):
     return subprocess.check_output(["git", *args], cwd=cwd)
 
 
-def bundle(prefix, url, digest, top):
-    """(path, data, mode) for a pinned upstream ZIP's folder top under prefix, downloaded once into ARTIFACTS."""
+def download(url, digest):
+    """A pinned upstream ZIP, downloaded once into ARTIFACTS and checked against its digest."""
     cached = ARTIFACTS / "downloads" / digest
     if not cached.is_file() or hashlib.sha256(cached.read_bytes()).hexdigest() != digest:
         cached.parent.mkdir(parents=True, exist_ok=True)
@@ -54,9 +71,37 @@ def bundle(prefix, url, digest, top):
             partial.unlink()
             raise SystemExit(f"{url} does not match its pinned SHA-256")
         partial.replace(cached)
-    with zipfile.ZipFile(cached) as source:
+    return cached
+
+
+def bundle(prefix, url, digest, top, skip=()):
+    """(path, data, mode) for a pinned upstream ZIP's folder top under prefix,
+    leaving out paths under top that start with an entry of skip."""
+    with zipfile.ZipFile(download(url, digest)) as source:
         return [(prefix + info.filename[len(top):], source.read(info), 0o644)
-                for info in source.infolist() if info.filename.startswith(top) and not info.is_dir()]
+                for info in source.infolist() if info.filename.startswith(top) and not info.is_dir()
+                and not info.filename[len(top):].startswith(skip)]
+
+
+def small_icon(ico, max_size=ICON_MAX):
+    """The .ico bytes ico with only its images of at most max_size pixels (a 0 in the directory means 256)."""
+    count = int.from_bytes(ico[4:6], "little")
+    entries = [ico[6 + 16 * i:22 + 16 * i] for i in range(count)]
+    kept = [e for e in entries if 0 < e[0] <= max_size and 0 < e[1] <= max_size]
+    if not kept:
+        raise SystemExit(f"The launcher icon has no image of {max_size}x{max_size} or smaller")
+    header, images, offset = bytearray(ico[:4] + len(kept).to_bytes(2, "little")), b"", 6 + 16 * len(kept)
+    for e in kept:
+        size, start = int.from_bytes(e[8:12], "little"), int.from_bytes(e[12:16], "little")
+        header += e[:12] + (offset + len(images)).to_bytes(4, "little")
+        images += ico[start:start + size]
+    return bytes(header) + images
+
+
+def bundle_file(prefix, url, digest, top, member):
+    """(path, data, mode) for one file of a pinned upstream ZIP, under its own name."""
+    with zipfile.ZipFile(download(url, digest)) as source:
+        return [(prefix + member.rsplit("/", 1)[-1], source.read(top + member), 0o644)]
 
 
 def archive(cwd, prefix):
@@ -66,12 +111,19 @@ def archive(cwd, prefix):
                 yield prefix + member.name, tar.extractfile(member).read(), member.mode
 
 
-def build_launchers(out_dir, version=None):
-    """Launcher.exe (build, settings, play) and DOA3.exe (play) into out_dir."""
+def write_identity(files, name, version):
+    """Adds VERSION, which tools/update.py compares with the newest release, and NETPLAY, the tree IDs netplay pairs on."""
+    trees = git("rev-parse", *(f"HEAD:{tree}" for tree in NETPLAY_TREES)).decode().split()
+    files.append((f"{name}/VERSION", f"{version}\n".encode(), 0o644))
+    files.append((f"{name}/NETPLAY", " ".join(trees).encode(), 0o644))
+
+
+def build_exes(out_dir, exes, source_names, version=None, warn_as_error=True, icon=True):
+    """exes {name: extra csc flags}, each built from tools/<source_names> into out_dir."""
     if not CSC.is_file():
         raise SystemExit(f"The launchers need Windows: {CSC} is missing")
     out_dir.mkdir(parents=True, exist_ok=True)
-    sources = [str(ROOT / "tools" / name) for name in ("launcher.cs", "launcher_update.cs")]
+    sources = [str(ROOT / "tools" / name) for name in source_names]
     with tempfile.TemporaryDirectory() as stamp_dir:
         if version:
             if not re.fullmatch(r"\d+(\.\d+){1,3}(-[0-9A-Za-z.]+)?", version):
@@ -81,10 +133,23 @@ def build_launchers(out_dir, version=None):
             stamp.write_text(f'[assembly: System.Reflection.AssemblyFileVersion("{version.split("-")[0]}")]\n'
                              f'[assembly: System.Reflection.AssemblyInformationalVersion("{version}")]\n')
             sources.append(str(stamp))
-        icon = [f"/win32icon:{ICON}"] if ICON.is_file() else []
-        for exe, flags in LAUNCHERS.items():
-            subprocess.run([str(CSC), "/nologo", "/warnaserror", "/target:winexe", "/r:System.Web.Extensions.dll",
-                            *icon, *flags, f"/out:{out_dir / exe}", *sources], check=True)
+        icon_flags = []
+        if icon and ICON.is_file():
+            small = Path(stamp_dir) / "launcher.ico"
+            small.write_bytes(small_icon(ICON.read_bytes()))
+            icon_flags = [f"/win32icon:{small}"]
+        for exe, flags in exes.items():
+            subprocess.run([str(CSC), "/nologo", *(["/warnaserror"] if warn_as_error else []), "/target:winexe",
+                            "/r:System.Web.Extensions.dll", *icon_flags, *flags, f"/out:{out_dir / exe}", *sources], check=True)
+
+
+def build_launchers(out_dir, version=None):
+    """Launcher.exe (build, settings, play) and DOA3.exe (play) into out_dir."""
+    build_exes(out_dir, LAUNCHERS, ("launcher.cs", "launcher_update.cs"), version)
+
+
+def build_jukebox_editor(out_dir, version=None):
+    build_exes(out_dir, {JUKEBOX_EDITOR: []}, ("jukebox_editor.cs",), version, warn_as_error=False, icon=False)
 
 
 def check_signed(folder, version):
@@ -109,7 +174,7 @@ def main():
     parser.add_argument("version", nargs="?")
     parser.add_argument("--platform", choices=("Windows", "macOS", "Linux"), default="Windows")
     parser.add_argument("--launchers", type=Path, metavar="DIR",
-                        help="only build Launcher.exe and DOA3.exe into DIR (the repository root for a checkout); "
+                        help="only build Launcher.exe, DOA3.exe and JukeboxEditor.exe into DIR (the repository root for a checkout); "
                              "a version goes into their file details")
     parser.add_argument("--signed", type=Path, metavar="DIR",
                         help="package the signed Launcher.exe and DOA3.exe from DIR "
@@ -117,6 +182,7 @@ def main():
     args = parser.parse_args()
     if args.launchers:
         build_launchers(args.launchers, args.version)
+        build_jukebox_editor(args.launchers, args.version)
         return
     if not args.version:
         parser.error("give a version, or --launchers DIR")
@@ -152,7 +218,7 @@ def main():
     if unix:
         files.append((f"{name}/private/launcher-icon.png", ICON_PNG.read_bytes(), 0o644))
     if not unix:
-        files += bundle(f"{name}/tools/python/", *PYTHON)
+        files += bundle(f"{name}/tools/python/", *PYTHON, skip=PYTHON_SKIP)
         for wheel in WHEELS:
             files += bundle(f"{name}/tools/python/Lib/site-packages/", *wheel)
         with tempfile.TemporaryDirectory() as built:
@@ -162,10 +228,15 @@ def main():
             else:
                 build_launchers(launchers, version)
             files += [(f"{name}/{exe}", (launchers / exe).read_bytes(), 0o755) for exe in LAUNCHERS]
+            # Launcher.exe reads a PlayStation pad's type through SDL3.dll beside itself; the runner's
+            # build copies its own SDL3.dll.
+            files += bundle_file(f"{name}/", *SDL3, "lib/x64/SDL3.dll")
+        with tempfile.TemporaryDirectory() as built:
+            build_jukebox_editor(Path(built), version)
+            files.append((f"{name}/{JUKEBOX_EDITOR}", (Path(built) / JUKEBOX_EDITOR).read_bytes(), 0o755))
     readme = ROOT / "docs" / ("building.md" if unix else "test-release.md")
     files.append((f"{name}/README.txt", readme.read_bytes(), 0o644))
-    # tools/update.py reads the installed version from here; a checkout has no VERSION and is never updated.
-    files.append((f"{name}/VERSION", f"{version}\n".encode(), 0o644))
+    write_identity(files, name, version)  # a checkout has neither file and is never updated
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(out.name + ".tmp")
     if unix:
