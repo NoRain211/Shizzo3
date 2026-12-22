@@ -1011,6 +1011,10 @@ endif()
 add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
 add_executable(recomp_hidden_draw_skip_test hidden_draw_skip.c hidden_draw_skip_test.c)
+add_executable(recomp_game_decomp_harness_test game_decomp_harness_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_game_decomp_harness_test PRIVATE m)
+endif()
 add_executable(recomp_screenshot_test screenshot.c screenshot_test.c)
 if(WIN32)
     # screenshot.c asks the shell for the Pictures folder.
@@ -1058,6 +1062,7 @@ add_test(NAME recomp-runtime-hidden-draw-skip COMMAND recomp_hidden_draw_skip_te
 add_test(NAME recomp-runtime-hidden-draw-skip-env-off COMMAND recomp_hidden_draw_skip_test env-off)
 set_tests_properties(recomp-runtime-hidden-draw-skip-env-off PROPERTIES
     ENVIRONMENT RECOMP_NETPLAY_SKIP_HIDDEN_DRAWS=0)
+add_test(NAME recomp-runtime-game-decomp-harness COMMAND recomp_game_decomp_harness_test)
 add_test(NAME recomp-runtime-screenshot COMMAND recomp_screenshot_test)
 add_test(NAME recomp-runtime-xbox-adpcm COMMAND recomp_xbox_adpcm_test)
 add_test(NAME recomp-runtime-dsound-hrtf COMMAND recomp_dsound_hrtf_test)
