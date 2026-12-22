@@ -49,8 +49,8 @@ VERSIONS = {
         name="Europe 3.2", recipe="doa3-eur", forwards="program_forwards_eur.c", jp=True, eur=True,
         suffix="-eur", program="96b5ace2180deecdbfa785e8790bd72ffabf121c7435c592f2f52f187c3a8a46", ebp=0),
     # DOA3++ is a mod of the Japan XBE with the same layout, saving under its own title ID.
-    "efcdec5eb29d13974e9e4251574b41cbab06dde2b5d091dc3a6d9d3d6b58c030": dict(
-        name="DOA3++ 1.46a", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
+    "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60": dict(
+        name="DOA3++ 1.49", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
         suffix="-pp", title="54430000",
         program="4120d7286efc796ee0d3b0fe2b3d5fd8a64ad51824aa5441bf1af6dce95c6f0b", ebp=0),
 }
@@ -118,7 +118,7 @@ def disc_version(disc):
     version = VERSIONS.get(sha256(xbe)) if xbe else None
     if version is None:
         raise ValueError("This build supports Dead or Alive 3 (Xbox) Japan 3.1, USA 3.0, Europe 3.2 "
-                         "and DOA3++ 1.46a only: default.xbe is not one of them")
+                         "and DOA3++ 1.49 only: default.xbe is not one of them")
     return xbe, version
 
 
