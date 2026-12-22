@@ -97,7 +97,7 @@ Moving the lifter pin also updates the `tools/xboxrecomp` commit in
 ### Issue tracker
 
 Issues, specs, and Wayfinder maps live in GitHub Issues for
-`NoRain211/doa3-re`. See `docs/agents/issue-tracker.md`.
+`NoRain211/Shizzo3`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

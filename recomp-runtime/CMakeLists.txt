@@ -9,6 +9,53 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Downloads to a .part sibling so a failed TLS/network fetch never truncates a
+# pre-existing file or leaves a 0-byte archive behind.
+function(recomp_download_verified url dest expected_sha256)
+    string(TOLOWER "${expected_sha256}" _expected_sha256)
+    set(_existing_note "")
+    if(IS_DIRECTORY "${dest}")
+        message(FATAL_ERROR
+            "Expected pinned file at ${dest}, but found a directory.\n"
+            "  Remove it and rerun, or place the file from \"${url}\" there (expected SHA-256 ${_expected_sha256}).")
+    endif()
+    if(EXISTS "${dest}")
+        file(SHA256 "${dest}" _actual_sha256)
+        string(TOLOWER "${_actual_sha256}" _actual_sha256)
+        if(_actual_sha256 STREQUAL "${_expected_sha256}")
+            return()
+        endif()
+        file(SIZE "${dest}" _existing_size)
+        set(_existing_note
+            "\n  existing file: size=${_existing_size}, sha256=${_actual_sha256}, expected=${_expected_sha256}")
+    endif()
+    get_filename_component(_dest_dir "${dest}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_dest_dir}")
+    set(_tmp "${dest}.part")
+    file(REMOVE "${_tmp}")
+    file(DOWNLOAD "${url}" "${_tmp}" STATUS _status)
+    list(GET _status 0 _code)
+    list(GET _status 1 _msg)
+    if(NOT _code EQUAL 0)
+        file(REMOVE "${_tmp}")
+        message(FATAL_ERROR
+            "Failed to download ${dest}\n"
+            "  from url: \"${url}\"\n"
+            "  status: [${_code};\"${_msg}\"]${_existing_note}")
+    endif()
+    file(SHA256 "${_tmp}" _downloaded_sha256)
+    string(TOLOWER "${_downloaded_sha256}" _downloaded_sha256)
+    if(NOT _downloaded_sha256 STREQUAL "${_expected_sha256}")
+        file(REMOVE "${_tmp}")
+        message(FATAL_ERROR
+            "Downloaded ${dest} failed SHA-256 verification\n"
+            "  from url: \"${url}\"\n"
+            "  got: ${_downloaded_sha256}\n"
+            "  expected: ${_expected_sha256}${_existing_note}")
+    endif()
+    file(RENAME "${_tmp}" "${dest}")
+endfunction()
+
 # Official SDL3 VC or MinGW build for the Windows input host; SDL3.dll is
 # copied beside each target that uses it.
 if(WIN32)
@@ -37,10 +84,10 @@ if(WIN32)
     set(RECOMP_SHADERC_DLL "${CMAKE_BINARY_DIR}/_deps/shaderc/windows/x64/org/lwjgl/shaderc/shaderc.dll")
     if(NOT EXISTS "${RECOMP_SHADERC_DLL}")
         set(_shaderc_jar "${CMAKE_BINARY_DIR}/_deps/lwjgl-shaderc-3.4.3-natives-windows.jar")
-        file(DOWNLOAD
-            https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar
+        recomp_download_verified(
+            "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-shaderc/3.4.3/lwjgl-shaderc-3.4.3-natives-windows.jar"
             "${_shaderc_jar}"
-            EXPECTED_HASH SHA256=e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc)
+            "e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc")
         file(ARCHIVE_EXTRACT INPUT "${_shaderc_jar}" DESTINATION "${CMAKE_BINARY_DIR}/_deps/shaderc"
             PATTERNS windows/x64/org/lwjgl/shaderc/shaderc.dll)
         if(NOT EXISTS "${RECOMP_SHADERC_DLL}")

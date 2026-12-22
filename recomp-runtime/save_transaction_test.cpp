@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <string>
 #ifdef _WIN32
 #include <windows.h>
@@ -374,6 +375,67 @@ int main()
     assert(CloseHandle(blocker));
     assert(recomp_save_initialize(root_name.c_str()));
     assert(get(payload) == "delete released");
+#endif
+#ifdef _WIN32
+    /* A junction above the save root (a OneDrive-style Desktop redirect)
+       resolves first, so initialization succeeds through it. */
+    const auto real = root / "real";
+    assert(fs::create_directory(real));
+    const auto joined = root / "joined";
+    const std::wstring join_command = L"cmd /c mklink /J \"" +
+        joined.wstring() + L"\" \"" + real.wstring() + L"\" >NUL";
+    assert(_wsystem(join_command.c_str()) == 0);
+    const auto through = joined / "game";
+    assert(fs::create_directory(through));
+    assert(recomp_save_initialize(through.string().c_str()));
+    assert(fs::is_directory(real / "game" / ".recomp-storage" / "save-undo-v1"));
+    assert(!recomp_save_initialize(nullptr));
+
+    /* A reparse point inside the resolved tree still fails closed; the
+       storage folder itself is a junction to elsewhere. */
+    const auto cloud_game = root / "cloud-game";
+    assert(fs::create_directory(cloud_game));
+    const auto cloud_storage = cloud_game / ".recomp-storage";
+    const std::wstring cloud_command = L"cmd /c mklink /J \"" +
+        cloud_storage.wstring() + L"\" \"" + outside.wstring() + L"\" >NUL";
+    assert(_wsystem(cloud_command.c_str()) == 0);
+    std::set<fs::path> outside_before;
+    for (const auto &entry : fs::directory_iterator(outside))
+        outside_before.insert(entry.path().filename());
+    assert(!recomp_save_initialize(cloud_game.string().c_str()));
+    assert(get(outside / "untouched") == "outside data");
+    assert(!fs::exists(outside / "save-undo-v1"));
+    std::set<fs::path> outside_after;
+    for (const auto &entry : fs::directory_iterator(outside))
+        outside_after.insert(entry.path().filename());
+    assert(outside_after == outside_before);
+    assert(!recomp_save_initialize(nullptr));
+
+    /* A briefly held journal lock is retried and succeeds once released. */
+    assert(!recomp_save_initialize(nullptr));
+    HANDLE transient_lock = CreateFileW((journal / "lock").c_str(),
+        GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(transient_lock != INVALID_HANDLE_VALUE);
+    HANDLE lock_releaser = CreateThread(nullptr, 0, release_delete_blocker,
+        transient_lock, 0, nullptr);
+    assert(lock_releaser != nullptr);
+    assert(recomp_save_initialize(root_name.c_str()));
+    assert(WaitForSingleObject(lock_releaser, 1000) == WAIT_OBJECT_0);
+    assert(CloseHandle(lock_releaser));
+
+    /* A nonzero lock file fails closed and releases its handle so a later init succeeds immediately. */
+    assert(!recomp_save_initialize(nullptr));
+    put(journal / "lock", "stale");
+    assert(!recomp_save_initialize(root_name.c_str()));
+    put(journal / "lock", "");
+    assert(recomp_save_initialize(root_name.c_str()));
+    assert(!recomp_save_initialize(nullptr));
+
+    assert(fs::remove(joined));
+    assert(fs::remove(cloud_storage));
+    fs::remove_all(real);
+    fs::remove_all(cloud_game);
 #endif
     /* Release the lifetime lock before removing this disposable fixture. */
     assert(!recomp_save_initialize(nullptr));

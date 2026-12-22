@@ -159,49 +159,68 @@ static void closest(const float a[3], const float b[3], const float c[3], const 
 static bool clear_shape(const RecompSuitSkirtCollider *k, const float a[3], const float b[3], float push[3])
 {
     float c0[3], c1[3], radius;
-    float scale[3] = {1.0f, 1.0f, 1.0f};
-    float sa[3], sb[3];
+    float s, t, x[3], y[3], v[3];
+    if (k->type == 5u) {
+        float scale[3], sa[3], sb[3];
+        memcpy(c0, k->p, 12);
+        memcpy(c1, k->p, 12);
+        for (unsigned i = 0; i < 3u; ++i) {
+            scale[i] = k->p[3 + i] > 1e-6f ? k->p[3 + i] : 1e-6f;
+            const float inv = 1.0f / scale[i];
+            sa[i] = (a[i] - c0[i]) * inv + c0[i];
+            sb[i] = (b[i] - c0[i]) * inv + c0[i];
+        }
+        closest(sa, sb, c0, c1, &s, &t);
+        for (unsigned i = 0; i < 3u; ++i) {
+            x[i] = sa[i] + s * (sb[i] - sa[i]);
+            y[i] = c0[i] + t * (c1[i] - c0[i]);
+            v[i] = x[i] - y[i];
+        }
+        const float d2 = dot(v, v);
+        if (d2 >= 1.0f) return false;
+        const float l = sqrtf(d2);
+        if (l < 1e-9f) { v[0] = 0.0f; v[1] = 0.0f; v[2] = 1.0f; }
+        const float f = l < 1e-9f ? 1.0f : (1.0f - l) / l;
+        for (unsigned i = 0; i < 3u; ++i) push[i] = v[i] * f * scale[i];
+        return true;
+    }
     if (k->type == 3u) {
         const unsigned axis = (unsigned)k->p[0] > 2u ? 1u : (unsigned)k->p[0], o1 = axis == 0u ? 1u : 0u, o2 = axis == 2u ? 1u : 2u;
         c0[axis] = k->p[4]; c1[axis] = k->p[5];
         c0[o1] = c1[o1] = k->p[1]; c0[o2] = c1[o2] = k->p[2];
         radius = k->p[3];
-    } else if (k->type == 4u || k->type == 5u) {
-        memcpy(c0, k->p, 12); memcpy(c1, k->p, 12);
-        radius = k->type == 4u ? k->p[3] : 1.0f;
-        if (k->type == 5u)
-            for (unsigned i = 0; i < 3u; ++i) scale[i] = k->p[3 + i] > 1e-6f ? k->p[3 + i] : 1e-6f;
+    } else if (k->type == 4u) {
+        memcpy(c0, k->p, 12);
+        memcpy(c1, k->p, 12);
+        radius = k->p[3];
     } else {
         return false;
     }
+    closest(a, b, c0, c1, &s, &t);
     for (unsigned i = 0; i < 3u; ++i) {
-        sa[i] = (a[i] - c0[i]) / scale[i] + c0[i];
-        sb[i] = (b[i] - c0[i]) / scale[i] + c0[i];
-    }
-    float s, t, x[3], y[3], v[3];
-    closest(sa, sb, c0, c1, &s, &t);
-    for (unsigned i = 0; i < 3u; ++i) {
-        x[i] = sa[i] + s * (sb[i] - sa[i]);
+        x[i] = a[i] + s * (b[i] - a[i]);
         y[i] = c0[i] + t * (c1[i] - c0[i]);
         v[i] = x[i] - y[i];
     }
-    const float l = sqrtf(dot(v, v));
-    if (l >= radius) return false;
+    if (radius <= 0.0f) return false;
+    const float d2 = dot(v, v);
+    if (d2 >= radius * radius) return false;
+    const float l = sqrtf(d2);
     if (l < 1e-9f) { v[0] = 0.0f; v[1] = 0.0f; v[2] = 1.0f; }
     const float f = l < 1e-9f ? radius : (radius - l) / l;
-    for (unsigned i = 0; i < 3u; ++i) push[i] = v[i] * f * scale[i];
+    for (unsigned i = 0; i < 3u; ++i) push[i] = v[i] * f;
     return true;
 }
 
 /* DOAXBV 0x00061520: each hem segment of the row (tip c-1 to tip c, round
    the ring) is moved out of each collider; both its tips move alike. */
-static void collide_row(const RecompSuitSkirtShape *shape, const float (*bones)[16], float p[][3], float l[][3], bool closed)
+static void collide_row(const RecompSuitSkirtShape *shape, const float (*bones)[16],
+    const float inv_bones[32][16], float p[][3], float l[][3], bool closed)
 {
     for (uint32_t k = 0; k < shape->collider_count; ++k) {
         const RecompSuitSkirtCollider *col = &shape->collider[k];
         if (col->bone >= 32u) continue;
-        float inverse[16];
-        invert_rigid(bones[col->bone], inverse);
+        const float *inverse = inv_bones[col->bone];
         const uint32_t first = closed ? 0u : 1u;
         for (uint32_t c = first; c < shape->cols; ++c) {
             const uint32_t a = c ? c - 1u : shape->cols - 1u;
@@ -219,6 +238,16 @@ void recomp_suit_skirt_step(RecompSuitSkirt *s, const RecompSuitSkirtShape *shap
     const float (*bones)[16], float floor_y)
 {
     if (!s->started) { recomp_suit_skirt_reset(s, shape, bone, NULL); return; }
+    if (shape->rows == 0u || shape->cols == 0u) return;
+    float inv_bones[32][16];
+    uint32_t inv_ready = 0u;
+    for (uint32_t k = 0; k < shape->collider_count; ++k) {
+        const uint32_t b = shape->collider[k].bone;
+        if (b < 32u && (inv_ready & (1u << b)) == 0u) {
+            invert_rigid(bones[b], inv_bones[b]);
+            inv_ready |= 1u << b;
+        }
+    }
     float p[MAX][3], rest[MAX][3], l[MAX][3];
     for (uint32_t c = 0; c < shape->cols; ++c) {
         point_by(shape->root[c], bone, p[c]);
@@ -261,7 +290,7 @@ void recomp_suit_skirt_step(RecompSuitSkirt *s, const RecompSuitSkirtShape *shap
                 hold_spacing(p[c], l[c], p[b], l[b], shape->spacing[r], both);
             }
         }
-        collide_row(shape, bones, p, l, closed);
+        collide_row(shape, bones, inv_bones, p, l, closed);
         for (uint32_t c = 0; c < shape->cols; ++c) {
             RecompSuitSkirtNode *n = &s->node[c][r];
             memcpy(n->parent, p[c], 12);
