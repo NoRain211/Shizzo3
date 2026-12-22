@@ -15,6 +15,7 @@ extern "C" {
 #include "select_memory.h"
 #include "stage_select.h"
 #include "input_host_win32.h"
+#include "jukebox.h"
 #include "perf_overlay.h"
 #include "save_transaction.h"
 #include "netplay_session.h"
@@ -277,6 +278,10 @@ void bootGuest()
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_COMBO_HUD] = recomp_combo_hud_overlay;
     /* Sparring's frame data, frame meter, hold feedback and skill info (frame_data_doa3.c). */
     recomp_frame_data_doa3_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
+    /* Online, replays, SyncTest and input logs read the disc's music bytes,
+       before the guest opens bgm.afs. */
+    recomp_jukebox_install(recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
+        bootConfig.deterministic);
 
     if (!recomp_dispatch(xbe.selectedEntryPoint)) {
         std::cerr << "recomp runner: entry point is not registered\n";

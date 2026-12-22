@@ -380,6 +380,7 @@ add_executable(recomp_runtime_test
     kernel_memory.c
     kernel_memory_test.c
     kernel_file.c
+    afs_slots.c
     kernel_file_save_test.c
     save_transaction.cpp
     kernel_rtl.c
@@ -487,6 +488,7 @@ if(RECOMP_ENTRY_SOURCE)
         kernel_device.c
         kernel_interrupt.c
         kernel_file.c
+        afs_slots.c
         save_transaction.cpp
         kernel_memory.c
         kernel_rtl.c
@@ -771,6 +773,10 @@ if(RECOMP_PROGRAM_DIR)
         stage_select.c
         select_memory.c
         quit_icon.c
+        jukebox.c
+        jukebox_import.c
+        jukebox_toast.c
+        adx_decoder.c
         scene_freeze.c
         scene_freeze_adapter.c
         ko_replay.c
@@ -830,6 +836,7 @@ if(RECOMP_PROGRAM_DIR)
         kernel_device.c
         kernel_interrupt.c
         kernel_file.c
+        afs_slots.c
         save_transaction.cpp
         kernel_memory.c
         kernel_rtl.c
@@ -1085,6 +1092,19 @@ add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_executable(recomp_select_memory_test select_memory.c stage_select.c select_memory_test.c)
 add_executable(recomp_select_memory_jp_test select_memory.c stage_select.c select_memory_test.c)
 target_compile_definitions(recomp_select_memory_jp_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
+# The Jukebox: the ADX codec, bgm.afs's slots (afs_slots.c), the player and
+# its now-playing toast, and the encoder tools/import_soundtrack.py runs.
+add_executable(recomp_adx_decoder_test adx_decoder.c adx_decoder_test.c)
+add_executable(recomp_adx_encoder_test adx_encoder.c adx_decoder.c adx_encoder_test.c)
+add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
+add_executable(recomp_afs_slots_test afs_slots.c afs_slots_test.c)
+add_executable(recomp_jukebox_test jukebox_test.c afs_slots.c adx_encoder.c adx_decoder.c)
+add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_adx_encoder_test PRIVATE m)
+    target_link_libraries(recomp_adx_encode PRIVATE m)
+    target_link_libraries(recomp_jukebox_test PRIVATE m)
+endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
 add_executable(recomp_hidden_draw_skip_test hidden_draw_skip.c hidden_draw_skip_test.c)
 add_executable(recomp_game_decomp_harness_test game_decomp_harness_test.c)
@@ -1142,6 +1162,11 @@ add_test(NAME recomp-runtime-cpu-costume-usa COMMAND recomp_cpu_costume_usa_test
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
 add_test(NAME recomp-runtime-select-memory-jp COMMAND recomp_select_memory_jp_test)
+add_test(NAME recomp-runtime-adx-decoder COMMAND recomp_adx_decoder_test)
+add_test(NAME recomp-runtime-adx-encoder COMMAND recomp_adx_encoder_test)
+add_test(NAME recomp-runtime-afs-slots COMMAND recomp_afs_slots_test)
+add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
+add_test(NAME recomp-runtime-jukebox-toast COMMAND recomp_jukebox_toast_test)
 add_test(NAME recomp-runtime-scene-freeze COMMAND recomp_scene_freeze_test)
 add_test(NAME recomp-runtime-hidden-draw-skip COMMAND recomp_hidden_draw_skip_test)
 add_test(NAME recomp-runtime-hidden-draw-skip-env-off COMMAND recomp_hidden_draw_skip_test env-off)

@@ -30,6 +30,7 @@ them.
 | `RECOMP_HOLD_FEEDBACK` | Any value except `0` says, after P1 holds in Sparring, whether the hold caught and which hold an attack needed. USA 3.0 only. Off online. |
 | `RECOMP_SKILL_INFO` | Any value except `0` shows each side's last move kind, id and strike priority in Sparring. USA 3.0 only. Off online. |
 | `RECOMP_AUDIO_GAIN` | Master gain from 0 to 1, default 1. 0 or an invalid value mutes output. |
+| `RECOMP_JUKEBOX` | The Jukebox's folder: albums (`<album>/tracks.txt`), `doa3/names.txt` and `assignments.txt`. Default `jukebox` beside `private/`. Assignments replace the game's music from the `Z:` cache's `bgm.afs`, offline only (`recomp-runtime/jukebox.h`). |
 | `RECOMP_D3D_FOG` | `0` disables the host table-fog model, for before/after comparisons. |
 | `RECOMP_D3D_WATER` | On by default. `0` keeps the game's own Forest and Beach water instead of the host's (reflections, depth color, caustics and foam; [water](doa3-d3d-draw.md#water)). |
 
