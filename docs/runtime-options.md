@@ -19,6 +19,8 @@ them.
 | `RECOMP_FREE_CAMERA` | `1` lets F1, `` ` `` or the right stick's click take the camera and fly it ([Free camera](free-camera.md)); its other options are listed there. |
 | `RECOMP_KEYBOARD_PORT` | Player port the keyboard controls, `0`-`3` (`0`=P1 .. `3`=P4, default `0`). Allows playing on keyboard as P2-P4 alongside a controller on P1. |
 | `RECOMP_KEYBOARD_SETTINGS` | Path to a JSON file of keyboard button bindings (e.g. `private/keyboard.json`). |
+| `RECOMP_TITLE_CATEGORIES` | `1` condenses the main menu: Time Attack, Survival, Tag Battle, Team Battle and Sparring share one carousel slot, and Watch with mode 0xe another. The slot shows the selected mode's own label and picture; the d-pad's Up and Down pick another and the confirm launches it. Off by default, the menu is the game's. Not on Europe 3.2 (no Quit Game entry there either; see [DOA3 Europe](doa3-eur-test.md)). |
+| `RECOMP_KO_REPLAY` | `1` (or `dynamic`) replays the KO hit from three of the game's special-move cameras about 16 frames after it lands, the last shot at 85% speed, then plays the fall live and skips the game's own replay. Off by default. A stage KO (fence, hazard, fall) gets no replay, and fast game speed keeps the game's own. Never in netplay sessions, their replays, input logs or SyncTest; not on Europe 3.2 (unverified addresses). |
 | `RECOMP_AUDIO_GAIN` | Master gain from 0 to 1, default 1. 0 or an invalid value mutes output. |
 | `RECOMP_D3D_FOG` | `0` disables the host table-fog model, for before/after comparisons. |
 | `RECOMP_D3D_WATER` | On by default. `0` keeps the game's own Forest and Beach water instead of the host's (reflections, depth color, caustics and foam; [water](doa3-d3d-draw.md#water)). |
