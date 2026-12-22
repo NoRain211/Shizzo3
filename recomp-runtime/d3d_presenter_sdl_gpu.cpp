@@ -3095,9 +3095,10 @@ RecompD3dPresenterError submitShape(RecompD3dPresenter *p, const RecompD3dPresen
     p->copy_mips = created.copy_levels > 1u;
     // PRESENT draws into gamma_target whenever a ramp or sharpening is on; only GAMMA would rebuild it.
     if ((p->gamma_enabled || p->sharpen > 0.0f) && !ensureGammaPass(p)) {
+        const bool gamma_was_enabled = p->gamma_enabled;
         p->gamma_enabled = false;
         p->sharpen = 0.0f;  // show the picture without the pass
-        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        if (gamma_was_enabled) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     std::fprintf(stderr, "[presenter] shape %s resolution=%ux%u\n",
         shape.widescreen ? "wide" : "4:3", mainWidth(p), mainHeight(p));
