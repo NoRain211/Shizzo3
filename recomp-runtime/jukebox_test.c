@@ -649,6 +649,80 @@ static void test_preview_toast(void)
     remove(path);
 }
 
+/* An ADX header the decoder accepts; the frames that follow decide whether
+   the Jukebox can play it. */
+static void put_adx_header(uint8_t *header, uint32_t samples, uint32_t channels)
+{
+    memset(header, 0, 0x24u);
+    header[0] = 0x80u; header[1] = 0x00u; header[2] = 0x00u; header[3] = 0x20u;
+    header[4] = 3u; header[5] = RECOMP_ADX_FRAME_BYTES; header[6] = 4u; header[7] = (uint8_t)channels;
+    put_be32(header + 8u, 44100u);
+    put_be32(header + 12u, samples);
+    header[0x10] = 0x01u; header[0x11] = 0xf4u; /* 500 Hz cutoff */
+    memcpy(header + 0x1eu, "(c)CRI", 6u);
+}
+
+/* Unplayable ADX files are refused before play() claims the game's music:
+   player.playing stays false and the game's own sound is not left muted. */
+static void test_unplayable_adx(void)
+{
+    const char *path = "jukebox-test-unplayable.adx";
+    const uint32_t frame = 2u * RECOMP_ADX_FRAME_BYTES;
+    uint8_t file[0x24u + 2u * RECOMP_ADX_FRAME_BYTES];
+
+    int16_t pcm[2u * 64u] = {0};
+    size_t good_size = 0u;
+    uint8_t *good = recomp_adx_encode(pcm, 64u, 2u, 44100u, -1, -1, &good_size);
+    CHECK(good != NULL);
+    if (good == NULL) return;
+
+    static Track track;
+    static Album album;
+    memset(&track, 0, sizeof track);
+    memset(&album, 0, sizeof album);
+    snprintf(track.path, sizeof track.path, "%s", path);
+    snprintf(track.name, sizeof track.name, "Unplayable");
+    album.tracks = &track;
+    album.count = 1u;
+    snprintf(album.tab, sizeof album.tab, "DOA3");
+    albums[0] = album;
+    album_count = 1u;
+
+    for (unsigned variant = 0u; variant < 4u; ++variant) {
+        write_file(path, good, good_size);
+        play(0u, 0u);
+        CHECK(player.playing && game_muted);
+
+        size_t size = 0x24u;
+        memset(file, 0, sizeof file);
+        put_adx_header(file, 2048u, 2u);
+        switch (variant) {
+        case 0u: /* header only: data_start == size */
+            break;
+        case 1u: /* zero total_samples, even with a frame of bytes */
+            put_be32(file + 12u, 0u);
+            size += frame;
+            break;
+        case 2u: /* truncated to less than one frame */
+            size += frame - 1u;
+            break;
+        default: /* immediate end marker in the first frame */
+            file[0x24u] = 0x80u;
+            file[0x25u] = 0x01u;
+            size += frame;
+            break;
+        }
+        write_file(path, file, size);
+        play(0u, 0u);
+        CHECK(!player.playing && !game_muted);
+    }
+    free(good);
+    stop();
+    memset(&albums[0], 0, sizeof albums[0]);
+    album_count = 0u;
+    remove(path);
+}
+
 /* A large feed catch-up stays within audio_output's 160,000-byte submit cap. */
 static void test_feed_cap(void)
 {
@@ -737,6 +811,7 @@ int main(void)
     test_disc_album("jukebox-test-disc");
     test_known_albums("jukebox-test-known");
     test_preview_toast();
+    test_unplayable_adx();
     test_feed_cap();
     test_assignments(root);
     if (failures == 0u) printf("jukebox: ok\n");

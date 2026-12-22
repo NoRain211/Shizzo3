@@ -94,6 +94,16 @@ static void host_path(char *path)
 #endif
 }
 
+/* Copies a path even when value is the destination buffer itself. */
+static void copy_path(char *out, size_t size, const char *value)
+{
+    if (size == 0u || value == out) return;
+    const size_t length = strlen(value);
+    const size_t copy = length < size ? length : size - 1u;
+    memmove(out, value, copy);
+    out[copy] = '\0';
+}
+
 /* A name in the player's files and one in the game's table differ only by case. */
 static bool same_name(const char *a, const char *b)
 {
@@ -538,7 +548,9 @@ static bool load(const Track *track)
     if (!ok) { free(data); return false; }
     RecompAdxDecoder decoder;
     const uint32_t data_start = recomp_adx_open(&decoder, data, size);
-    if (data_start == 0u) {
+    const uint32_t block = data_start != 0u ? RECOMP_ADX_FRAME_BYTES * decoder.channels : 0u;
+    if (data_start == 0u || data_start > size || decoder.total_samples == 0u || block > size - data_start ||
+        (data[data_start] == 0x80u && data[data_start + 1u] == 0x01u)) {
         fprintf(stderr, "recomp jukebox: %s is not an ADX the Jukebox plays\n", track->name);
         free(data);
         return false;
@@ -885,8 +897,8 @@ static struct {
 
 uint64_t recomp_jukebox_prepare(const char *disc, const char *root)
 {
-    snprintf(disc_root, sizeof disc_root, "%s", disc != NULL ? disc : ".");
-    snprintf(jukebox_root, sizeof jukebox_root, "%s", root != NULL && *root ? root : "jukebox");
+    copy_path(disc_root, sizeof disc_root, disc != NULL ? disc : ".");
+    copy_path(jukebox_root, sizeof jukebox_root, root != NULL && *root ? root : "jukebox");
     load_library();
     uint64_t largest = 0u;
     for (unsigned a = 0u; a < album_count; ++a)
