@@ -11,6 +11,9 @@ extern "C" {
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
 #include "ko_replay.h"
+#include "cpu_costume.h"
+#include "select_memory.h"
+#include "stage_select.h"
 #include "input_host_win32.h"
 #include "perf_overlay.h"
 #include "save_transaction.h"
@@ -19,6 +22,9 @@ extern "C" {
 extern "C" {
 #include "kernel_abi.h"
 #include "native_fiber.h"
+#include "combo_hud.h"
+#include "frame_data_doa3.h"
+#include "hud_text.h"
 #include "menu_quit.h"
 #include "overlay_text.h"
 #include "quit_prompt.h"
@@ -258,6 +264,19 @@ void bootGuest()
         recomp_ko_replay_install(recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
             bootConfig.deterministic)
             ? recomp_ko_replay_switch : nullptr);
+    /* Random CPU costumes, Stage Select's Random default and remembered picks
+       stay off online and in input logs, where every run must pick alike. */
+    const bool fixedPicks = recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
+        bootConfig.deterministic;
+    recomp_cpu_costume_install(fixedPicks);
+    recomp_stage_select_install(fixedPicks);
+    recomp_select_memory_install("private/last-picks.json", fixedPicks);
+    recomp_hud_text_install();
+    /* The combo damage, critical segment and life bar colour (combo_hud.c). */
+    recomp_combo_hud_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_COMBO_HUD] = recomp_combo_hud_overlay;
+    /* Sparring's frame data, frame meter, hold feedback and skill info (frame_data_doa3.c). */
+    recomp_frame_data_doa3_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
 
     if (!recomp_dispatch(xbe.selectedEntryPoint)) {
         std::cerr << "recomp runner: entry point is not registered\n";
