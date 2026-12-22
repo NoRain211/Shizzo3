@@ -165,7 +165,7 @@ final class LauncherView: NSView {
     let displayMode = Row("Display Mode",
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
                           ["Auto", "Windowed", "Borderless", "Fullscreen"],
-                          Self.displayModes.firstIndex(of: settings["display_mode"] as? String ?? "auto") ?? 0)
+                          LauncherView.displayModes.firstIndex(of: settings["display_mode"] as? String ?? "auto") ?? 0)
     let volume = Row("Volume", "Sets the master volume", volumes.map { $0 == 0 ? "Mute" : "\($0)%" },
                      volumes.firstIndex(of: intSetting("volume", 100)) ?? 0)
     let freeCamera = Row("Free Camera", "F1, \u{60} or a right-stick click flies the camera; P freezes the game",
