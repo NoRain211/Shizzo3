@@ -50,15 +50,18 @@ PYTHON = ("https://www.nuget.org/api/v2/package/python/3.12.10",
 WHEELS = [("https://files.pythonhosted.org/packages/70/39/2138d890a8e827636b9de9924fbc8527fe83e38b6d26605b30ac55e30ebe/"
            "capstone-5.0.7-py3-none-win_amd64.whl",
            "4ab8bcb7da8f221ff45926ca168ca33e76f7237d06fbf3c10780002faa2670e1", "")]
+# SDL3's official VC build, release 3.4.16 as recomp-runtime/CMakeLists.txt pins: Launcher.exe loads
+# SDL3.dll beside itself to name a PlayStation pad's buttons. The runner keeps its own copy.
+SDL3 = ("https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip",
+        "1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de", "SDL3-3.4.16/")
 
 
 def git(*args, cwd=ROOT):
     return subprocess.check_output(["git", *args], cwd=cwd)
 
 
-def bundle(prefix, url, digest, top, skip=()):
-    """(path, data, mode) for a pinned upstream ZIP's folder top under prefix, downloaded once into ARTIFACTS,
-    leaving out paths under top that start with an entry of skip."""
+def download(url, digest):
+    """A pinned upstream ZIP, downloaded once into ARTIFACTS and checked against its digest."""
     cached = ARTIFACTS / "downloads" / digest
     if not cached.is_file() or hashlib.sha256(cached.read_bytes()).hexdigest() != digest:
         cached.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +71,13 @@ def bundle(prefix, url, digest, top, skip=()):
             partial.unlink()
             raise SystemExit(f"{url} does not match its pinned SHA-256")
         partial.replace(cached)
-    with zipfile.ZipFile(cached) as source:
+    return cached
+
+
+def bundle(prefix, url, digest, top, skip=()):
+    """(path, data, mode) for a pinned upstream ZIP's folder top under prefix,
+    leaving out paths under top that start with an entry of skip."""
+    with zipfile.ZipFile(download(url, digest)) as source:
         return [(prefix + info.filename[len(top):], source.read(info), 0o644)
                 for info in source.infolist() if info.filename.startswith(top) and not info.is_dir()
                 and not info.filename[len(top):].startswith(skip)]
@@ -87,6 +96,12 @@ def small_icon(ico, max_size=ICON_MAX):
         header += e[:12] + (offset + len(images)).to_bytes(4, "little")
         images += ico[start:start + size]
     return bytes(header) + images
+
+
+def bundle_file(prefix, url, digest, top, member):
+    """(path, data, mode) for one file of a pinned upstream ZIP, under its own name."""
+    with zipfile.ZipFile(download(url, digest)) as source:
+        return [(prefix + member.rsplit("/", 1)[-1], source.read(top + member), 0o644)]
 
 
 def archive(cwd, prefix):
@@ -213,6 +228,9 @@ def main():
             else:
                 build_launchers(launchers, version)
             files += [(f"{name}/{exe}", (launchers / exe).read_bytes(), 0o755) for exe in LAUNCHERS]
+            # Launcher.exe reads a PlayStation pad's type through SDL3.dll beside itself; the runner's
+            # build copies its own SDL3.dll.
+            files += bundle_file(f"{name}/", *SDL3, "lib/x64/SDL3.dll")
         with tempfile.TemporaryDirectory() as built:
             build_jukebox_editor(Path(built), version)
             files.append((f"{name}/{JUKEBOX_EDITOR}", (Path(built) / JUKEBOX_EDITOR).read_bytes(), 0o755))
