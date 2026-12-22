@@ -2369,6 +2369,7 @@ void precompileBootShaders(RecompD3dPresenter *p)
     for (uint32_t i = 0u; i < p->config.program_count; ++i) {
         if (p->precompile_stop.load()) return;
         const RecompD3dBootProgram &program = p->config.programs[i];
+        if (program.count > RECOMP_D3D_PROGRAM_TOKENS) continue;
         RecompD3dVertexLayout layout{};
         if (!recomp_d3d_fvf_layout(program.fvf, &layout)) continue;
         getOrCreateShaderPair(p, layout, program.fvf, program.count, program.tokens);
