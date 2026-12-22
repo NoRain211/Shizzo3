@@ -1,23 +1,88 @@
 # Changelog
 
-## Unreleased
+## 0.8.4 — 2026-12-22
+
+DOA3++ 1.46a support, native DOA3 hands in DOAXBV swimsuits, the Jukebox
+runtime and soundtrack importer, updated rollback netcode and pairing,
+opt-in select/HUD/free-camera/keyboard features, and Windows antivirus
+packaging fixes.
 
 ### Added
 
-- **Versus against the CPU with one controller** in the USA build. With one
-  pad, Versus opens on the main menu; pick Single Battle, then both fighters
-  and the stage. The CPU plays at the Options' Story Mode difficulty, and
-  the result menu's Again and Character Select keep the match against the
-  CPU. Again re-rolls a fighter picked as Random, as with two players. Tag
-  Battle still needs two controllers.
-- **Random CPU costumes** (`RECOMP_CPU_RANDOM_COSTUME=1`) in every build:
-  CPU opponents in Story, Time Attack and Survival wear a random costume
-  from those the select screen offers.
-- **Stage Select opens on Random** in every mode and build
+- **DOA3++ 1.46a** (#164). Builds and plays the DOA3++ 1.46a mod of Japan
+  3.1 with its own save and runner folders, alongside USA 3.0, Japan 3.1
+  and Europe 3.2.
+- **Keep fighters' own hands in DOAXBV swimsuits** (#199). Fighters wear
+  their own animated DOA3 hands (fists, open hands, claws) instead of the
+  DOAXBV hand blend; `RECOMP_COSTUME_NATIVE_HANDS=0` restores the old blend.
+  Includes bare-hand multi-material measurement and reset fixes (DOA2U #614)
+  and raw scene-light relighting (DOA2U #625) so suits shade consistently
+  across characters.
+- **Jukebox runtime, soundtrack importer and editor** (#192). Imports
+  soundtracks from DOA2U, DOA3, DOA4 and DOAXBV discs, levels loudness to
+  DOA3's music, and ships `JukeboxEditor.exe` on Windows. Includes empty and
+  truncated ADX validation (DOA2U #663) so bad files cannot mute game
+  music, and fixes a Linux test crash from overlapping path buffers.
+- **Updated netplay pairing, pacing and diagnostics** (#191). Pairs online
+  players using Git tree IDs (`NETPLAY`), improves matchmaker cookies and
+  sweeps, updates forward-lead pacing and RTT jitter handling, expands
+  netplay telemetry, packs rollback snapshots (using `userfaultfd` write
+  protection on Linux), and adds masked-RAM desync dumps.
+- **Free camera photo mode, offline gating and keyboard bindings** (#194).
+  Adds FOV, roll, speed gears and photo mode, gates free camera and scene
+  freeze to offline fights with a tighter near clip, and adds configurable
+  keyboard port (`RECOMP_KEYBOARD_PORT`) and bindings
+  (`RECOMP_KEYBOARD_SETTINGS`).
+- **Opt-in KO replay and title menu categories** (#195). Both are off by
+  default (`RECOMP_KO_REPLAY=1`, `RECOMP_TITLE_CATEGORIES=1`); KO replay
+  stays off online, in replays, in input logs and in SyncTest.
+- **Versus against the CPU with one controller** (#196) in the USA build.
+  With one pad, Versus opens on the main menu; pick Single Battle, then
+  both fighters and the stage. The CPU plays at the Options' Story Mode
+  difficulty, and the result menu's Again and Character Select keep the
+  match against the CPU. Again re-rolls a fighter picked as Random, as with
+  two players. Tag Battle still needs two controllers.
+- **Random CPU costumes** (`RECOMP_CPU_RANDOM_COSTUME=1`, #196) in every
+  build: CPU opponents in Story, Time Attack and Survival wear a random
+  costume from those the select screen offers.
+- **Stage Select opens on Random** (#196) in every mode and build
   (`RECOMP_RANDOM_STAGE_DEFAULT=0` keeps the old third row).
-- **Remembered picks** (`RECOMP_REMEMBER_PICKS=1`, off by default) in every
-  build: each pad's Character Select starts on its last character and
+- **Remembered picks** (`RECOMP_REMEMBER_PICKS=1`, off by default, #196) in
+  every build: each pad's Character Select starts on its last character and
   costume, and Stage Select on the last stage.
+- **HUD readouts and Sparring training overlays** (#196). Adds combo damage,
+  critical-stun segment and life bar colour options (`RECOMP_COMBO_DAMAGE`,
+  `RECOMP_CRITICAL_STUN`, `RECOMP_LIFE_BAR_COLOUR`), plus USA-only Sparring
+  frame data, frame meter, hold feedback and skill info. Updates the
+  validated `program` hashes for all four builds.
+- **Decomp ABI header and test harness** (#193) alongside vectorized HRTF
+  filtering and module+offset crash logs.
+
+### Changed
+
+- **Smaller Windows launchers and no bundled `pip`** (#184). Embeds only
+  16-48 px launcher icons and omits `pip`/`ensurepip` from the bundled
+  Python to avoid heuristic antivirus false positives (#183).
+- **Save recovery diagnostics and junction support** (DOA2U #566). Uses
+  canonical paths on Windows (so junctions and OneDrive folders pass
+  parent checks), retries locked journals for 2 s, and reports exact OS
+  errors on recovery failures.
+- **Runtime and swimsuit math optimizations** (DOA2U #670, #668). Caches
+  inverse bone matrices in `suit_chain.c`/`suit_skirt.c`, avoids full
+  command zero-init in `d3d_frame_model.c`, and fixes `d3d_vblank.cpp`
+  timer-failure fallback.
+- **Verified download helper** (DOA2U #651). Downloads verified build
+  dependencies to a `.part` file before replacing the cache.
+- Updated repository remote reference in `AGENTS.md` to `NoRain211/Shizzo3`
+  (DOA2U #547).
+
+### Fixed
+
+- **CI failures on `main`** (#200). Matches zip file mode in
+  `test_unpack_spares_the_running_bundled_python` and skips IPv4-mapped
+  addresses in `resolve6` so macOS netplay lobby tests pass.
+- **Linux launcher recognizes DOA3++ extracted discs** (rebuilt with
+  `imported-disc-pp`).
 
 ## 0.8.2 — 2026-11-28
 
