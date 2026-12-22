@@ -123,6 +123,7 @@ static struct {
     bool have_lit[FIGHTERS];
     RecompD3dDirectionalLighting lit[FIGHTERS];
     float lit_material[FIGHTERS][17];
+    RecompD3dSceneLights scene_lights[FIGHTERS];
     /* Suit mode: the fighter's own face material (from her largest opaque
        face draw lately), worn by the source's skin so the neck seam matches. */
     float skin_material[FIGHTERS][17];
@@ -845,6 +846,8 @@ static void reset_fighter_hands(unsigned fighter);
 static void wear(unsigned slot, Asset *a)
 {
     inject.fighter_asset[slot] = a;
+    inject.have_lit[slot] = false;
+    inject.scene_lights[slot].valid = false;
     reset_fighter_hands(slot);
     free(inject.soft_state[slot]);
     inject.soft_state[slot] = NULL;
@@ -1569,16 +1572,31 @@ static float ratio(float value, float template_term, float part_term)
     return fabsf(template_term) > 1e-4f ? value / template_term * part_term : part_term * 0.0f;
 }
 
-static void relight(RecompD3dDirectionalLighting *l, const float *t, const float *material)
+static void relight(RecompD3dDirectionalLighting *l, const float *t,
+    const RecompD3dSceneLights *raw, const float *material)
 {
-    if (!l->enabled || !t || !material) return;
-    for (unsigned c = 0; c < 3; ++c) {
-        float scene = fabsf(t[4 + c]) > 1e-4f ? (l->ambient_emissive[c] - t[12 + c]) / t[4 + c] : 0.0f;
-        l->ambient_emissive[c] = material[12 + c] + material[4 + c] * scene;
-        for (unsigned i = 0; i < l->count; ++i)
-            l->ambient[i][c] = ratio(l->ambient[i][c], t[4 + c], material[4 + c]);
-        for (unsigned i = 0; i < l->count; ++i)
-            l->specular[i][c] = ratio(l->specular[i][c], t[8 + c], material[8 + c]);
+    if (!l->enabled || !material) return;
+    if (raw && raw->valid) {
+        for (unsigned c = 0; c < 3; ++c) {
+            l->ambient_emissive[c] = material[12 + c] + material[4 + c] * raw->scene_ambient[c];
+            for (unsigned i = 0; i < l->count; ++i) {
+                l->ambient[i][c] = raw->light_ambient[i][c] * material[4 + c];
+                l->specular[i][c] = raw->specular_enabled ? raw->light_specular[i][c] * material[8 + c] : 0.0f;
+            }
+        }
+        l->view[3] = raw->specular_enabled ? (material[16] > 0.0f ? material[16] : 1e-6f) : 0.0f;
+    } else if (t) {
+        for (unsigned c = 0; c < 3; ++c) {
+            const float scene = fabsf(t[4 + c]) > 1e-4f ? (l->ambient_emissive[c] - t[12 + c]) / t[4 + c] : 0.0f;
+            l->ambient_emissive[c] = material[12 + c] + material[4 + c] * scene;
+            for (unsigned i = 0; i < l->count; ++i) {
+                l->ambient[i][c] = ratio(l->ambient[i][c], t[4 + c], material[4 + c]);
+                l->specular[i][c] = ratio(l->specular[i][c], t[8 + c], material[8 + c]);
+            }
+        }
+        if (l->view[3] > 0.0f) l->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
+    } else {
+        return;
     }
     memcpy(l->material_diffuse, material, 4 * sizeof(float));
 }
@@ -2044,7 +2062,9 @@ static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
     move_skirts(fighter, a, bank);
 }
 
-static void submit_fighter(unsigned fighter, Asset *a, const float *template_material, float bank[DOAX_BONES][16], const float view[16], const float projection[16],
+static void submit_fighter(unsigned fighter, Asset *a, const float *template_material,
+    const RecompD3dSceneLights *scene_lights, float bank[DOAX_BONES][16],
+    const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw)
 {
     float view_projection[16];
@@ -2169,7 +2189,9 @@ static void submit_fighter(unsigned fighter, Asset *a, const float *template_mat
         if (d->directional.enabled) {
             memcpy(d->directional.world_transforms[0], identity, sizeof identity);
             memcpy(d->directional.normal_transforms[0], identity, sizeof identity);
-            relight(&d->directional, template_material, skin_part(p) && inject.skin_indices[fighter] ? inject.skin_material[fighter] : p->has_material ? p->material : NULL);
+            const float *material = skin_part(p) && inject.skin_indices[fighter] ? inject.skin_material[fighter] :
+                p->has_material ? p->material : NULL;
+            relight(&d->directional, template_material, scene_lights, material);
         }
         d->has_alpha_mask = false;
         d->has_reflection = false;
@@ -2358,7 +2380,8 @@ static void measure_hands(uint32_t present, uint32_t vertex_data, const float wo
 bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const float world[16],
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw,
-    const float *template_material)
+    const float *template_material,
+    const RecompD3dSceneLights *scene_lights)
 {
     if (!recomp_costume_inject_enabled()) return false;
     if (!native_hands() || hand_debug()) measure_hands(present, vertex_data, world, template_draw);
@@ -2478,27 +2501,32 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
                 fclose(nd);
             }
         }
-        if (template_draw->directional.enabled && template_material) {
+        if (template_draw->directional.enabled && (template_material || (scene_lights && scene_lights->valid))) {
             inject.lit[f] = template_draw->directional;
-            memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
+            if (template_material) memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
+            else memset(inject.lit_material[f], 0, sizeof inject.lit_material[f]);
+            if (scene_lights && scene_lights->valid) inject.scene_lights[f] = *scene_lights;
+            else inject.scene_lights[f].valid = false;
             inject.have_lit[f] = true;
         }
         const RecompD3dPresenterDrawCommand *original = template_draw;
         if (inject.injected_present[f] != present) {
             inject.injected_present[f] = present;
             RecompD3dPresenterDrawCommand lit_template;
+            const RecompD3dSceneLights *pass_lights = scene_lights;
             if (!template_draw->directional.enabled && inject.have_lit[f]) {
                 lit_template = *template_draw;
                 lit_template.directional = inject.lit[f];
                 template_draw = &lit_template;
                 template_material = inject.lit_material[f];
+                pass_lights = inject.scene_lights[f].valid ? &inject.scene_lights[f] : NULL;
             }
             float bank[DOAX_BONES][16];
             doax_bank(inject.fighter_asset[f], bones, bank);
             if (inject.keep_head) attach_head(inject.fighter_asset[f], bones, bank);
             for (unsigned h = 0; h < 2u; ++h) recomp_suit_hand_shift(bones[h ? 11u : 5u], bank[h ? 11u : 5u], inject.hand_shift[f][h]);
             step_soft(f, inject.fighter_asset[f], bank, present);
-            submit_fighter(f, inject.fighter_asset[f], template_material, bank, view, projection, template_draw);
+            submit_fighter(f, inject.fighter_asset[f], template_material, pass_lights, bank, view, projection, template_draw);
         }
         /* Suit mode: the fighter's own hand (every piece DOA3 draws on the
            hand bone, rigid and morphed by DOA3 into fists and open hands),

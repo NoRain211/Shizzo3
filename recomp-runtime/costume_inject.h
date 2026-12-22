@@ -26,6 +26,17 @@ extern "C" {
 
 bool recomp_costume_inject_enabled(void);
 
+/* Un-multiplied scene ambient and active light ambient/specular, so suit
+   parts can be relit with their own materials instead of dividing by the
+   triggering DOA3 sub-mesh's material. */
+typedef struct RecompD3dSceneLights {
+    bool valid;
+    bool specular_enabled;
+    float scene_ambient[3];
+    float light_ambient[8][3];
+    float light_specular[8][3];
+} RecompD3dSceneLights;
+
 /* Called for each world-transformed draw with its WORLD0, view and
    projection. Returns true when the draw belongs to a replaced fighter and
    must not be submitted; the replacement is submitted on that fighter's
@@ -33,7 +44,8 @@ bool recomp_costume_inject_enabled(void);
 bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const float world[16],
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw,
-    const float *template_material /* D3DMATERIAL8, 17 floats, or NULL */);
+    const float *template_material /* D3DMATERIAL8, 17 floats, or NULL */,
+    const RecompD3dSceneLights *scene_lights /* or NULL */);
 
 /* For the free camera, which takes the pad while it flies: move a player's
    (team 0 = P1, 1 = P2) swimsuit choice by steps (worn once the choice
