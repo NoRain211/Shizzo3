@@ -840,9 +840,12 @@ static const char *suit_label(int index)
     return pool.name[index] ? pool.name[index] : base_name(pool.path[index]);
 }
 
+static void reset_fighter_hands(unsigned fighter);
+
 static void wear(unsigned slot, Asset *a)
 {
     inject.fighter_asset[slot] = a;
+    reset_fighter_hands(slot);
     free(inject.soft_state[slot]);
     inject.soft_state[slot] = NULL;
     inject.history_count[slot] = 0;
@@ -1244,13 +1247,26 @@ static void rotate_axis(float v[3], const float k[3], float angle)
 /* How closed each fighter's own hands are (measure_hands), and the fist and
    flat amounts for the part being skinned (submit_fighter). */
 static struct {
-    uint32_t present[TEAMS][2], vertices[TEAMS][2];
-    float length[TEAMS][2];
-    float fist[TEAMS][2], flat[TEAMS][2];
+    uint32_t present[FIGHTERS][2];
+    bool seen[FIGHTERS][2];
+    float lo[FIGHTERS][2], hi[FIGHTERS][2];
+    float fist[FIGHTERS][2], flat[FIGHTERS][2];
 } hands;
 static float skin_hand[2];
 
 static float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
+
+static void reset_fighter_hands(unsigned fighter)
+{
+    for (unsigned h = 0; h < 2; ++h) {
+        hands.present[fighter][h] = 0u;
+        hands.seen[fighter][h] = false;
+        hands.lo[fighter][h] = 1e9f;
+        hands.hi[fighter][h] = -1e9f;
+        hands.fist[fighter][h] = 0.0f;
+        hands.flat[fighter][h] = 0.0f;
+    }
+}
 
 /* Suit mode keeps DOA3's head, rigid on its head bone. DOAXBV's head joint
    sits about 7 cm higher in the face than DOA3's, so the suit's neck, where
@@ -2018,7 +2034,7 @@ static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
         if (p->joint) bend_joint(p, bank);
         if (p->leg_count) place_leg(a, p, bank);
         skin_hand[0] = skin_hand[1] = 0.0f;
-        if (p->fist && fighter < TEAMS) {
+        if (p->fist) {
             const unsigned h = p->hand_bone == 11u ? 1u : 0u;
             skin_hand[0] = hands.fist[fighter][h]; skin_hand[1] = hands.flat[fighter][h];
         }
@@ -2292,16 +2308,16 @@ static bool hand_debug(void)
 static void measure_hands(uint32_t present, uint32_t vertex_data, const float world[16], const RecompD3dPresenterDrawCommand *draw)
 {
     (void)vertex_data;
-    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count <= 100u || draw->vertex_stride < 12u) return;
-    for (unsigned f = 0; f < TEAMS; ++f) {
+    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count == 0u || draw->vertex_stride < 12u) return;
+    for (unsigned f = 0; f < FIGHTERS; ++f) {
         for (unsigned h = 0; h < 2; ++h) {
             float bone[16];
             recomp_guest_load(bone, bank_base[f] + (h ? 11u : 5u) * 64u, sizeof bone);
             if (memcmp(bone, world, 64) != 0) continue;
             if (hands.present[f][h] != present) {
                 /* The last present's hand decides this one's blend. */
-                if (hands.vertices[f][h]) {
-                    const float x = hands.length[f][h];
+                if (hands.seen[f][h] && hands.hi[f][h] > hands.lo[f][h]) {
+                    const float x = hands.hi[f][h] - hands.lo[f][h];
                     const float was_fist = hands.fist[f][h], was_flat = hands.flat[f][h];
                     hands.fist[f][h] = clamp01((0.160f - x) / (0.160f - 0.095f));
                     hands.flat[f][h] = clamp01((x - 0.172f) / (0.180f - 0.172f));
@@ -2311,18 +2327,29 @@ static void measure_hands(uint32_t present, uint32_t vertex_data, const float wo
                             h ? 11u : 5u, x, hands.fist[f][h], hands.flat[f][h]);
                 }
                 hands.present[f][h] = present;
-                hands.vertices[f][h] = 0;
+                hands.seen[f][h] = false;
+                hands.lo[f][h] = 1e9f;
+                hands.hi[f][h] = -1e9f;
             }
-            if (hands.vertices[f][h] && draw->vertex_count >= hands.vertices[f][h]) return;
+            /* A hand can be split across several material draws sharing its
+               vertex buffer; union every draw's local X bounds this frame so
+               fingers are not dropped after the first material. */
             const uint16_t *index = draw->index_bytes;
-            float lo = 1e9f, hi = -1e9f;
+            float lo = hands.lo[f][h], hi = hands.hi[f][h];
+            bool any = false;
             for (uint32_t i = 0; i < draw->index_count; ++i) {
                 if (index[i] >= draw->vertex_count) continue;
                 float x;
                 memcpy(&x, (const uint8_t *)draw->vertex_bytes + (size_t)index[i] * draw->vertex_stride, 4);
-                lo = x < lo ? x : lo; hi = x > hi ? x : hi;
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+                any = true;
             }
-            if (hi > lo) { hands.vertices[f][h] = draw->vertex_count; hands.length[f][h] = hi - lo; }
+            if (any) {
+                hands.lo[f][h] = lo;
+                hands.hi[f][h] = hi;
+                hands.seen[f][h] = true;
+            }
             return;
         }
     }
