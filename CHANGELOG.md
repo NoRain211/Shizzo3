@@ -1,28 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 — 2026-12-22
+
+DOA3++ 1.49 support, mirror matches on colour-swap costumes, native DOA3
+hands in DOAXBV swimsuits, the Jukebox runtime and soundtrack importer,
+updated rollback netcode and pairing, display-mode and Vulkan HDR options,
+CAS sharpening, boot-time vertex program prewarm, launcher build/update
+improvements, opt-in select/HUD/free-camera/keyboard features, and Windows
+antivirus packaging fixes.
 
 ### Added
 
-- **Mirror matches on costumes with colour swaps** (USA 3.0, Japan 3.1, and
-  DOA3++ 1.49; not Europe 3.2). Both players can pick the same costume row of
-  one character (Lei-Fang's qipao, Ayane's school uniform) and choose
-  different colour swaps by button. A button whose swap the opponent holds
-  does nothing. Costumes with a single look, such as save costumes, still
-  lock to one player.
-
-## 0.8.4 — 2026-12-22
-
-DOA3++ 1.46a support, native DOA3 hands in DOAXBV swimsuits, the Jukebox
-runtime and soundtrack importer, updated rollback netcode and pairing,
-opt-in select/HUD/free-camera/keyboard features, and Windows antivirus
-packaging fixes.
-
-### Added
-
-- **DOA3++ 1.46a** (#164). Builds and plays the DOA3++ 1.46a mod of Japan
-  3.1 with its own save and runner folders, alongside USA 3.0, Japan 3.1
-  and Europe 3.2.
+- **DOA3++ 1.49** (#164, #182). Builds and plays the DOA3++ 1.49 mod of
+  Japan 3.1 (replaces 1.46a) with its own save and runner folders,
+  alongside USA 3.0, Japan 3.1 and Europe 3.2.
+- **Mirror matches on costumes with colour swaps** (#171; USA 3.0, Japan
+  3.1, and DOA3++ 1.49; not Europe 3.2). Both players can pick the same
+  costume row of one character (Lei-Fang's qipao, Ayane's school uniform)
+  and choose different colour swaps by button. A button whose swap the
+  opponent holds does nothing. Costumes with a single look, such as save
+  costumes, still lock to one player.
+- **Window, borderless and exclusive fullscreen display mode** (#178).
+  Adds Display Mode (`windowed`, `borderless`, `fullscreen`, or `auto`) in
+  all three launchers and `RECOMP_D3D_DISPLAY_MODE`. F11 and Alt+Enter
+  toggle between a window and the chosen fullscreen kind without changing
+  the setting.
+- **CAS sharpening and staged SDL_GPU texture uploads** (#166). Adds
+  FidelityFX CAS sharpening (`RECOMP_D3D_SHARPEN=0..1`, unset/0 off) and
+  replaces per-upload SDL_GPU transfer buffers with a shared 8 MiB staged
+  buffer.
 - **Keep fighters' own hands in DOAXBV swimsuits** (#199). Fighters wear
   their own animated DOA3 hands (fists, open hands, claws) instead of the
   DOAXBV hand blend; `RECOMP_COSTUME_NATIVE_HANDS=0` restores the old blend.
@@ -68,6 +74,11 @@ packaging fixes.
   validated `program` hashes for all four builds.
 - **Decomp ABI header and test harness** (#193) alongside vectorized HRTF
   filtering and module+offset crash logs.
+- **Launcher build, update and PlayStation glyph support** (#165). Checks
+  tools before extracting, skips relifting when inputs are unchanged,
+  rebuilds after updates when `VERSION` changes, bundles `SDL3.dll` on
+  Windows, and shows PlayStation button glyphs when a PlayStation pad is
+  connected.
 
 ### Changed
 
@@ -82,18 +93,27 @@ packaging fixes.
   inverse bone matrices in `suit_chain.c`/`suit_skirt.c`, avoids full
   command zero-init in `d3d_frame_model.c`, and fixes `d3d_vblank.cpp`
   timer-failure fallback.
+- **Build the guest vertex program at boot** (#177) to reduce first-draw
+  shader compile stutter.
 - **Verified download helper** (DOA2U #651). Downloads verified build
   dependencies to a `.part` file before replacing the cache.
+- **Removed dead DOAXBV controller settings** (#180). Drops unreachable
+  hooks and unused `controller_settings` files.
 - Updated repository remote reference in `AGENTS.md` to `NoRain211/Shizzo3`
   (DOA2U #547).
 
 ### Fixed
 
+- **Vulkan scRGB HDR presentation** (#174). Presents through scRGB on HDR
+  Windows windows (`RECOMP_D3D_HDR=0` keeps SDR).
+- **Presenter exception logging and lint fixes** (#167). Logs host
+  exceptions and `SDL_GetError()` on failure paths and cleans up portable
+  MMX shifts and test warnings.
 - **CI failures on `main`** (#200). Matches zip file mode in
   `test_unpack_spares_the_running_bundled_python` and skips IPv4-mapped
   addresses in `resolve6` so macOS netplay lobby tests pass.
-- **Linux launcher recognizes DOA3++ extracted discs** (rebuilt with
-  `imported-disc-pp`).
+- **Linux launcher updates** (rebuilt with DOA3++ receipt recognition,
+  PlayStation glyph support, and Display Mode).
 
 ## 0.8.2 — 2026-11-28
 
