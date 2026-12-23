@@ -189,12 +189,17 @@ def launcher_settings():
         screen = settings.get("screen") or ("16:9" if settings.get("widescreen") else "4:3")
         raw_port = settings.get("keyboardPort", 0)
         keyboard_port = max(0, min(3, int(raw_port))) if not isinstance(raw_port, bool) else 0
-        return {"RECOMP_D3D_SCALE": f"{int(settings.get('height', 480)) / 480:.4f}",
-                "RECOMP_D3D_MSAA": str(int(settings.get("msaa", 1))),
-                "RECOMP_D3D_WIDESCREEN": "0" if screen == "4:3" else str(screen),
-                "RECOMP_AUDIO_GAIN": f"{int(settings.get('volume', 100)) / 100:.4f}",
-                "RECOMP_FREE_CAMERA": "1" if settings.get("free_camera") else "0",
-                "RECOMP_KEYBOARD_PORT": str(keyboard_port)}
+        display_mode = settings.get("display_mode", "auto")
+        env = {"RECOMP_D3D_SCALE": f"{int(settings.get('height', 480)) / 480:.4f}",
+               "RECOMP_D3D_MSAA": str(int(settings.get("msaa", 1))),
+               "RECOMP_D3D_WIDESCREEN": "0" if screen == "4:3" else str(screen),
+               "RECOMP_AUDIO_GAIN": f"{int(settings.get('volume', 100)) / 100:.4f}",
+               "RECOMP_FREE_CAMERA": "1" if settings.get("free_camera") else "0",
+               "RECOMP_KEYBOARD_PORT": str(keyboard_port)}
+        # Auto keeps the window's own rule, so it sets nothing.
+        if display_mode in ("windowed", "borderless", "fullscreen"):
+            env["RECOMP_D3D_DISPLAY_MODE"] = display_mode
+        return env
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return {}
 
