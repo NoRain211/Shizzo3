@@ -296,6 +296,95 @@ class PlayDiscTests(unittest.TestCase):
             sleep.assert_called_once()
             self.assertEqual((Path(folder) / "private" / "play-disc" / "default.xbe").read_bytes(), b"xbe")
 
+    def _write_synthetic_disc(self, folder, movies, xbe_name="default.xbe", movie_bytes=None):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / xbe_name).write_bytes(b"xbe")
+        for name in build_game.REQUIRED_DISC_FILES:
+            (folder / name).write_bytes(name.encode("ascii"))
+        (folder / "audio.aix").write_bytes(b"aix")
+        body = b"movie" if movie_bytes is None else movie_bytes
+        for i in range(movies):
+            (folder / f"mv_{i:02d}.sfd").write_bytes(body)
+
+    def test_incomplete_disc_fails_before_preparing_play_folder(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)):
+            disc = Path(folder) / "disc"
+            disc.mkdir()
+            (disc / "default.xbe").write_bytes(b"xbe")
+            (disc / "bgm.afs").write_bytes(b"bgm")
+            usa = {"name": "USA 3.0", "movies": 18}
+            with self.assertRaisesRegex(ValueError, r"loadfile\.afs.*voice\.afs.*dsstdfx\.bin.*18 \.sfd.*\.aix"):
+                build_game.check_disc_files(disc, usa)
+            pp = {"name": "DOA3++ 1.49", "pp": True, "movies": 19}
+            with self.assertRaisesRegex(ValueError, r"Japan 3\.1.*private/play-disc-jp"):
+                build_game.check_disc_files(disc, pp)
+            self._write_synthetic_disc(disc, 18)
+            self.assertEqual(build_game.check_disc_files(disc, usa), [])
+            with self.assertRaisesRegex(ValueError, r"have 18, need 19"):
+                build_game.check_disc_files(disc, pp)
+
+    def test_doa3_pp_fills_missing_files_from_japan_base_without_overwriting(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)):
+            root = Path(folder)
+            base = root / "private" / "play-disc-jp"
+            patch_dir = root / "doa3pp"
+            play = root / "private" / "play-disc-pp"
+            self._write_synthetic_disc(base, 19, xbe_name="default.xbe")
+            (base / "loadfile.afs").write_bytes(b"jp-loadfile")
+            (base / "bgm.afs").write_bytes(b"jp-bgm")
+            patch_dir.mkdir()
+            (patch_dir / "Default.xbe").write_bytes(b"pp-xbe")
+            (patch_dir / "loadfile.afs").write_bytes(b"pp-loadfile")
+            (patch_dir / "bgm.afs").write_bytes(b"pp-bgm")
+            pp = {"name": "DOA3++ 1.49", "pp": True, "movies": 19}
+
+            self.assertEqual(build_game.japan_base_disc(), base)
+            filled = build_game.check_disc_files(patch_dir, pp, movies=True, base=base)
+            self.assertEqual(len(filled), 22)
+            prepare_play_disc(patch_dir, movies=True, name="play-disc-pp", base=base)
+
+            self.assertEqual((play / "Default.xbe").read_bytes(), b"pp-xbe")
+            self.assertEqual((play / "loadfile.afs").read_bytes(), b"pp-loadfile")
+            self.assertEqual((play / "bgm.afs").read_bytes(), b"pp-bgm")
+            self.assertEqual((play / "voice.afs").read_bytes(), b"voice.afs")
+            self.assertEqual((play / "dsstdfx.bin").read_bytes(), b"dsstdfx.bin")
+            self.assertEqual((play / "audio.aix").read_bytes(), b"aix")
+            self.assertEqual(len(list(play.glob("*.sfd"))), 19)
+            # Casefolded matching must not leave both Default.xbe and default.xbe on POSIX.
+            self.assertEqual([p.name for p in play.iterdir() if p.name.casefold() == "default.xbe"],
+                             ["Default.xbe"])
+
+    def test_doa3_pp_refuses_cut_base_movies_unless_no_movies(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)):
+            root = Path(folder)
+            base = root / "private" / "play-disc-jp"
+            patch_dir = root / "doa3pp"
+            self._write_synthetic_disc(base, 19, movie_bytes=bytes(MOVIE_STUB))
+            patch_dir.mkdir()
+            (patch_dir / "Default.xbe").write_bytes(b"pp-xbe")
+            (patch_dir / "loadfile.afs").write_bytes(b"pp-loadfile")
+            (patch_dir / "bgm.afs").write_bytes(b"pp-bgm")
+            pp = {"name": "DOA3++ 1.49", "pp": True, "movies": 19}
+
+            with self.assertRaisesRegex(ValueError, r"movies cut.*--no-movies"):
+                build_game.check_disc_files(patch_dir, pp, movies=True, base=base)
+            filled = build_game.check_disc_files(patch_dir, pp, movies=False, base=base)
+            self.assertEqual(len(filled), 22)
+
+    def test_build_stops_on_incomplete_disc_before_linking(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)), \
+                patch("build_game.check_tools"), \
+                patch("build_game.find_disc", return_value=Path(folder) / "pp"), \
+                patch("build_game.disc_version", return_value=(Path(folder) / "pp" / "Default.xbe",
+                      {"name": "DOA3++ 1.49", "pp": True, "suffix": "-pp", "movies": 19})), \
+                patch("build_game.prepare_play_disc") as prepare:
+            disc = Path(folder) / "pp"
+            disc.mkdir()
+            (disc / "Default.xbe").write_bytes(b"pp-xbe")
+            with self.assertRaisesRegex(ValueError, r"missing files from the Japan 3\.1 disc"):
+                build_game.build(disc)
+            prepare.assert_not_called()
+
 
 class BuildRecordTests(unittest.TestCase):
     def test_each_version_keeps_its_own_runner_folder(self):
@@ -530,6 +619,7 @@ class ProgramReuseTests(unittest.TestCase):
             with patch.object(build_game, "ROOT", root), patch("build_game.sys.platform", "linux"), \
                     patch.object(build_game, "check_tools"), patch.object(build_game, "find_disc", return_value=disc), \
                     patch.object(build_game, "disc_version", return_value=(xbe, version)), \
+                    patch.object(build_game, "check_disc_files", return_value=[]), \
                     patch.object(build_game, "prepare_play_disc"), patch.object(build_game, "program_recipe",
                                                                                  return_value=recipe), \
                     patch.object(build_game, "linux_compilers", return_value=None), \

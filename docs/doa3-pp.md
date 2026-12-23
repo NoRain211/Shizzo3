@@ -32,6 +32,12 @@ option implies `RECOMP_DOA3_JP`. The play folder is `private/play-disc-pp`,
 and the runner goes to `build/recomp-program-pp`. Netplay matches only other
 DOA3++ builds, because the build ID includes the program manifest.
 
+If the chosen folder only holds the mod's patched files, `tools/build_game.py`
+fills missing retail files from `private/play-disc-jp` (or
+`private/imported-disc-jp/disc`). Every build checks that the required archives,
+audio, effects and `.sfd` movies are present before building; a missing movie
+otherwise stalls the game on black.
+
 ## Runs
 
 These runs are from 1.46a. 1.49 changes no `.text` bytes and not the
