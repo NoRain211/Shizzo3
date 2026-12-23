@@ -2462,7 +2462,27 @@ static bool testDirectionalLighting(RecompD3dPresenter *presenter,
     light.world_transforms[0][14]=-50; light.world_transforms[1][14]=30;
     if (!pixels("point light weighted world position uses remainder matrix",0xff402010)) return false;
     draw.blend_weight_count=0;
-    return pixels("point light disabled blending uses world zero",0xff1a0d06);
+    if (!pixels("point light disabled blending uses world zero",0xff1a0d06)) return false;
+    draw.fvf=0x112; draw.vertex_stride=32; draw.vertex_bytes=vertices;
+    for (auto &vertex : vertices) vertex[5]=1;
+    light={}; light.enabled=light.normalize=true; light.count=1;
+    for (unsigned c=0;c<3;++c) light.colors[0][c]=light.material_diffuse[c]=1;
+    for (unsigned i=0;i<4;++i) light.world_transforms[0][i*5]=light.normal_transforms[0][i*5]=1;
+    light.world_transforms[0][14]=10;
+    light.positions[0][2]=30; light.positions[0][3]=2;
+    light.directions[0][2]=1; light.directions[0][3]=0.99f;
+    light.colors[0][3]=0.95f; light.ambient[0][3]=1;
+    light.attenuation[0][0]=1; light.attenuation[0][1]=0.05f; light.attenuation[0][3]=100;
+    if (!pixels("spot light inside inner cone",0xff402010)) return false;
+    // All four quad corners have rho = 20 / sqrt(402) ~= 0.997509, halfway between 0.999509 and 0.995509.
+    light.directions[0][3]=0.999509f; light.colors[0][3]=0.995509f;
+    if (!pixels("spot light penumbra linear falloff",0xff201008)) return false;
+    light.ambient[0][3]=2;
+    if (!pixels("spot light penumbra quadratic falloff",0xff100804)) return false;
+    light.colors[0][3]=0.999f;
+    if (!pixels("spot light outside outer cone is zero",0xff000000)) return false;
+    light.directions[0][3]=0.99f; light.colors[0][3]=0.95f; light.attenuation[0][3]=10;
+    return pixels("spot light outside range is zero",0xff000000);
 }
 
 static bool testBackBufferMips(RecompD3dPresenter *presenter)
