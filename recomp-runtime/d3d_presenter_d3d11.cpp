@@ -876,6 +876,38 @@ IDXGIOutput *outputForWindow(RecompD3dPresenter *presenter)
     return found;
 }
 
+/* Replaces a waitable or tearing swap chain with one DXGI allows in exclusive
+   fullscreen, leaving the device and all GPU resources intact. */
+bool ensureExclusiveSwapChain(RecompD3dPresenter *presenter)
+{
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (FAILED(presenter->swap_chain->GetDesc(&desc))) return false;
+    const UINT incompatible = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    if ((desc.Flags & incompatible) == 0u) return true;
+    desc.Flags &= ~incompatible;
+    desc.Windowed = TRUE;
+    IDXGIFactory *factory = nullptr;
+    if (FAILED(presenter->swap_chain->GetParent(IID_PPV_ARGS(&factory)))) return false;
+    presenter->context->ClearState();
+    releaseCom(presenter->present_target_view);
+    presenter->context->Flush();
+    IDXGISwapChain *fresh = nullptr;
+    HRESULT result = factory->CreateSwapChain(presenter->device, &desc, &fresh);
+    if (SUCCEEDED(result)) {
+        factory->MakeWindowAssociation(presenter->window, DXGI_MWA_NO_ALT_ENTER);
+        if (!immediatePresent(presenter)) {
+            IDXGIDevice1 *dxgi_device = nullptr;
+            if (SUCCEEDED(presenter->device->QueryInterface(IID_PPV_ARGS(&dxgi_device))))
+                dxgi_device->SetMaximumFrameLatency(1u);
+            releaseCom(dxgi_device);
+        }
+        releaseCom(presenter->swap_chain);
+        presenter->swap_chain = fresh;
+    }
+    releaseCom(factory);
+    return SUCCEEDED(result);
+}
+
 /* Exclusive fullscreen at the output's mode, over the borderless window that
    setBorderless left covering the monitor, so leaving it has a placement to
    return to. False when DXGI refuses it, leaving the window as it was. */
@@ -883,6 +915,10 @@ bool enterExclusive(RecompD3dPresenter *presenter)
 {
     IDXGIOutput *output = outputForWindow(presenter);
     if (output == nullptr) return false;
+    if (!ensureExclusiveSwapChain(presenter)) {
+        releaseCom(output);
+        return false;
+    }
     HRESULT result = presenter->swap_chain->SetFullscreenState(TRUE, output);
     /* The chain is now the output's own mode and the window covers exactly its
        pixels, so the buffers are resized here rather than at the next present. */
@@ -914,6 +950,7 @@ void leaveExclusive(RecompD3dPresenter *presenter)
    it has a placement to return to. */
 void enterDisplayMode(RecompD3dPresenter *presenter, unsigned mode)
 {
+    const unsigned requested = mode;
     leaveExclusive(presenter);
     if (mode == 2u) {
         setBorderless(presenter, true);
@@ -925,7 +962,7 @@ void enterDisplayMode(RecompD3dPresenter *presenter, unsigned mode)
         setBorderless(presenter, mode != 0u);
     }
     presenter->display_mode = mode;
-    if (mode != 0u) presenter->preferred_fullscreen = mode;
+    if (requested != 0u) presenter->preferred_fullscreen = requested;
 }
 
 /* F11 and Alt+Enter: a window, or the kind of fullscreen the player chose. A
@@ -975,7 +1012,8 @@ LRESULT CALLBACK presenterWindowProc(
     if (toggle || (message == WM_KEYUP && wparam == VK_F11) || (message == WM_SYSCHAR && wparam == VK_RETURN)) {
         auto *presenter = reinterpret_cast<RecompD3dPresenter *>(GetWindowLongPtrW(window, GWLP_USERDATA));
         // Not a key repeat. Messages arrive between packets, inside a frame: applyDisplayMode toggles after the present.
-        if (toggle && (lparam & (1 << 30)) == 0 && presenter != nullptr) presenter->toggle_requested = true;
+        if (toggle && (lparam & (1 << 30)) == 0 && presenter != nullptr)
+            presenter->toggle_requested = !presenter->toggle_requested;
         return 0;
     }
     if (message == WM_KEYDOWN || message == WM_KEYUP)
@@ -1248,8 +1286,9 @@ HRESULT createDeviceWithDriver(
     swap_chain_desc.Windowed = TRUE;
     swap_chain_desc.SwapEffect = immediate
         ? DXGI_SWAP_EFFECT_DISCARD : DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    swap_chain_desc.Flags = immediate ? 0u : DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    if (presenter->vrr) swap_chain_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    const bool waitable = !immediate && presenter->display_mode != 2u;
+    swap_chain_desc.Flags = waitable ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
+    if (presenter->vrr && presenter->display_mode != 2u) swap_chain_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
     HRESULT result = D3D11CreateDeviceAndSwapChain(
         nullptr,
@@ -1271,12 +1310,19 @@ HRESULT createDeviceWithDriver(
             factory->MakeWindowAssociation(presenter->window, DXGI_MWA_NO_ALT_ENTER);
         releaseCom(factory);
     }
-    // Flip chains use the per-chain limit; immediate presents retain the default.
+    // Flip chains use the per-chain limit when waitable; exclusive-compatible chains use IDXGIDevice1.
     if (SUCCEEDED(result) && !immediate) {
-        IDXGISwapChain2 *chain = nullptr;
-        result = presenter->swap_chain->QueryInterface(IID_PPV_ARGS(&chain));
-        if (SUCCEEDED(result)) result = chain->SetMaximumFrameLatency(1u);
-        releaseCom(chain);
+        if (waitable) {
+            IDXGISwapChain2 *chain = nullptr;
+            result = presenter->swap_chain->QueryInterface(IID_PPV_ARGS(&chain));
+            if (SUCCEEDED(result)) result = chain->SetMaximumFrameLatency(1u);
+            releaseCom(chain);
+        } else {
+            IDXGIDevice1 *dxgi_device = nullptr;
+            result = presenter->device->QueryInterface(IID_PPV_ARGS(&dxgi_device));
+            if (SUCCEEDED(result)) result = dxgi_device->SetMaximumFrameLatency(1u);
+            releaseCom(dxgi_device);
+        }
     }
     return result;
 }
@@ -4222,7 +4268,8 @@ RecompD3dPresenterError submitPresent(
     const bool immediate = immediatePresent(presenter);
     const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);
     const UINT present_flags = immediate ? DXGI_PRESENT_DO_NOT_WAIT
-        : presenter->vrr ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        : presenter->vrr && !presenter->exclusive && (chain.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u
+            ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     if (presenter->vrr) {
         /* VRR shows a frame the moment it is presented, so render-time jitter
            became 12-23 ms frames. Present on the guest's exact 1/60 s grid; a

@@ -596,8 +596,10 @@ void setWindowMode(RecompD3dPresenter *presenter, unsigned mode)
     }
     if (mode != 2u) {
         SDL_SetWindowFullscreenMode(window, nullptr);
-        if (!SDL_SetWindowFullscreen(window, mode != 0u))
+        if (!SDL_SetWindowFullscreen(window, mode != 0u)) {
             std::fprintf(stderr, "recomp d3d presenter: fullscreen %u: %s\n", mode, SDL_GetError());
+            return;
+        }
     }
     presenter->display_mode = mode;
     if (mode != 0u) presenter->preferred_fullscreen = mode;
@@ -663,8 +665,11 @@ void pumpEvents(RecompD3dPresenter *presenter)
         if (event.type == SDL_EVENT_KEY_DOWN && (event.key.key == SDLK_F11 ||
                 ((event.key.mod & SDL_KMOD_ALT) != 0 && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)))) {
             // Not saved: the setting keeps its mode for the next launch.
-            if (!event.key.repeat)
-                setWindowMode(presenter, presenter->display_mode != 0u ? 0u : presenter->preferred_fullscreen);
+            if (!event.key.repeat) {
+                const bool fullscreen = presenter->window != nullptr &&
+                    (SDL_GetWindowFlags(presenter->window) & SDL_WINDOW_FULLSCREEN) != 0;
+                setWindowMode(presenter, fullscreen ? 0u : presenter->preferred_fullscreen);
+            }
             continue;
         }
         if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
