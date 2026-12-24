@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.7 — 2026-12-24
+
+Installs Gultigargar's costumes again.
+
+### Fixed
+
+- **Gultigargar's costumes missing from new installs** (#210). The author
+  updated the pack on December 5, and the build skipped it because it still
+  expected the old file, leaving out 188 of the 218 mod costumes. The next
+  build installs them. The updated pack adds a ninja outfit for Hayate.
+
 ## 0.8.6 — 2026-12-24
 
 Fixes Iron Hell's lighting and builds DOA3++ from the mod's own files.
