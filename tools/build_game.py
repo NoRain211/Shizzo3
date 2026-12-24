@@ -68,7 +68,7 @@ MOVIE_STUB = 0x2000
 # Gultigargar allowed the port to bundle theirs. Name, MediaFire page, SHA-256.
 COSTUME_PACKS = [
     ("Gultigargar's", "https://www.mediafire.com/file/67i91pv9b5pp1m2/",
-     "99bdb540f5159d13b0fc8850a13fe634512b22925aaf749cf97eb9bc1833eecb"),
+     "801935aa629912fcf8d344a763dad7bb0671fe56ce462d2809f074ebec2da045"),
     ("usagiZ's", "https://www.mediafire.com/file/edr7w004jghne10/",
      "e5a771fb06b801b25c31ca645341d632e19b6edf37280456639af87e157428b4"),
 ]
