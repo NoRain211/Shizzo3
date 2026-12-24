@@ -189,7 +189,7 @@ final class LauncherView: NSView {
         Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, screen shape and display mode",
              rows: [resolution, msaa, screen, displayMode]),
         Page(name: "AUDIO", info: "Sets the master volume", rows: [volume]),
-        Page(name: "GAMEPLAY", info: "Chooses the free camera and the DOAXBV swimsuits",
+        Page(name: "GAMEPLAY", info: "In game, F4 (pad: hold Back, press Start) opens PC Settings",
              rows: [freeCamera, swimsuits, startFavorite, disc]),
         Page(name: "UPDATE", info: "Checks GitHub for a newer release and installs it", rows: [updateRow, checkAtStart]),
     ]

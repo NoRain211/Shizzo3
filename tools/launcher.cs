@@ -97,8 +97,11 @@ static class Game
     public static void SaveSettings(Dictionary<string, object> settings)
     {
         Directory.CreateDirectory(Path.Combine(Root, "private"));
+        // Keys without a row here, such as the game's own PC Settings page saves, stay as they are.
+        var merged = LoadSettings();
+        foreach (var setting in settings) merged[setting.Key] = setting.Value;
         // UTF-8 without a byte order mark keeps a non-ASCII disc path intact.
-        File.WriteAllText(Private("launcher.json"), new JavaScriptSerializer().Serialize(settings));
+        File.WriteAllText(Private("launcher.json"), new JavaScriptSerializer().Serialize(merged));
     }
 
     public static int Int(Dictionary<string, object> s, string key, int fallback)
@@ -548,7 +551,7 @@ partial class LauncherForm : Form
             new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, screen shape, display mode and the renderer",
                 Rows = PageRows(resolution, msaa, smaa, screen, displayModeRow, renderer) },
             new Page { Name = "AUDIO", Info = "Sets the master volume", Rows = PageRows(volume) },
-            new Page { Name = "GAMEPLAY", Info = "Chooses the free camera and the DOAXBV swimsuits",
+            new Page { Name = "GAMEPLAY", Info = "In game, F4 (pad: hold Back, press Start) opens PC Settings",
                 Rows = PageRows(freeCamera, swimsuits, startFavorite, chooseDisc) },
             new Page { Name = "UPDATE", Info = UpdateStatus(), Rows = PageRows(updateRow, checkAtStart) },
         };
