@@ -37,9 +37,9 @@ const int kVolumes[] = {100, 75, 50, 25, 0};
 
 // Tab names are short: all five must fit the 320-pixel panel.
 // Every item before CHOOSE_ISO is a setting with choices; the rest are buttons, so they come last and have no choice count.
-enum Item { RESOLUTION, MSAA, VOLUME, WIDESCREEN, DISPLAY_MODE, FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
+enum Item { RESOLUTION, MSAA, VOLUME, WIDESCREEN, DISPLAY_MODE, WATER, FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
             CHOOSE_ISO, CHOOSE_FOLDER, BUILD, UPDATE, PLAY, ITEM_COUNT };
-const char *kLabels[] = {"RESOLUTION", "MSAA", "VOLUME", "SCREEN", "DISPLAY MODE", "FREE CAMERA", "SWIMSUITS", "START IN FAVORITE", "CHECK AT START",
+const char *kLabels[] = {"RESOLUTION", "MSAA", "VOLUME", "SCREEN", "DISPLAY MODE", "WATER", "FREE CAMERA", "SWIMSUITS", "START IN FAVORITE", "CHECK AT START",
                          "MOVIES", "VERSION", "DISC ISO", "DISC FOLDER", "BUILD", "UPDATE", "START GAME"};
 // Each row's information line; the panel shows two lines of it.
 const char *kRowInfo[] = {"Sets the render resolution. 480p opens in a window",
@@ -47,6 +47,7 @@ const char *kRowInfo[] = {"Sets the render resolution. 480p opens in a window",
                           "Sets the master volume",
                           "Wider 3D view. The HUD and menus stay 4:3",
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
+                          "The beach and the forest stream. Original is the Xbox game's look",
                           "In game, F1 or a right-stick click flies the camera; P freezes",
                           "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite",
                           "Each fighter starts in her first favorite (L3 + X / B)",
@@ -64,14 +65,14 @@ static_assert(std::size(kRowInfo) == ITEM_COUNT, "kRowInfo needs one line per It
 // How many values each setting steps through, before the buttons.
 const int kCounts[] = {static_cast<int>(std::size(kHeights)), static_cast<int>(std::size(kSamples)),
     static_cast<int>(std::size(kVolumes)), static_cast<int>(std::size(kScreens)), static_cast<int>(std::size(kDisplayModes)),
-    2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2,
     0}; // VERSION: count() gives the installed versions
 static_assert(std::size(kCounts) == CHOOSE_ISO, "kCounts needs one count per setting");
 
 struct Page { const char *name, *info; std::vector<int> rows; };
 const Page kPages[] = {
     {"GAME", "Starts the game, or builds it from your own DOA3 disc", {PLAY, VERSION, CHOOSE_ISO, CHOOSE_FOLDER, MOVIES, BUILD}},
-    {"VIDEO", "Sets resolution, anti-aliasing, screen shape and display mode", {RESOLUTION, MSAA, WIDESCREEN, DISPLAY_MODE}},
+    {"VIDEO", "Sets resolution, anti-aliasing, screen shape and display mode", {RESOLUTION, MSAA, WIDESCREEN, DISPLAY_MODE, WATER}},
     {"AUDIO", "Sets the master volume", {VOLUME}},
     {"GAMEPLAY", "Swimsuits need your DOAXBV disc: an .iso in private/ or doaxbv-path.txt",
      {FREE_CAMERA, SWIMSUITS, START_FAVORITE}},
@@ -89,6 +90,7 @@ struct Settings {
     int volume = 100;
     std::string screen = "4:3";
     std::string display_mode = "auto"; // the launcher's Display Mode row
+    bool enhanced_water = true; // false keeps the game's own beach and stream
     bool free_camera = false;  // F1, ` or the right stick's click takes the camera
     bool swimsuits = true;   // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
     bool start_favorite = false;
@@ -208,6 +210,7 @@ Settings loadSettings(const std::string &path)
     // Only its four values are saved back; anything else is auto.
     if (settings.display_mode != "windowed" && settings.display_mode != "borderless" &&
         settings.display_mode != "fullscreen") settings.display_mode = "auto";
+    if (jsonValue(text, "enhanced_water", value)) settings.enhanced_water = value != "false";
     if (jsonValue(text, "free_camera", value)) settings.free_camera = value == "true";
     if (jsonValue(text, "swimsuits", value)) settings.swimsuits = value != "false";
     if (jsonValue(text, "swimsuit_start_favorite", value)) settings.start_favorite = value == "true";
@@ -224,6 +227,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
          << ",\n  \"smaa\": false,\n  \"volume\": " << settings.volume
          << ",\n  \"screen\": \"" << settings.screen << '"'
          << ",\n  \"display_mode\": \"" << settings.display_mode << '"'
+         << ",\n  \"enhanced_water\": " << (settings.enhanced_water ? "true" : "false")
          << ",\n  \"free_camera\": " << (settings.free_camera ? "true" : "false")
          << ",\n  \"swimsuits\": " << (settings.swimsuits ? "true" : "false")
          << ",\n  \"swimsuit_start_favorite\": " << (settings.start_favorite ? "true" : "false")
@@ -356,6 +360,7 @@ struct Launcher {
         case VOLUME: return kVolumes[choice[item]] == 0 ? "MUTE" : std::to_string(kVolumes[choice[item]]) + "%";
         case WIDESCREEN: return kScreens[choice[item]];
         case DISPLAY_MODE: return kDisplayModes[choice[item]];
+        case WATER: return choice[item] ? "ENHANCED" : "ORIGINAL";
         case VERSION: return versions.empty() ? "NONE" : upper(versions[choice[item]].name);
         case CHOOSE_ISO:
         case CHOOSE_FOLDER: return "CHOOSE";
@@ -950,6 +955,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < static_cast<int>(std::size(kDisplayModes)); ++i) {
         if (settings.display_mode == lower(kDisplayModes[i])) launcher.choice[DISPLAY_MODE] = i;
     }
+    launcher.choice[WATER] = settings.enhanced_water ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
     launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
     launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
@@ -1087,6 +1093,7 @@ int main(int argc, char **argv)
                 ? std::to_string(std::min(mode->w, mode->h * 4)) + ":" + std::to_string(mode->h)
                 : "64:27";
         }
+        settings.enhanced_water = launcher.choice[WATER] != 0;
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
         settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
         settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
