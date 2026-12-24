@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.6 — 2026-12-24
+
+Fixes Iron Hell's lighting and builds DOA3++ from the mod's own files.
+
+### Fixed
+
+- **Iron Hell's lighting** (#203, #205). The fighters flashed between flat
+  white and dark as the stage's searchlights moved. They now keep the stage's
+  light and brighten while a beam is on them. Spot lights were not modelled,
+  so every draw they reached lost its lighting. Some neon signs on DOATEC Hong
+  Kong's street no longer turn pale green while they fade.
+- **DOA3++ stopping on a black screen** (#204). A folder with only the mod's
+  files built without error, then hung on the first missing movie. The build
+  now takes the missing files from an installed Japan 3.1. Without one, or with
+  any other incomplete disc folder, it stops and names what is missing.
+
 ## 0.8.5 — 2026-12-24
 
 Fixes the music that stopped in 0.8.3. There is no 0.8.4 release.
