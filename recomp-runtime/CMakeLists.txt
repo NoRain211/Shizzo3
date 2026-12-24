@@ -1086,6 +1086,8 @@ add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
 # The selects: Versus against the CPU, random CPU costumes (Japan and USA
 # calling conventions), Stage Select's Random default and remembered picks.
 add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
+add_executable(recomp_vs_cpu_jp_test vs_cpu.c vs_cpu_test.c)
+target_compile_definitions(recomp_vs_cpu_jp_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 target_compile_definitions(recomp_cpu_costume_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
 add_executable(recomp_cpu_costume_usa_test cpu_costume.c cpu_costume_test.c)
@@ -1161,6 +1163,7 @@ add_executable(recomp_menu_categories_test menu_categories.c menu_categories_tes
 add_test(NAME recomp-runtime-menu-categories COMMAND recomp_menu_categories_test)
 add_test(NAME recomp-runtime-overlay-text COMMAND recomp_overlay_text_test)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
+add_test(NAME recomp-runtime-vs-cpu-jp COMMAND recomp_vs_cpu_jp_test)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
 add_test(NAME recomp-runtime-cpu-costume-usa COMMAND recomp_cpu_costume_usa_test)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)

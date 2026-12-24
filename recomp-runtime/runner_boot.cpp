@@ -14,6 +14,7 @@ extern "C" {
 #include "cpu_costume.h"
 #include "select_memory.h"
 #include "stage_select.h"
+#include "vs_cpu.h"
 #include "input_host_win32.h"
 #include "jukebox.h"
 #include "perf_overlay.h"
@@ -265,10 +266,11 @@ void bootGuest()
         recomp_ko_replay_install(recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
             bootConfig.deterministic)
             ? recomp_ko_replay_switch : nullptr);
-    /* Random CPU costumes, Stage Select's Random default and remembered picks
-       stay off online and in input logs, where every run must pick alike. */
+    /* Versus against the CPU, random CPU costumes, Stage Select's Random
+       default and remembered picks stay off online and in input logs, where every run must pick alike. */
     const bool fixedPicks = recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
         bootConfig.deterministic;
+    recomp_vs_cpu_install(fixedPicks);
     recomp_cpu_costume_install(fixedPicks);
     recomp_stage_select_install(fixedPicks);
     recomp_select_memory_install("private/last-picks.json", fixedPicks);

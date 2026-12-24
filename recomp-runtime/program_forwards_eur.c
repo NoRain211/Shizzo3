@@ -21,6 +21,7 @@
 #include "cpu_costume.h"
 #include "select_memory.h"
 #include "stage_select.h"
+#include "vs_cpu.h"
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -150,6 +151,29 @@ void sub_00191110(void)
    field of view in first (free_camera_adapter.c). */
 extern void sub_000276F0_gen(void);
 void sub_000276F0(void) { recomp_free_camera_build(sub_000276F0_gen); }
+
+/* Versus against the CPU with one controller (vs_cpu.c): the main menu's mode
+   slots (0x000D6CF0), the Normal/Tag screen's input (0x000D9450) and help
+   (0x000CE800), the match hand-off (0x000D5520), the fight's stage label
+   (0x00055BB0) and state dispatcher (0x00072D90: the battle start, match end
+   and round end), the result menu's choice (0x00089150) and AGAIN's re-roll of
+   Random picks (0x000D5DF0). */
+extern void sub_000D6CF0_gen(void);
+void sub_000D6CF0(void) { recomp_vs_cpu_slots(sub_000D6CF0_gen); }
+extern void sub_000D9450_gen(void);
+void sub_000D9450(void) { recomp_vs_cpu_battle_type(sub_000D9450_gen); }
+extern void sub_000CE800_gen(void);
+void sub_000CE800(void) { recomp_vs_cpu_banner(sub_000CE800_gen); }
+extern void sub_000D5520_gen(void);
+void sub_000D5520(void) { recomp_vs_cpu_handoff(sub_000D5520_gen); }
+extern void sub_00055BB0_gen(void);
+void sub_00055BB0(void) { recomp_vs_cpu_versus(sub_00055BB0_gen); }
+extern void sub_00072D90_gen(void);
+void sub_00072D90(void) { recomp_vs_cpu_fight_state(sub_00072D90_gen); }
+extern void sub_00089150_gen(void);
+void sub_00089150(void) { recomp_vs_cpu_rematch(sub_00089150_gen); }
+extern void sub_000D5DF0_gen(void);
+void sub_000D5DF0(void) { recomp_vs_cpu_rematch_picks(sub_000D5DF0_gen); }
 
 /* The CPU opponent's costume pick, cdecl (select slot, opponent index):
    RECOMP_CPU_RANDOM_COSTUME=1 turns its default picks random (cpu_costume.c). */

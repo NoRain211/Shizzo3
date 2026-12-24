@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vs_cpu.h"
+#include "doa3_build.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,10 +22,17 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 }
 
 enum {
-    SLOTS = 0x008613a8u, PADS = 0x005e5ed0u, GAME_MODE = 0x0047e723u, BATTLE_MODE = 0x0048a528u,
-    PLAYERS = 0x0047e764u, DIFFICULTY = 0x00479d24u, STORY_DIFFICULTY = 0x00484d78u,
-    PICKS = 0x00484c34u, COSTUMES = 0x0048a2f0u, FIGHTER = 0x00484c49u, REMATCH = 0x0048a490u,
-    HUMAN_SIDES = 0x00488984u, RANDOM_FLAGS = 0x0048a5c0u,
+    SLOTS = DOA3(0x008613a8u, 0x009b7c88u, 0x00972ce8u), PADS = DOA3(0x005e5ed0u, 0x0073c8c8u, 0x006f7928u),
+    GAME_MODE = DOA3(0x0047e723u, 0x00596a33u, 0x00597473u), BATTLE_MODE = DOA3(0x0048a528u, 0x005a2858u, 0x005a3298u),
+    PLAYERS = DOA3(0x0047e764u, 0x00596a74u, 0x005974b4u), DIFFICULTY = DOA3(0x00479d24u, 0x00591fa4u, 0x005929e4u),
+    STORY_DIFFICULTY = DOA3(0x00484d78u, 0x0059d088u, 0x0059dac8u),
+    PICKS = DOA3(0x00484c34u, 0x0059cf44u, 0x0059d984u), COSTUMES = DOA3(0x0048a2f0u, 0x005a2620u, 0x005a3060u),
+    FIGHTER = DOA3(0x00484c49u, 0x0059cf59u, 0x0059d999u), REMATCH = DOA3(0x0048a490u, 0x005a27c0u, 0x005a3200u),
+    HUMAN_SIDES = DOA3(0x00488984u, 0x005a0cbcu, 0x005a16fcu), OWNER = DOA3(0x0048899fu, 0x005a0cd7u, 0x005a1717u),
+    SIDE_MODES = DOA3(0x0048a2a4u, 0x005a25d4u, 0x005a3014u), FRONT_END = DOA3(0x008610e0u, 0x009b79c0u, 0x00972a20u),
+    FIGHT_STATE = DOA3(0x004a0474u, 0x005b1424u, 0x005b1e64u),
+    RANDOM_FLAGS = 0x00001000u, /* read by the stand-in only */
+    STACK = 0x00002000u,
     MENU = 0x00861000u, MODE = MENU + 0x1d8u, TAG = MENU + 0x1e5u, SCREEN_STATE = MENU + 0x124u,
 };
 
@@ -85,9 +93,21 @@ int main(void)
 {
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
     if (recomp_fast_ram == NULL) return 1;
+    /* The context: ESI, and stack argument 1 for Japan's and Europe's input. */
     recomp_runtime.registers.esi = MENU;
+    recomp_runtime.registers.esp = STACK;
+    *u(STACK + 4u) = MENU;
 
-    expect("usa addresses", recomp_vs_cpu_available());
+    /* Online, retail Versus: one pad stays shut out. */
+    recomp_vs_cpu_install(true);
+    *u(PADS) = 1u;
+    *u(MODE) = 5u;
+    recomp_vs_cpu_slots(slots);
+    recomp_vs_cpu_battle_type(input);
+    expect("online", !recomp_vs_cpu_available() && *u(SLOTS + 20u) == 0u && input_mode == 5u && *w(SCREEN_STATE) == 0u);
+    slot_calls = 0u;
+    recomp_vs_cpu_install(false);
+    expect("installed", recomp_vs_cpu_available());
 
     /* The slot: Versus opens with one pad. */
     *u(PADS) = 1u;
@@ -129,6 +149,25 @@ int main(void)
     recomp_vs_cpu_start(start);
     expect("start picks", start_pick == 5u && start_costume == 1u && *b(PICKS + 5u) == 5u && seen_players == 1u);
 
+    /* A demo fight after QUIT keeps its own fighters. */
+    *b(BATTLE_MODE) = 0u;
+    *b(PLAYERS) = 4u;
+    *b(FIGHTER + 0x68u) = 2u;
+    recomp_vs_cpu_start(start);
+    expect("demo picks", start_pick == 2u && seen_players == 4u);
+    *b(BATTLE_MODE) = 4u;
+    *b(PLAYERS) = 0u;
+
+    /* Japan's and Europe's dispatcher: the start, match end and round end run
+       as Versus, the states between (the fight itself) as they are. */
+    for (uint32_t state = 0u; state < 7u; ++state) {
+        *u(FIGHT_STATE) = state;
+        *b(FIGHTER + 0x68u) = 2u;
+        recomp_vs_cpu_fight_state(start);
+        expect("dispatcher players", seen_players == (state == 2u || state == 4u || state == 5u) && *b(PLAYERS) == 0u);
+        expect("dispatcher picks", start_pick == (state == 5u ? 5u : 2u));
+    }
+
     /* AGAIN: the CPU's fixed pick stays, the human's Random pick cycles, and
        the battle start loads the re-rolled picks. */
     *b(HUMAN_SIDES) = 1u;
@@ -146,10 +185,10 @@ int main(void)
        hand-off makes a Versus fight again. */
     *b(REMATCH) = 2u;
     *b(FIGHTER - 1u) = 1u;
-    *b(0x0048899fu) = 1u;
+    *b(OWNER) = 1u;
     *u(MODE) = 5u;
     recomp_vs_cpu_rematch(banner);
-    expect("rematch select", *b(0x0048899fu) == 0u && *b(0x0048a2a4u) == 7u && *u(0x008610e0u + 0x1d8u) == 6u);
+    expect("rematch select", *b(OWNER) == 0u && *b(SIDE_MODES) == 7u && *u(FRONT_END + 0x1d8u) == 6u);
     *b(GAME_MODE) = 7u; /* as the front end's entry sets it from the owner's side */
     recomp_vs_cpu_handoff(hand_off);
     expect("rematch fight", hand_mode == 7u && *b(GAME_MODE) == 4u);

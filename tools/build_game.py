@@ -43,7 +43,7 @@ VERSIONS = {
     "469cb086048020d04fbc45b05fd5c470b479f06013d77d736c0ea11df5de85df": dict(
         name="Japan 3.1", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, suffix="-jp",
         movies=19,
-        program="fd04caf4737265442212c1f46b584b53c75bc79563f819881a819d210b7211ea", ebp=0),
+        program="8483d12fea25510bbfb9a4b0175c2fa01e39a89a451994fad71b6efa401d82d2", ebp=0),
     "e523dd15d0765899a43a1824c023e0219d129e9a8b41e8213e4e645755d2bfa3": dict(
         name="USA 3.0", recipe="doa3", forwards="program_forwards.c", jp=False, eur=False, suffix="",
         movies=18,
