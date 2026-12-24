@@ -858,6 +858,8 @@ if(RECOMP_PROGRAM_DIR)
         game_state.c
         game_storage.cpp
         netplay_menu.cpp
+        settings_file.cpp
+        pc_settings.cpp
         netplay_menu_room.cpp
         netplay_menu_find.cpp
         overlay.c
@@ -970,7 +972,8 @@ if(RECOMP_PROGRAM_DIR)
     # Settings launcher for launcher.sh. SteamOS has no compiler, so it is built
     # beside the runner rather than on first use like the macOS launcher.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(recomp_launcher ../tools/launcher_sdl.cpp)
+        add_executable(recomp_launcher ../tools/launcher_sdl.cpp settings_file.cpp)
+        target_include_directories(recomp_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         recomp_use_sdl3(recomp_launcher)
     endif()
 endif()
@@ -1394,6 +1397,8 @@ add_test(NAME recomp-runtime-netplay-lobby COMMAND recomp_netplay_lobby_test)
 add_executable(recomp_netplay_settings_test netplay_settings_test.cpp)
 target_link_libraries(recomp_netplay_settings_test PRIVATE recomp_netplay)
 add_test(NAME recomp-runtime-netplay-settings COMMAND recomp_netplay_settings_test)
+add_executable(recomp_pc_settings_test pc_settings_test.cpp pc_settings.cpp settings_file.cpp)
+add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
 add_executable(recomp_netplay_profile_test netplay_profile_test.cpp)
 target_link_libraries(recomp_netplay_profile_test PRIVATE recomp_netplay)
 add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test)
