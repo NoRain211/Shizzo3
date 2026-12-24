@@ -142,6 +142,9 @@ typedef enum RecompInputHostKey {
     /* The free camera's roll keys (free_camera_adapter.c). */
     RECOMP_INPUT_HOST_KEY_LEFT_BRACKET,
     RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET,
+    /* PC Settings (pc_settings_menu.cpp). */
+    RECOMP_INPUT_HOST_KEY_F4,
+    RECOMP_INPUT_HOST_KEY_ESCAPE,
     RECOMP_INPUT_HOST_KEY_COUNT
 } RecompInputHostKey;
 
@@ -151,6 +154,10 @@ bool recomp_input_host_key(RecompInputHostKey key);
    on outside the window), with the pointer's motion in pixels since the last
    call; zero on the call that starts a drag. */
 bool recomp_input_host_mouse_drag(float *dx, float *dy);
+/* The pointer in the game window's client area, that area's size and whether
+   the main button is down. False while the window does not have the keyboard
+   or the pointer is outside it. */
+bool recomp_input_host_pointer(float *x, float *y, float *width, float *height, bool *down);
 
 #ifdef __cplusplus
 }

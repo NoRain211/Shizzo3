@@ -14,6 +14,7 @@
 #include "suit_legs.h"
 #include "suit_skirt.h"
 #include "suit_chain.h"
+#include "pc_settings_menu.h"
 #include "runtime.h"
 
 #include <SDL3/SDL.h>
@@ -975,7 +976,7 @@ static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
     pad_state[port].y = g->analog_buttons[RECOMP_INPUT_ANALOG_Y] != 0u;
     pad_state[port].b = g->analog_buttons[RECOMP_INPUT_ANALOG_B] != 0u;
     const bool l3 = (g->buttons & 0x0040u) != 0;             /* stick clicks */
-    if (l3 && !pad_state[port].l3) pad_state[port].open = !pad_state[port].open;
+    if (l3 && !pad_state[port].l3 && !recomp_pc_settings_menu_open()) pad_state[port].open = !pad_state[port].open;
     pad_state[port].l3 = l3;
     pad_state[port].r3 = (g->buttons & 0x0080u) != 0;
     return pad_state[port].open;

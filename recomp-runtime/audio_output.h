@@ -21,6 +21,9 @@ void recomp_audio_output_shutdown(void);
 void recomp_audio_output_reset_voice(uint32_t slot);
 /* Nonzero while a device is open. */
 int recomp_audio_output_enabled(void);
+/* Replaces RECOMP_AUDIO_GAIN's gain while the game runs; zero when no device is
+   open, as after a start at gain 0. */
+int recomp_audio_output_set_gain(float gain);
 
 /* Copies PCM before returning; never retains a guest-memory pointer.
    Slots: below RECOMP_AUDIO_OUTPUT_SLOTS. PCM: 1000..200000 Hz, mono/stereo, unsigned 8 bit, signed

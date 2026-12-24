@@ -8,6 +8,8 @@
 // and a panel on the left with the page tabs, the chosen page's rows and their
 // information. Gamepad, keyboard, mouse and touch all work, so it runs from
 // Steam Game Mode. Exits 1 when closed without Play.
+#include "settings_file.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -59,7 +61,7 @@ const char *kRowInfo[] = {"Sets the render resolution. 480p opens in a window",
                           "", // the build status
                           "Builds the game from your own DOA3 disc; takes 10-20 minutes",
                           "Checks GitHub for a newer release and installs it",
-                          "Saves these settings and starts the game"};
+                          "Starts the game. There, F4 or Back + Start opens PC Settings"};
 static_assert(std::size(kLabels) == ITEM_COUNT, "kLabels needs one label per Item");
 static_assert(std::size(kRowInfo) == ITEM_COUNT, "kRowInfo needs one line per Item");
 
@@ -225,20 +227,28 @@ Settings loadSettings(const std::string &path)
 
 bool saveSettings(const std::string &path, const Settings &settings)
 {
-    std::ofstream file(path, std::ios::trunc);
-    file << "{\n  \"height\": " << settings.height << ",\n  \"msaa\": " << settings.msaa
-         << ",\n  \"smaa\": false,\n  \"volume\": " << settings.volume
-         << ",\n  \"screen\": \"" << settings.screen << '"'
-         << ",\n  \"stretch_hud\": " << (settings.stretch_hud ? "true" : "false")
-         << ",\n  \"display_mode\": \"" << settings.display_mode << '"'
-         << ",\n  \"enhanced_water\": " << (settings.enhanced_water ? "true" : "false")
-         << ",\n  \"free_camera\": " << (settings.free_camera ? "true" : "false")
-         << ",\n  \"swimsuits\": " << (settings.swimsuits ? "true" : "false")
-         << ",\n  \"swimsuit_start_favorite\": " << (settings.start_favorite ? "true" : "false")
-         << ",\n  \"movies\": " << (settings.movies ? "true" : "false")
-         << ",\n  \"check_updates\": " << (settings.check_updates ? "true" : "false")
-         << ",\n  \"version\": \"" << settings.version << "\"\n}\n";
-    return static_cast<bool>(file);
+    // Keys without a row here, such as the game's own PC Settings page saves, stay as they are.
+    std::string text;
+    RecompSettingsEntries entries;
+    if (recomp_settings_read(path, &text)) recomp_settings_parse(text, &entries);
+    const auto put = [&](const char *key, const std::string &value) { recomp_settings_put(&entries, key, value); };
+    const auto flag = [&](const char *key, bool on) { put(key, on ? "true" : "false"); };
+    const auto quoted = [&](const char *key, const std::string &value) { put(key, '"' + value + '"'); };
+    put("height", std::to_string(settings.height));
+    put("msaa", std::to_string(settings.msaa));
+    flag("smaa", false);
+    put("volume", std::to_string(settings.volume));
+    quoted("screen", settings.screen);
+    flag("stretch_hud", settings.stretch_hud);
+    quoted("display_mode", settings.display_mode);
+    flag("enhanced_water", settings.enhanced_water);
+    flag("free_camera", settings.free_camera);
+    flag("swimsuits", settings.swimsuits);
+    flag("swimsuit_start_favorite", settings.start_favorite);
+    flag("movies", settings.movies);
+    flag("check_updates", settings.check_updates);
+    quoted("version", settings.version);
+    return recomp_settings_write(path, entries);
 }
 
 template <size_t N>

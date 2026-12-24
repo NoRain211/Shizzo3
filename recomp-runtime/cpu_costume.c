@@ -150,6 +150,7 @@ void recomp_cpu_costume_pick(void (*original)(void))
 void recomp_cpu_costume_install(bool online)
 {
     const char *value = getenv("RECOMP_CPU_RANDOM_COSTUME");
+    enabled = false;
     if (value == NULL || strcmp(value, "1") != 0) return;
     if (online) {
         fprintf(stderr, "recomp cpu costumes: off for this session\n");

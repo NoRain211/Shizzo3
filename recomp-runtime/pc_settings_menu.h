@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DOA3_RECOMP_PC_SETTINGS_MENU_H
+#define DOA3_RECOMP_PC_SETTINGS_MENU_H
+
+#include "input_model.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* PC Settings, drawn by the runner over the game: F4, or Start with Back
+   held, opens it from any menu or fight. It works on
+   launcher.json's settings (pc_settings.h). While it is open the game reads
+   idle pads, and an offline fight's scene is frozen (scene_freeze_adapter.h). */
+
+typedef enum RecompPcSettingsMode {
+    RECOMP_PC_SETTINGS_OFFLINE,
+    RECOMP_PC_SETTINGS_ONLINE, /* only this PC's own settings, and the game runs on */
+    RECOMP_PC_SETTINGS_OFF,    /* input logs and SyncTest: the page never opens */
+} RecompPcSettingsMode;
+
+/* Call at each boot. sample_pads samples every port through the runner's
+   filters, for a frozen scene, whose game stops polling. */
+void recomp_pc_settings_menu_install(RecompPcSettingsMode mode, void (*sample_pads)(void));
+/* Sees each sampled pad; while the page is open, and until the pad is let go
+   after it closes, the game gets an idle pad. */
+void recomp_pc_settings_menu_filter(uint32_t port, RecompInputGamepad *pad);
+bool recomp_pc_settings_menu_open(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

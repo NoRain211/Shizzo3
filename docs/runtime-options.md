@@ -50,7 +50,7 @@ The launcher does not set this one:
 
 ### Select screens
 
-The launchers do not set these yet. All three stay off online, in SyncTest
+All three stay off online, in SyncTest
 and in input logs, where every run must pick alike
 ([select map](doa3-select.md#host-hooks)).
 
@@ -59,6 +59,27 @@ and in input logs, where every run must pick alike
 | `RECOMP_CPU_RANDOM_COSTUME` | `1` dresses CPU opponents in Story, Time Attack and Survival (single and tag) in a random costume from those the select screen offers, where the game would give their default one; Story's special picks stay. |
 | `RECOMP_RANDOM_STAGE_DEFAULT` | On by default: a fresh Stage Select opens on Random in every mode. `0` keeps the game's third row. |
 | `RECOMP_REMEMBER_PICKS` | `1` starts each pad's Character Select on the character and costume row it last confirmed, and Stage Select on the last stage confirmed (not Random), kept in `private/last-picks.json`. A character still locked, or a costume row not earned, keeps the game's default. |
+
+### PC Settings page
+
+F4, or Back held with Start, opens it in the game (`recomp-runtime/pc_settings_menu.cpp`).
+Its settings are one table in `recomp-runtime/pc_settings.cpp`: a row's page,
+label, `private/launcher.json` key, variable and choices, whether online play
+hides it, and how it applies while the game runs. A new setting is one row
+there; `Apply::NextStart` needs no other code.
+
+The runner reads `private/launcher.json` when it starts and sets the variables
+of the keys no launcher passes on, unless the variable is set already:
+`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3),
+`randomCpuCostumes`, `randomStageDefault`, `rememberPicks`, `koReplay`
+(`original`, `dynamic`), `titleCategories`, `comboDamage`, `criticalStun`,
+`lifeBarColour`, `lifeBarCustom`, `frameData`, `frameMeter`, `holdFeedback`
+and `skillInfo`. So a variable set by hand wins over the file.
+
+The page writes only the keys it changed and keeps the rest; it leaves a file
+it cannot parse alone and says so. It never opens in a replay, an input log or
+SyncTest. While it can open, the game gets a pad's Back press 12 input samples late,
+so Back + Start does not also act in the game.
 
 ## Test harness
 

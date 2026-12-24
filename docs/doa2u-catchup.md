@@ -152,7 +152,7 @@ These DOA2U features hook game-specific memory addresses or menus that differ
 across DOA3 USA 3.0, JP 3.1, and EUR 3.2 (Ghidra MCP was offline during this
 audit and is required before hooking):
 
-- **PC Settings in-game page (`#323` menu half, `#380` Quick Settings, `#381`, `#409`, `#419`, `#489`, `#493`)**: Host settings model is portable, but injecting the page into DOA3's Options/Sparring pause menus needs per-region menu hooks (or a runner-drawn overlay modelled on `netplay_menu.cpp`).
+- **PC Settings in-game page (`#323` menu half, `#380` Quick Settings, `#381`, `#409`, `#419`, `#489`, `#493`)**: Done as a runner-drawn overlay on F4 or Back + Start (`recomp-runtime/pc_settings_menu.cpp`, [runtime options](runtime-options.md#pc-settings-page)). An entry in DOA3's own Options or pause menus still needs per-region menu hooks.
 - **Free-camera fight-mode gating (`#495`) & near-clip offset (`#488` object write)**: Needs DOA3 fight-mode global and camera near-plane struct offset.
 - **VS CPU rematch random re-roll (`#480`)**: Needs DOA3 `REMATCH_PICKS` equivalent on top of `#172`.
 - **Stage/Select memory & random stage default (`#378`/`#440`, `#474`, `#393`)**: Needs DOA3 select cursor and stage-select hooks.
