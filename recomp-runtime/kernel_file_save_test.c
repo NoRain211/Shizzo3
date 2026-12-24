@@ -181,12 +181,13 @@ static void test_music_slots(const char *root, int *passed)
     /* Entries of 1 and 3 sectors: the file is 10240 bytes, its slots 14336. */
     static uint8_t afs[10240] = {'A', 'F', 'S', 0, 2, 0, 0, 0,
         0x00, 0x08, 0, 0, 100, 0, 0, 0, 0x00, 0x10, 0, 0, 0x00, 0x18, 0, 0};
-    const char *const names[2] = {"bgm.afs", ".recomp-storage\\partition5\\bgm.afs"};
+    /* fopen, here and in afs_slots.c, takes only forward slashes off Windows. */
+    const char *const names[2] = {"bgm.afs", ".recomp-storage/partition5/bgm.afs"};
     char copies[2][MAX_PATH];
     uint32_t handle;
     memset(afs + 4096, 'b', 6144u);
     for (unsigned i = 0u; i < 2u; ++i) {
-        snprintf(copies[i], sizeof copies[i], "%s\\%s", root, names[i]);
+        snprintf(copies[i], sizeof copies[i], "%s/%s", root, names[i]);
         FILE *file = fopen(copies[i], "wb");
         *passed &= expect("write music archive", file != NULL && fwrite(afs, 1u, sizeof afs, file) == sizeof afs);
         if (file != NULL) fclose(file);
