@@ -51,12 +51,12 @@ VERSIONS = {
     "2d1b63b072fdefcd97174afeb28a111ce9443633f3f2a12122a8dea3fca037ab": dict(
         name="Europe 3.2", recipe="doa3-eur", forwards="program_forwards_eur.c", jp=True, eur=True,
         suffix="-eur", movies=19,
-        program="96b5ace2180deecdbfa785e8790bd72ffabf121c7435c592f2f52f187c3a8a46", ebp=0),
+        program="e31e67b9b4fd39b928f059d7700a852806a2d254b7eedee28edcc341ac85457a", ebp=0),
     # DOA3++ is a mod of the Japan XBE with the same layout, saving under its own title ID.
     "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60": dict(
         name="DOA3++ 1.49", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
         suffix="-pp", title="54430000", movies=19,
-        program="e06cff941b7c4146b2ebdc900c73875a8fbc5451f8af42cfe0d74f8a0ff6e96d", ebp=0),
+        program="bfd922ceb70c45f59493a659dec4279f55cb3e79c7783adda572b2606ca8ff8f", ebp=0),
 }
 # Core files every full DOA3 disc holds beside its .sfd movies and .aix audio.
 REQUIRED_DISC_FILES = ("loadfile.afs", "bgm.afs", "voice.afs", "dsstdfx.bin")
