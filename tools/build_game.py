@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build the DOA3 runner from a user-owned ISO or extracted disc folder."""
 import argparse
+import filecmp
 import gzip
 import hashlib
 import http.client
@@ -41,19 +42,24 @@ WINDOWS_TOOLS = [
 VERSIONS = {
     "469cb086048020d04fbc45b05fd5c470b479f06013d77d736c0ea11df5de85df": dict(
         name="Japan 3.1", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, suffix="-jp",
+        movies=19,
         program="fd04caf4737265442212c1f46b584b53c75bc79563f819881a819d210b7211ea", ebp=0),
     "e523dd15d0765899a43a1824c023e0219d129e9a8b41e8213e4e645755d2bfa3": dict(
         name="USA 3.0", recipe="doa3", forwards="program_forwards.c", jp=False, eur=False, suffix="",
+        movies=18,
         program="17cfedf80ca1ec8a82e94ebc28d11d09cbb7b4c8eebdcc518f4cfb34d54c367c", ebp=0),
     "2d1b63b072fdefcd97174afeb28a111ce9443633f3f2a12122a8dea3fca037ab": dict(
         name="Europe 3.2", recipe="doa3-eur", forwards="program_forwards_eur.c", jp=True, eur=True,
-        suffix="-eur", program="96b5ace2180deecdbfa785e8790bd72ffabf121c7435c592f2f52f187c3a8a46", ebp=0),
+        suffix="-eur", movies=19,
+        program="96b5ace2180deecdbfa785e8790bd72ffabf121c7435c592f2f52f187c3a8a46", ebp=0),
     # DOA3++ is a mod of the Japan XBE with the same layout, saving under its own title ID.
     "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60": dict(
         name="DOA3++ 1.49", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
-        suffix="-pp", title="54430000",
+        suffix="-pp", title="54430000", movies=19,
         program="e06cff941b7c4146b2ebdc900c73875a8fbc5451f8af42cfe0d74f8a0ff6e96d", ebp=0),
 }
+# Core files every full DOA3 disc holds beside its .sfd movies and .aix audio.
+REQUIRED_DISC_FILES = ("loadfile.afs", "bgm.afs", "voice.afs", "dsstdfx.bin")
 # A movie cut to its stream and audio header sectors holds no picture, so the
 # game's player ends it at once. A missing movie file stalls the game instead.
 MOVIE_STUB = 0x2000
@@ -298,21 +304,90 @@ def find_disc(source, movies=True, extractor=None):
     return imported / "disc"
 
 
-def prepare_play_disc(disc, movies, name="play-disc"):
+def disc_files(folder):
+    """Map casefolded relative paths to (relative, Path), skipping .recomp-storage."""
+    found = {}
+    for file in sorted(folder.rglob("*")):
+        relative = file.relative_to(folder)
+        if file.is_file() and relative.parts[0].casefold() != ".recomp-storage":
+            found[relative.as_posix().casefold()] = (relative, file)
+    return found
+
+
+def japan_base_disc():
+    """An installed or extracted Japan 3.1 disc folder to fill missing DOA3++ files."""
+    for path in (ROOT / "private" / "play-disc-jp", ROOT / "private" / "imported-disc-jp" / "disc"):
+        if path.is_dir():
+            return path
+    return None
+
+
+def check_disc_files(disc, version, movies=True, base=None):
+    """Verify required disc files exist, filling missing DOA3++ files from base.
+
+    Returns the list of (relative, Path) files taken from base. Raises ValueError
+    when required files are missing or base only holds stubbed movies.
+    """
+    primary = disc_files(disc)
+    filled = {}
+    if base is not None and base.resolve() != disc.resolve():
+        for key, entry in disc_files(base).items():
+            if key not in primary:
+                filled[key] = entry
+    if movies:
+        cut = sorted(rel.as_posix() for rel, path in filled.values()
+                     if path.suffix.casefold() == ".sfd" and path.stat().st_size == MOVIE_STUB)
+        if cut:
+            raise ValueError(
+                f"private/{base.relative_to(ROOT / 'private').as_posix()} has movies cut; "
+                "build DOA3++ with --no-movies or apply the mod over a full Japan 3.1 disc folder")
+    combined = {**filled, **primary}
+    missing = [name for name in REQUIRED_DISC_FILES if name not in combined]
+    need_movies = version.get("movies", 0)
+    have_movies = sum(1 for key in combined if key.endswith(".sfd"))
+    if have_movies < need_movies:
+        missing.append(f"{need_movies - have_movies} .sfd movie file(s) (have {have_movies}, need {need_movies})")
+    if not any(key.endswith(".aix") for key in combined):
+        missing.append("an .aix audio file")
+    if missing:
+        detail = ", ".join(missing)
+        if version.get("pp"):
+            raise ValueError(
+                f"{version['name']} is missing files from the Japan 3.1 disc ({detail}). "
+                "Apply the mod over a full Japan 3.1 disc folder, or build Japan 3.1 first "
+                "so the build can fill missing files from private/play-disc-jp.")
+        raise ValueError(
+            f"This {version['name']} disc folder is missing required files ({detail}). "
+            "Use a full ISO or extracted disc folder.")
+    return list(filled.values())
+
+
+def prepare_play_disc(disc, movies, name="play-disc", base=None, verify=False):
     """Hard-link the disc into private/<name>, which keeps the game's cache and
     saves (.recomp-storage) out of the source. Without movies each .sfd becomes a
-    stub copied from the source, which is left whole."""
+    stub copied from the source, which is left whole. When base is given, files
+    missing from disc (case-insensitively) are linked from base first. verify
+    replaces a file an earlier build filled from base, even at the same size."""
     play = ROOT / "private" / name
     # Fill a staging folder so an interrupted first fill is never taken as complete.
     folder = play if play.is_dir() else play.with_name(name + ".tmp")
-    for file in sorted(disc.rglob("*")):
-        relative = file.relative_to(disc)
-        if not file.is_file() or relative.parts[0].casefold() == ".recomp-storage":
-            continue
+    primary = disc_files(disc)
+    items = []
+    if base is not None and base.resolve() != disc.resolve():
+        items.extend(entry for key, entry in disc_files(base).items() if key not in primary)
+    items.extend(primary.values())
+    existing = disc_files(folder)
+    for relative, file in items:
         size = file.stat().st_size
         cut = not movies and file.suffix.casefold() == ".sfd" and size > MOVIE_STUB
         target = folder / relative
-        if target.is_file() and target.stat().st_size == (MOVIE_STUB if cut else size):
+        # Linux would keep an earlier build's spelling beside this one, and the game could open it.
+        spelled, old = existing.get(relative.as_posix().casefold(), (relative, None))
+        if spelled != relative:
+            old.unlink()
+        if (target.is_file() and target.stat().st_size == (MOVIE_STUB if cut else size)
+                and (cut or not verify or os.path.samefile(target, file)
+                     or filecmp.cmp(target, file, shallow=False))):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".tmp")
@@ -621,10 +696,15 @@ def build(source, movies=True, extractor=None, costumes=True):
     check_tools()
     disc = find_disc(source, movies, extractor)
     xbe, version = disc_version(disc)
+    base = japan_base_disc() if version.get("pp") else None
+    filled = check_disc_files(disc, version, movies, base)
     play = "play-disc" + version["suffix"]
     print(f"Dead or Alive 3 {version['name']}", flush=True)
+    if filled:
+        print(f"Filling {len(filled)} missing file(s) from private/{base.relative_to(ROOT / 'private').as_posix()}",
+              flush=True)
     print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
-    prepare_play_disc(disc, movies, play)
+    prepare_play_disc(disc, movies, play, base=base, verify=bool(version.get("pp")))
     if windows:
         os.environ["PATH"] = os.pathsep.join(map(str, windows_tools() + [os.environ["PATH"]]))
         shutil.rmtree(ROOT / "private" / "w64devkit-2.11.0", ignore_errors=True)  # 0.5's toolchain, 720 MB
@@ -706,7 +786,8 @@ def build(source, movies=True, extractor=None, costumes=True):
     run_logged(["cmake", "--build", build_dir, "--parallel", str(jobs),
                 "--target", *targets], work / "build.log")
     disc = drop_owned_extraction(disc, ROOT / "private" / play)
-    (ROOT / "private" / "disc-path.txt").write_text(str(disc) + "\n", encoding="utf-8")
+    (ROOT / "private" / "disc-path.txt").write_text(
+        str(ROOT / "private" / play if filled else disc) + "\n", encoding="utf-8")
     # What is installed, for the launchers and the play scripts.
     record_install(version["name"], play, xbe.name, build_dir)
     # Earlier builds' generated programs; the build folder now uses this one.

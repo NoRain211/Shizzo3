@@ -198,9 +198,11 @@ To uninstall, delete the folder; free camera screenshots stay in
 
 ### Fan mod
 
-The port also builds the 1.49 fan mod of the Japan disc. You need the
-mod already applied: its game folder, or an ISO of it. The build does not
-patch a Japan disc, and other versions of the mod are refused.
+The port also builds the 1.49 fan mod of the Japan disc. Supply either a full
+Japan 3.1 disc with the mod applied (folder or ISO), or the mod's patch folder
+if you already built Japan 3.1 — the build fills any missing retail files from
+`private/play-disc-jp` and refuses an incomplete folder before building. Other
+versions of the mod are refused.
 
 1. Drag the mod folder, or its `Default.xbe`, onto `Launcher.exe`, or
    choose it on the launcher's **GAME** page. On macOS and Linux, drop it on
