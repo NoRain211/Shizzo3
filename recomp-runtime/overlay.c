@@ -189,6 +189,7 @@ void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display
 float recomp_overlay_display_aspect(void)
 {
     unsigned w = 0u, h = 0u;
-    return recomp_widescreen(&w, &h) ? (float)w / (float)h : 4.0f / 3.0f;
+    /* Stretched, the overlay fills the width with the game's HUD it is drawn over. */
+    return recomp_widescreen(&w, &h) && !recomp_hud_stretch() ? (float)w / (float)h : 4.0f / 3.0f;
 }
 
