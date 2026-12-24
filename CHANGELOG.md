@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.5 — 2026-12-24
+
+Fixes the music that stopped in 0.8.3. There is no 0.8.4 release.
+
+### Fixed
+
+- **Music stopped** (#208). In 0.8.3 the menu and character select music, and
+  every other track from the 14th on, went silent once the game had copied
+  its music to its cache, for the rest of that session and on later starts.
+  No Jukebox track had to be assigned. The Jukebox lays the cached music out
+  in larger slots, but the runtime still reported the disc file's size, so the
+  game never read past it.
+- **Very long Jukebox tracks.** The game cannot address a music archive past
+  2 GB, so a single imported track of about 26 minutes or more now leaves the
+  disc's own music playing, with a line in the log, and turns track
+  assignments off until it is removed.
+
 ## 0.8.3 — 2026-12-22
 
 DOA3++ 1.49 support, mirror matches on colour-swap costumes, native DOA3
