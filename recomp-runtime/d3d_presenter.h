@@ -101,14 +101,16 @@ typedef struct RecompD3dDirectionalLighting {
     float normal_transforms[4][16];
     float ambient_emissive[4];
     float material_diffuse[4];
+    /* Unit vector toward light (directional) or -spot direction (spot); w is cos(theta/2) for spot. */
     float directions[8][4];
+    /* Light diffuse rgb; w is cos(phi/2) for spot. */
     float colors[8][4];
     float world_transforms[4][16];
-    /* World position xyz; w is 1 for point lights, 0 for directional. */
+    /* World position xyz; w is 0 for directional, 1 for point, 2 for spot. */
     float positions[8][4];
     /* Constant, linear, quadratic attenuation, and range. */
     float attenuation[8][4];
-    /* Point-light ambient multiplied by material ambient, before attenuation. */
+    /* Light ambient multiplied by material ambient, before attenuation; w is spot falloff. */
     float ambient[8][4];
     /* Light specular times material specular. */
     float specular[8][4];

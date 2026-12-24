@@ -143,16 +143,17 @@ Fixed-function lighting has its own DOA3 path, `attach_doa3_lighting`. A
 census of paced fights found lighting on about 95% of fixed-function draws
 with normals: always textured, never with vertex color, two to four point and
 directional lights, specular on about 77% of them (material power 30-40), no
-spot lights, no two-sided lighting and no local viewer. The host evaluates
+spot lights, no two-sided lighting and no local viewer. Iron Hell's sweeping
+searchlights are the known spot lights: they reach the fighters' draws as they pass. The host evaluates
 D3D lighting per vertex in world space: scene ambient plus emissive, per-light
-ambient and diffuse with point-light range and attenuation, and specular with
-a non-local viewer. Stage 0 combines texture and lit diffuse with
+ambient and diffuse with point-light range and attenuation, the spot cone and
+falloff, and specular with a non-local viewer. Stage 0 combines texture and lit diffuse with
 SELECTARG1, SELECTARG2 or MODULATE, and specular is added after it. Stage 1
 may also be the chain captured on fighter materials: stage 0 selects the
 texture, stage 1 blends a layer (op 13 on USA 3.0, 14 on Japan 3.1, over
 TEXTURE and CURRENT) and stage 2 takes DIFFUSE * CURRENT. The
-host draws no other part of those stages. Other stage 1 setups, spot lights,
-two-sided lighting and vertex color sources keep the unlit path. Every lit draw also enables table fog; four captured stages
+host draws no other part of those stages. Stage 1 may also be TFACTOR *
+CURRENT. Other stage 1 setups, two-sided lighting and vertex color sources keep the unlit path. Every lit draw also enables table fog; four captured stages
 use linear mode at draw time, with range fog off and no vertex-program
 draws. The draw capture records `fog`, `fog_state` (enable, table mode,
 range flag, color) and `fog_range` (start, end, density) per draw. The host applies the D3D8 table
