@@ -436,6 +436,8 @@ void recomp_pc_settings_menu_filter(std::uint32_t port, RecompInputGamepad *pad)
         openPage();
     }
     menu.held[port] = keys;
+    // A Back the page took, such as the one that closed it, never reaches the game late.
+    if (menu.open || menu.latched[port]) menu.backWait[port] = 0u;
     if (menu.open) {
         *pad = RecompInputGamepad{};
     } else if (menu.latched[port]) {
