@@ -133,14 +133,22 @@ file. Every target is a function start in that build's lift.
 | match hand-off | `0x000ceb20` | `0x000d5570` | `0x000d5520` |
 | fight stage label | `0x00052c20` | `0x00055c90` | `0x00055bb0` |
 | round end | `0x00077ff0` | `0x00074a30` | `0x000748b0` |
-| match end | `0x000711f0` | `0x00073870`, not a function | `0x000736f0`, not a function |
-| battle start | `0x00077a30` | `0x00072fe0`, not a function | `0x00072e20`, not a function |
+| match end | `0x000711f0` | `0x00073870`, in the dispatcher | `0x000736f0`, in the dispatcher |
+| battle start | `0x00077a30` | `0x00072fe0`, in the dispatcher | `0x00072e20`, in the dispatcher |
+| fight state dispatcher | `0x00079c50`, not hooked | `0x00072f50` | `0x00072d90` |
 | result menu, AGAIN and CHARACTER SELECT | `0x00082780` | `0x00089000` | `0x00089150` |
 | AGAIN's pick re-roll | `0x000ce2c0` | `0x000d5e40` | `0x000d5df0` |
 
-Japan's and Europe's lifts merge the match end and the battle start into
-the fight's state dispatcher (Japan `0x00072f50`, Europe `0x00072d90`), so
-only USA binds these hooks. Japan and Europe take the Normal/Tag input's
+The dispatcher runs once a frame and jumps to one state's code by the state
+word: 0 to 5 are the round start, the fight, the match end, the KO replay's
+state, the round end and the battle start, in the same order on every build.
+Japan's and Europe's lifts merge the match end and the battle start into it,
+so their forwards wrap the dispatcher and the hook reads the state before the
+call: 5 runs as USA's battle start hook, 2 and 4 as its match and round end
+hooks. DOA3++ is built with Japan's forwards. The hooks are off online, in
+replays, input logs and SyncTest.
+
+Japan and Europe take the Normal/Tag input's
 context as stack argument 1 (USA: ESI); the help line keeps it in ESI. Their
 Normal/Tag input accepts either owner byte `+0x234` or `+0x235` (USA:
 `+0x230`), and their warning text id is `0x4c` (USA `0x48`).
@@ -162,6 +170,7 @@ Normal/Tag input accepts either owner byte `+0x234` or `+0x235` (USA:
 | game mode a side's select returns to | `0x0048a2a4` | `0x005a25d4` | `0x005a3014` |
 | owner side | `0x0048899f` | `0x005a0cd7` | `0x005a1717` |
 | human sides (bit per side) | `0x00488984` | `0x005a0cbc` | `0x005a16fc` |
+| fight state | `0x004a0474` | `0x005b1424` | `0x005b1e64` |
 | tag flag | `0x0048e612` | `0x00c59866` | `0x00c148de` |
 | front end context | `0x008610e0` | `0x009b79c0` | `0x00972a20` |
 
