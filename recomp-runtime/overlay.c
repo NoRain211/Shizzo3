@@ -181,6 +181,7 @@ void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display
     draw->blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
     draw->blend.op = RECOMP_D3D_BLEND_OP_ADD;
     draw->target = *target;
+    draw->host_overlay = true;
     (void)recomp_d3d_frame_adapter_submit(&command);
     quad_count = 0u;
 }

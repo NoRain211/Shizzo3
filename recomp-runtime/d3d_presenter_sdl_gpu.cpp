@@ -4023,7 +4023,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             constants[13] = 1.0f;
             constants[14] = 0.0f;
             constants[15] = 1.0f;
-            if (presenter->widescreen && !draw.program_count && !draw.target.offscreen) {
+            if (presenter->widescreen && !draw.host_overlay && !draw.program_count &&
+                !draw.target.offscreen) {
                 float left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
                 for (uint32_t i = 0u; i < draw.vertex_count; ++i) {
                     float xy[2];

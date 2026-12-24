@@ -1189,6 +1189,12 @@ static bool testWidescreen2dPlacement(
     bool passed = submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
         submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
         checkPixels(presenter, color, readback, "16:9 narrow 2D quad squeezed", squeezed);
+    const uint32_t unsqueezed[] = {black, black, red, red};
+    draw.host_overlay = true;
+    passed = passed && submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
+        submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
+        checkPixels(presenter, color, readback, "16:9 host overlay kept", unsqueezed);
+    draw.host_overlay = false;
     vertices[0].x = vertices[2].x = 0.0f;
     passed = passed && submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
         submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
