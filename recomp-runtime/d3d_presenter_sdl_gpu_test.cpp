@@ -722,6 +722,31 @@ static bool testMsaa()
     pres_cmd.data.present = {5u, 1u};
     passed &= expect("msaa present", recomp_d3d_presenter_submit(presenter, &pres_cmd));
 
+    // An alpha-tested translucent draw is blended once: half-opaque white over black is mid gray.
+    clear.data.clear.color = 0xff000000u;
+    for (Vertex &vertex : vertices) vertex.diffuse = 0x80ffffffu;
+    draw_cmd = {};
+    draw_cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    auto &glass = draw_cmd.data.draw;
+    glass.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+    glass.index_count = glass.vertex_count = 4;
+    glass.triangle_count = 2;
+    glass.vertex_stride = sizeof(Vertex);
+    glass.fvf = 0x144u;
+    glass.vertex_bytes = vertices;
+    glass.index_bytes = indices;
+    glass.depth.alpha_test_enable = true;
+    glass.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
+    glass.blend = {true, 15, RECOMP_D3D_BLEND_SRC_ALPHA, RECOMP_D3D_BLEND_INV_SRC_ALPHA, RECOMP_D3D_BLEND_OP_ADD};
+    passed &= expect("msaa translucent clear", recomp_d3d_presenter_submit(presenter, &clear));
+    passed &= expect("submit msaa translucent draw", recomp_d3d_presenter_submit(presenter, &draw_cmd));
+    uint8_t bgr[3] = {};
+    const bool read = presentCenterPixel(presenter, bgr);
+    if (!read || bgr[0] < 124 || bgr[0] > 132) {
+        std::fprintf(stderr, "FAIL msaa translucent pixel read=%d bgr=%u,%u,%u\n", read, bgr[0], bgr[1], bgr[2]);
+        passed = false;
+    }
+
     passed &= expect("destroy after msaa", recomp_d3d_presenter_destroy(&presenter));
     unsetenv("RECOMP_D3D_MSAA");
 
