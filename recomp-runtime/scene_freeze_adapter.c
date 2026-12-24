@@ -98,9 +98,11 @@ bool recomp_scene_freeze_overlay_hidden(void)
     return overlay_hidden;
 }
 
-void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook)
+RecompSceneFreezeFrameHook recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook)
 {
+    const RecompSceneFreezeFrameHook replaced = frame_hook;
     frame_hook = hook;
+    return replaced;
 }
 
 void recomp_scene_freeze_keep(uint32_t function)
@@ -148,7 +150,7 @@ void recomp_scene_freeze_set(bool freeze) { (void)freeze; }
 bool recomp_scene_freeze_active(void) { return false; }
 void recomp_scene_freeze_set_overlay_hidden(bool hidden) { (void)hidden; }
 bool recomp_scene_freeze_overlay_hidden(void) { return false; }
-void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { (void)hook; }
+RecompSceneFreezeFrameHook recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { (void)hook; return NULL; }
 void recomp_scene_freeze_step(void) { }
 void recomp_scene_freeze_keep(uint32_t function) { (void)function; }
 bool recomp_scene_freeze_holding(void) { return false; }

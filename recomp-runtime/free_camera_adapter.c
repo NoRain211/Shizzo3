@@ -2,7 +2,6 @@
 #include "costume_inject.h"
 #include "doa3_build.h"
 #include "screenshot.h"
-#include "fiber_adapter.h"
 #include "free_camera.h"
 #include "free_camera_input.h"
 #include "free_camera_photo.h"
@@ -11,6 +10,7 @@
 #include "input_host_win32.h"
 #include "input_pulse_source.h"
 #include "overlay_text.h"
+#include "pc_settings_menu.h"
 #include "scene_freeze_adapter.h"
 
 #include <SDL3/SDL.h>
@@ -221,17 +221,23 @@ static void frozen_frame(uint32_t frame);
 static void hint_panel(void);
 static void set_active(bool active);
 
-/* Outside a fight the camera and a freeze are put away. True in a fight. */
+/* Outside a fight the camera and a freeze are put away; PC Settings puts away
+   its own. True in a fight. */
 static bool leave_outside_fight(void)
 {
     const bool in_fight = recomp_free_camera_in_fight_mode();
-    if (!in_fight && (state.active || recomp_scene_freeze_active())) set_active(false);
+    if (!in_fight && !recomp_pc_settings_menu_open() && (state.active || recomp_scene_freeze_active())) set_active(false);
     return in_fight;
 }
 
 bool recomp_free_camera_install(bool online)
 {
-    if (!enabled()) return false;
+    state.enabled = -1; /* PC Settings changes the variable while the game runs */
+    if (!enabled()) {
+        recomp_input_host_set_capture_hook(NULL);
+        recomp_scene_freeze_set_frame_hook(NULL);
+        return false;
+    }
     /* The camera and the freeze change one game's memory or timing only, so
        an online session would desync; a reboot into one drops them. */
     state.online = online;
@@ -240,7 +246,6 @@ bool recomp_free_camera_install(bool online)
         fprintf(stderr, "recomp free camera: off for this session\n");
     }
     recomp_input_host_set_capture_hook(online ? NULL : capture);
-    recomp_fiber_set_switch_hook(RECOMP_FIBER_SWITCH_SCENE_FREEZE, online ? NULL : recomp_scene_freeze_switch);
     recomp_scene_freeze_set_frame_hook(online ? NULL : frozen_frame);
     return !online;
 }
@@ -465,6 +470,7 @@ static bool any_key(void)
    apart from the pad, since the swimsuit switch keeps them from the game. */
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 {
+    if (recomp_pc_settings_menu_open()) return; /* the page has the pads */
     /* The camera rides on the keyboard's port, which is port 0 unless the
        player gave the keyboard another. */
     if (port != recomp_input_host_keyboard_port()) {

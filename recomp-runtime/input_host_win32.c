@@ -710,6 +710,8 @@ bool recomp_input_host_key(RecompInputHostKey key)
     case RECOMP_INPUT_HOST_KEY_F6: return pressed(KEY(VK_F6, SDL_SCANCODE_F6));
     case RECOMP_INPUT_HOST_KEY_F: return pressed(KEY('F', SDL_SCANCODE_F));
     case RECOMP_INPUT_HOST_KEY_G: return pressed(KEY('G', SDL_SCANCODE_G));
+    case RECOMP_INPUT_HOST_KEY_F4: return pressed(KEY(VK_F4, SDL_SCANCODE_F4));
+    case RECOMP_INPUT_HOST_KEY_ESCAPE: return pressed(KEY(VK_ESCAPE, SDL_SCANCODE_ESCAPE));
     case RECOMP_INPUT_HOST_KEY_COUNT: break;
     }
     return false;
@@ -752,4 +754,29 @@ bool recomp_input_host_mouse_drag(float *dx, float *dy)
     last_x = x;
     last_y = y;
     return held;
+}
+
+bool recomp_input_host_pointer(float *x, float *y, float *width, float *height, bool *down)
+{
+    if (!focused()) return false;
+#ifdef _WIN32
+    HWND window = GetForegroundWindow();
+    POINT point;
+    RECT area;
+    if (!GetCursorPos(&point) || !ScreenToClient(window, &point) || !GetClientRect(window, &area) ||
+        !PtInRect(&area, point)) return false;
+    *x = (float)point.x;
+    *y = (float)point.y;
+    *width = (float)area.right;
+    *height = (float)area.bottom;
+    *down = pressed(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON);
+#else
+    int w = 0, h = 0;
+    SDL_Window *window = SDL_GetMouseFocus();
+    if (window == NULL || !SDL_GetWindowSize(window, &w, &h) || w <= 0 || h <= 0) return false;
+    *down = (SDL_GetMouseState(x, y) & SDL_BUTTON_LMASK) != 0u;
+    *width = (float)w;
+    *height = (float)h;
+#endif
+    return true;
 }

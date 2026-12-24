@@ -234,7 +234,9 @@ int main()
     fake_gain = nullptr;
     recomp_audio_output_initialize();
     check(fake_engine.master.volume == 1.0f);
+    check(recomp_audio_output_set_gain(0.5f) && fake_engine.master.volume == 0.5f);
     recomp_audio_output_shutdown();
+    check(!recomp_audio_output_set_gain(1.0f));
     attempted = summary_printed = false;
     fake_gain = "0.02";
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 1000);

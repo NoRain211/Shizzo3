@@ -215,6 +215,14 @@ bool recomp_dsound_output_muted(void)
 #endif
 }
 
+bool recomp_dsound_set_master_gain(float gain)
+{
+    LOCK_AUDIO();
+    const bool set = recomp_audio_output_set_gain(gain) != 0;
+    UNLOCK_AUDIO();
+    return set;
+}
+
 typedef struct DsoundApiState {
     Buffer buffers[BUFFER_COUNT];
     float listener_position_xyz[3], listener_velocity_xyz[3];

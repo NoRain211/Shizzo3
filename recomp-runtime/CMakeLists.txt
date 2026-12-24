@@ -860,6 +860,7 @@ if(RECOMP_PROGRAM_DIR)
         netplay_menu.cpp
         settings_file.cpp
         pc_settings.cpp
+        pc_settings_menu.cpp
         netplay_menu_room.cpp
         netplay_menu_find.cpp
         overlay.c

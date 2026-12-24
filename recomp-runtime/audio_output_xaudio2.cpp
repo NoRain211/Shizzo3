@@ -162,6 +162,11 @@ extern "C" int recomp_audio_output_enabled(void)
     return engine != nullptr;
 }
 
+extern "C" int recomp_audio_output_set_gain(float gain)
+{
+    return master != nullptr && SUCCEEDED(master->SetVolume(gain));
+}
+
 extern "C" void recomp_audio_output_initialize(void)
 {
     checkCriticalError();

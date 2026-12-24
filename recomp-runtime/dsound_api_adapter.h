@@ -5,6 +5,10 @@
 
 #include <stdbool.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* DOA3 (DSOUND 3936): the DirectSound entry points game code calls,
    replaced at the API level with PCM/Xbox ADPCM host playback. */
 RecompFunction recomp_dsound_api_lookup_manual(uint32_t guest_address);
@@ -20,10 +24,16 @@ bool recomp_dsound_output_suppressed(void);
    game. Unlike suppression it changes nothing a rollback replays. */
 void recomp_dsound_set_output_muted(bool muted);
 bool recomp_dsound_output_muted(void);
+/* Changes the host's master gain, 0 to 1; false when no device is open. */
+bool recomp_dsound_set_master_gain(float gain);
 /* Buffers and the listener, for a frame snapshot. Restore stops host voices
    whose buffer the abandoned timeline changed. Both take the audio lock. */
 size_t recomp_dsound_api_state_size(void);
 void recomp_dsound_api_state_save(void *state);
 void recomp_dsound_api_state_restore(const void *state);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
