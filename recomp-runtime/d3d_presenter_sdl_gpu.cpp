@@ -455,6 +455,7 @@ struct RecompD3dPresenter {
     float scale = 1.0f;
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
+    bool hud_stretch = false; // the 2D layer fills a widescreen picture, from RECOMP_D3D_HUD_STRETCH
 
     // SetGammaRamp applies when a frame is shown; guest reads stay uncorrected.
     bool gamma_enabled = false;
@@ -502,7 +503,7 @@ inline uint32_t mainWidth(const RecompD3dPresenter *p) {
 inline RecompWidescreen2dScale widescreen2dScale(const RecompD3dPresenter *p,
     float left, float right, float top, float bottom) {
     return recomp_widescreen_2d_scale(static_cast<float>(p->config.width),
-        static_cast<float>(p->config.height), p->aspect_w, p->aspect_h,
+        static_cast<float>(p->config.height), p->aspect_w, p->aspect_h, p->hud_stretch,
         left, right, top, bottom);
 }
 
@@ -3574,6 +3575,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     p->widescreen = widescreen;
     p->aspect_w = aspect_w;
     p->aspect_h = aspect_h;
+    p->hud_stretch = recomp_hud_stretch();
     p->use_spirv = (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
     p->owner_thread = std::this_thread::get_id();
     const char *performance = std::getenv("RECOMP_PERF_COUNTER");
@@ -4079,7 +4081,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             constants[13] = 1.0f;
             constants[14] = 0.0f;
             constants[15] = 1.0f;
-            if (presenter->widescreen && !draw.program_count && !draw.target.offscreen) {
+            if (presenter->widescreen && !draw.host_overlay && !draw.program_count &&
+                !draw.target.offscreen) {
                 float left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
                 for (uint32_t i = 0u; i < draw.vertex_count; ++i) {
                     float xy[2];

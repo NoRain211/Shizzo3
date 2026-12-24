@@ -262,6 +262,11 @@ The options and flags are listed in [runtime-options.md](runtime-options.md).
   a screen-space quad narrower than the centered 4:3 area is narrowed. A
   narrow quad meant to reach the screen edge would be pulled in, and one draw
   that batches 2D quads across the 4:3 area keeps its stretch.
+- At 16:9 the game swaps in its own character icons (USA 3.0: sprite ids at
+  `0x00305C20` instead of `0x00305BD0`, an 80x48 crop drawn at 3/4 width
+  instead of a 60x48 one), which look right on a stretched screen. The width
+  rule narrows them again, so character-select faces look squished unless
+  `RECOMP_D3D_HUD_STRETCH=1`.
 - Point lists with FVF `0x42` (two to six points) were declined in one play
   session; their stage and render states have not been traced, and they now
   draw through the general point path.

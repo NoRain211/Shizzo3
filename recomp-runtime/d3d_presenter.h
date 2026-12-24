@@ -189,6 +189,9 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* Guest viewport for transformed draws: X, Y, width, height in target
        pixels, then MinZ, MaxZ. Zero width keeps the whole target. */
     float viewport[6];
+    /* The runner's own overlay (overlay.c), already shaped for a widescreen
+       picture, so the presenter does not narrow it again. */
+    bool host_overlay;
     /* Additional world-view-projection matrices for 1..3 explicit weights. */
     float blend_transforms[3][16];
     uint32_t blend_weight_count;

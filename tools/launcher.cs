@@ -252,6 +252,7 @@ static class Game
         env["RECOMP_D3D_SMAA"] = Bool(settings, "smaa", false) ? "1" : "0";
         string shape = ScreenShape(settings);
         env["RECOMP_D3D_WIDESCREEN"] = shape == "4:3" ? "0" : shape;
+        env["RECOMP_D3D_HUD_STRETCH"] = Bool(settings, "stretch_hud", false) ? "1" : "0";
         string displayMode = Str(settings, "display_mode", "auto");
         if (displayMode == "auto") env.Remove("RECOMP_D3D_DISPLAY_MODE");
         else env["RECOMP_D3D_DISPLAY_MODE"] = displayMode;
@@ -420,7 +421,7 @@ partial class LauncherForm : Form
     const int W = 960, H = 540, TopH = 44, Side = 30, FadeY = 334;
     const int PanelW = 480, Inset = 20, TabY = TopH + 12, TabH = 26, ListY = TabY + TabH + 18, RowH = 36, InfoY = H - 64;
 
-    readonly Row resolution, msaa, smaa, screen, displayModeRow, water, renderer, volume, freeCamera, swimsuits, startFavorite, chooseDisc, chooseGame, movies, chooseVersion, updateRow, checkAtStart;
+    readonly Row resolution, msaa, smaa, screen, hud, displayModeRow, water, renderer, volume, freeCamera, swimsuits, startFavorite, chooseDisc, chooseGame, movies, chooseVersion, updateRow, checkAtStart;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the tabs when not inPage.
     int menu, row;
@@ -517,9 +518,11 @@ partial class LauncherForm : Form
             Index = Math.Max(0, Array.IndexOf(Samples, Game.Int(settings, "msaa", 1))) };
         smaa = Toggle("SMAA", "Smooths edges with a post-process filter", Game.Bool(settings, "smaa", false), 0);
         int savedScreen = Array.IndexOf(Screens, Game.ScreenShape(settings)); // -1: an ultrawide "W:H"
-        screen = new Row { Label = "Screen", Info = "Wider 3D view. The HUD and menus stay 4:3", Names = Screens,
+        screen = new Row { Label = "Screen", Info = "Wider 3D view. The HUD row shapes the HUD and menus", Names = Screens,
             Index = savedScreen >= 0 ? savedScreen : 3 };
         savedShape = savedScreen >= 0 ? null : Game.ScreenShape(settings);
+        hud = new Row { Label = "HUD", Info = "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox",
+            Names = new[] { "4:3", "Stretched" }, Index = Game.Bool(settings, "stretch_hud", false) ? 1 : 0 };
         displayModeRow = new Row { Label = "Display Mode", Info = "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
             Names = new[] { "Auto", "Windowed", "Borderless", "Fullscreen" },
             Index = Math.Max(0, Array.IndexOf(DisplayModes, Game.Str(settings, "display_mode", "auto"))) };
@@ -549,7 +552,7 @@ partial class LauncherForm : Form
             new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = PlayInfo(), Action = "play" }, chooseVersion, chooseGame, movies, buildRow } },
             new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, screen shape, display mode and the renderer",
-                Rows = PageRows(resolution, msaa, smaa, screen, displayModeRow, water, renderer) },
+                Rows = PageRows(resolution, msaa, smaa, screen, hud, displayModeRow, water, renderer) },
             new Page { Name = "AUDIO", Info = "Sets the master volume", Rows = PageRows(volume) },
             new Page { Name = "GAMEPLAY", Info = "Chooses the free camera and the DOAXBV swimsuits",
                 Rows = PageRows(freeCamera, swimsuits, startFavorite, chooseDisc) },
@@ -633,6 +636,7 @@ partial class LauncherForm : Form
         return new Dictionary<string, object> {
             { "height", Heights[resolution.Index] }, { "msaa", Samples[msaa.Index] }, { "smaa", smaa.Index == 1 },
             { "screen", screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index] },
+            { "stretch_hud", hud.Index == 1 },
             { "display_mode", DisplayModes[displayModeRow.Index] },
             { "enhanced_water", water.Index == 1 },
             { "vulkan", renderer.Index == 1 },

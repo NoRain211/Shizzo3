@@ -258,12 +258,15 @@ shows it at 16:9. The game leaves its 2D layer at 4:3, so the presenter
 narrows screen-space quads that are narrower than the centered 4:3 area by
 3/4 toward the center. The HUD, menus and subtitles keep their 4:3 shape;
 full-screen fades, backdrops and the already pillarboxed movies are left as
-drawn.
+drawn. `RECOMP_D3D_HUD_STRETCH=1` (the launcher's HUD row on Stretched) leaves
+the whole 2D layer as the game drew it, so it fills the width as on an Xbox
+set to 16:9.
 
 `RECOMP_D3D_WIDESCREEN=16:10`, or any `W:H` from 4:3 to 4:1 such as an
 ultrawide monitor's `3440:1440`, makes the game render that shape itself:
 the runner rewrites the 16:9 constants of its projection and fight camera,
-and the presenter narrows the 2D layer to 4:3 of the shape. Wider than 16:9,
+and the presenter narrows the 2D layer to 4:3 of the shape, or stretches it over the
+whole shape with `RECOMP_D3D_HUD_STRETCH=1`. Wider than 16:9,
 the fight camera keeps its 16:9 framing and the view widens around it.
 Movies come in a centered 4:3 frame the game sized for 16:9; the presenter
 keeps the film's shape, letterboxing 16:9 endings on 16:10 and pillarboxing

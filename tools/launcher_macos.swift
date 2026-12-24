@@ -159,8 +159,10 @@ final class LauncherView: NSView {
                          heights.map { "\($0)p" }, heights.lastIndex(where: { $0 <= intSetting("height", screenHeight) }) ?? 0)
     let msaa = Row("MSAA", "Smooths polygon edges with multisampling", samples.map { $0 == 1 ? "Off" : "\($0)x" },
                    samples.firstIndex(of: intSetting("msaa", 1)) ?? 0)
-    let screen = Row("Screen", "Wider 3D view. The HUD and menus stay 4:3", screens,
+    let screen = Row("Screen", "Wider 3D view. The HUD row shapes the HUD and menus", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3)
+    let hud = Row("HUD", "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox",
+                  ["4:3", "Stretched"], boolSetting("stretch_hud") ? 1 : 0)
     static let displayModes = ["auto", "windowed", "borderless", "fullscreen"]
     let displayMode = Row("Display Mode",
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
@@ -189,7 +191,7 @@ final class LauncherView: NSView {
         Page(name: "GAME", info: "Starts the game, or builds it from your own DOA3 disc",
              rows: [playRow, versionRow, chooseGame, movies, buildRow]),
         Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, screen shape and display mode",
-             rows: [resolution, msaa, screen, displayMode, water]),
+             rows: [resolution, msaa, screen, hud, displayMode, water]),
         Page(name: "AUDIO", info: "Sets the master volume", rows: [volume]),
         Page(name: "GAMEPLAY", info: "Chooses the free camera and the DOAXBV swimsuits",
              rows: [freeCamera, swimsuits, startFavorite, disc]),
@@ -445,6 +447,7 @@ final class LauncherView: NSView {
             "smaa": false,
             "volume": volumes[volume.index],
             "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
+            "stretch_hud": hud.index == 1,
             "display_mode": LauncherView.displayModes[displayMode.index],
             "enhanced_water": water.index == 1,
             "free_camera": freeCamera.index == 1,

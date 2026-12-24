@@ -566,6 +566,7 @@ struct RecompD3dPresenter {
     unsigned display_mode_applied = 0u;
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
+    bool hud_stretch = false; // the 2D layer fills a widescreen picture, from RECOMP_D3D_HUD_STRETCH
     float scale = 1.0f;         // RECOMP_D3D_SCALE: main target height multiplier
     uint32_t msaa = 1u;         // RECOMP_D3D_MSAA: main target sample count
     float target_scale_x = 1.0f, target_scale_y = 1.0f; // bound target / guest size
@@ -722,7 +723,7 @@ RecompWidescreen2dScale widescreen2dScale(const RecompD3dPresenter *presenter,
 {
     return recomp_widescreen_2d_scale(static_cast<float>(presenter->config.width),
         static_cast<float>(presenter->config.height), presenter->aspect_w,
-        presenter->aspect_h, left, right, top, bottom);
+        presenter->aspect_h, presenter->hud_stretch, left, right, top, bottom);
 }
 
 /* A scaled main target renders at the display aspect, so the anamorphic guest
@@ -3379,7 +3380,8 @@ RecompD3dPresenterError submitDraw(
         draw_constants[13] = 1.0f - viewport.TopLeftY * draw_constants[5];
         draw_constants[14] = -viewport.MinDepth * draw_constants[10];
         draw_constants[15] = 1.0f;
-        if (presenter->widescreen && !draw.program_count && !draw.target.offscreen) {
+        if (presenter->widescreen && !draw.host_overlay && !draw.program_count &&
+            !draw.target.offscreen) {
             float left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
             for (uint32_t i = 0u; i < draw.vertex_count; ++i) {
                 float xy[2];
@@ -4536,6 +4538,7 @@ RecompD3dPresenterError d3d11_backend_create(
     created->widescreen = recomp_widescreen(&aspect_w, &aspect_h);
     created->aspect_w = aspect_w;
     created->aspect_h = aspect_h;
+    created->hud_stretch = recomp_hud_stretch();
     const char *performance = std::getenv("RECOMP_PERF_COUNTER");
     created->performance_counter = performance != nullptr && std::strcmp(performance, "1") == 0;
     if (const char *scale = std::getenv("RECOMP_D3D_SCALE")) {

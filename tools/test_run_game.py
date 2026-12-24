@@ -100,6 +100,14 @@ class LauncherSettingsTests(unittest.TestCase):
                 saved.write_text(text, encoding="utf-8")
                 self.assertEqual(launcher_settings()["RECOMP_D3D_WATER"], expected)
 
+    def test_hud_stretches_only_when_the_launcher_picks_it(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            saved = Path(folder) / "private" / "launcher.json"
+            saved.parent.mkdir()
+            for text, expected in (("{}", "0"), ('{"stretch_hud": false}', "0"), ('{"stretch_hud": true}', "1")):
+                saved.write_text(text, encoding="utf-8")
+                self.assertEqual(launcher_settings()["RECOMP_D3D_HUD_STRETCH"], expected)
+
 
 class InstalledVersionTests(unittest.TestCase):
     """The versions private/build.json lists, most recently built last, and the pick."""
