@@ -25,20 +25,21 @@ extern "C" {
    D: to Z: cache safety. DOA3 copies bgm.afs from D: to its Z: utility drive
    (.recomp-storage/partition5) on first boot and then plays music from Z:.
    Its boot opens D:'s copy to list it, keeps that handle and later copies
-   through it, and compares sizes. So:
+   through it; only loadfile.afs's size and times decide whether to copy again. So:
    - only the Z: copy is overlaid; a D: handle always reads the disc's bytes,
      so a copy never takes the overlay's layout;
    - a handle opened with any write access is never overlaid;
    - while any handle may write a bgm.afs (a copy being written), no new
      handle is overlaid;
-   - only a Z: copy the pristine archive's size is overlaid, and kernel_file.c
-     still reports that size, so the game's cache check sees what it wrote.
+   - only a Z: copy the pristine archive's size is overlaid. kernel_file.c
+     reports the overlay's size for it: CRI clamps a seek to the file's size
+     and then reads nothing, so slots past a smaller size are silent.
    All functions are thread-safe. */
 
 /* Before install: the room each slot must have. The largest call wins. */
 void recomp_afs_slots_reserve(uint64_t slot_size);
 /* Reads the archive's table; false (and nothing served) when it is not a
-   nameless AFS or the overlay would pass 4 GB. */
+   nameless AFS or the overlay would pass 2 GB, CRI's signed file size. */
 bool recomp_afs_slots_install(const char *archive_path);
 void recomp_afs_slots_shutdown(void);
 
