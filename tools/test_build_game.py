@@ -356,10 +356,18 @@ class PlayDiscTests(unittest.TestCase):
 
             # The mod supplying a file filled earlier wins, even at the same size.
             (patch_dir / "voice.afs").write_bytes(b"pp--voice")
-            os.utime(patch_dir / "voice.afs", (1, 1))
-            prepare_play_disc(patch_dir, movies=True, name="play-disc-pp", base=base)
+            for file in (patch_dir / "voice.afs", base / "voice.afs"):
+                os.utime(file, (1, 1))
+            prepare_play_disc(patch_dir, movies=True, name="play-disc-pp", verify=True)
             self.assertEqual((play / "voice.afs").read_bytes(), b"pp--voice")
             self.assertEqual((base / "voice.afs").read_bytes(), b"voice.afs")
+
+            # So does one spelled in another case, leaving no second copy on Linux.
+            (patch_dir / "DSSTDFX.bin").write_bytes(b"pp-dsstdfx")
+            prepare_play_disc(patch_dir, movies=True, name="play-disc-pp", base=base, verify=True)
+            self.assertEqual([(p.name, p.read_bytes()) for p in play.iterdir()
+                              if p.name.casefold() == "dsstdfx.bin"], [("DSSTDFX.bin", b"pp-dsstdfx")])
+            self.assertEqual((base / "dsstdfx.bin").read_bytes(), b"dsstdfx.bin")
 
     def test_doa3_pp_refuses_cut_base_movies_unless_no_movies(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)):

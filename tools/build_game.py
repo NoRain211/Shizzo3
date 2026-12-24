@@ -362,11 +362,12 @@ def check_disc_files(disc, version, movies=True, base=None):
     return list(filled.values())
 
 
-def prepare_play_disc(disc, movies, name="play-disc", base=None):
+def prepare_play_disc(disc, movies, name="play-disc", base=None, verify=False):
     """Hard-link the disc into private/<name>, which keeps the game's cache and
     saves (.recomp-storage) out of the source. Without movies each .sfd becomes a
     stub copied from the source, which is left whole. When base is given, files
-    missing from disc (case-insensitively) are linked from base first."""
+    missing from disc (case-insensitively) are linked from base first. verify
+    replaces a file an earlier build filled from base, even at the same size."""
     play = ROOT / "private" / name
     # Fill a staging folder so an interrupted first fill is never taken as complete.
     folder = play if play.is_dir() else play.with_name(name + ".tmp")
@@ -375,13 +376,18 @@ def prepare_play_disc(disc, movies, name="play-disc", base=None):
     if base is not None and base.resolve() != disc.resolve():
         items.extend(entry for key, entry in disc_files(base).items() if key not in primary)
     items.extend(primary.values())
+    existing = disc_files(folder)
     for relative, file in items:
         size = file.stat().st_size
         cut = not movies and file.suffix.casefold() == ".sfd" and size > MOVIE_STUB
         target = folder / relative
-        # An earlier build may have filled this name from base, at the same size as the mod's own file.
+        # Linux would keep an earlier build's spelling beside this one, and the game could open it.
+        spelled, old = existing.get(relative.as_posix().casefold(), (relative, None))
+        if spelled != relative:
+            old.unlink()
         if (target.is_file() and target.stat().st_size == (MOVIE_STUB if cut else size)
-                and (cut or base is None or filecmp.cmp(target, file))):
+                and (cut or not verify or os.path.samefile(target, file)
+                     or filecmp.cmp(target, file, shallow=False))):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".tmp")
@@ -698,7 +704,7 @@ def build(source, movies=True, extractor=None, costumes=True):
         print(f"Filling {len(filled)} missing file(s) from private/{base.relative_to(ROOT / 'private').as_posix()}",
               flush=True)
     print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
-    prepare_play_disc(disc, movies, play, base=base)
+    prepare_play_disc(disc, movies, play, base=base, verify=bool(version.get("pp")))
     if windows:
         os.environ["PATH"] = os.pathsep.join(map(str, windows_tools() + [os.environ["PATH"]]))
         shutil.rmtree(ROOT / "private" / "w64devkit-2.11.0", ignore_errors=True)  # 0.5's toolchain, 720 MB
