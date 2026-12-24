@@ -2618,9 +2618,9 @@ SDL_GPUGraphicsPipeline *getOrCreatePipeline(RecompD3dPresenter *presenter,
     pkey.color_format = color_fmt;
     pkey.depth_format = depth_fmt;
     pkey.sample_count = sample_count;
-    // Modern water's alpha is its opacity, already blended; coverage would thin it twice.
+    // A blended draw's alpha already thins it, as does modern water's; coverage would thin it twice.
     pkey.alpha_to_coverage = sample_count != SDL_GPU_SAMPLECOUNT_1 && draw.depth.alpha_test_enable &&
-        !draw.water.enabled;
+        !draw.blend.blend_enable && !draw.water.enabled;
 
     pkey.depth_test_enable = draw.depth.depth_test_enable;
     pkey.depth_write_enable = draw.depth.depth_write_enable;
