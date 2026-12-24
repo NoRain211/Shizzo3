@@ -215,6 +215,9 @@ int main(void)
     CHECK(recomp_afs_slots_count() == 0u && !recomp_afs_slots_read(0u, &byte, 1u, &got));
     /* Without a reservation the slots fit the largest entry. */
     CHECK(recomp_afs_slots_install(ARCHIVE) && recomp_afs_slots_slot_size() == 3u * SECTOR);
+    /* Four 512 MB slots pass the 2 GB CRI's signed size can address. */
+    recomp_afs_slots_reserve(0x20000000u);
+    CHECK(!recomp_afs_slots_install(ARCHIVE));
     recomp_afs_slots_shutdown();
     remove(ARCHIVE);
     if (failures == 0u) printf("afs_slots: ok\n");

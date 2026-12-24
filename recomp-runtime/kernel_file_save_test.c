@@ -1,3 +1,4 @@
+#include "afs_slots.h"
 #include "kernel_abi.h"
 #include "save_transaction.h"
 #include "xapi_time_adapter.h"
@@ -164,6 +165,57 @@ static int file_equals(const char *path, const char *expected)
     return equal;
 }
 
+/* The size CRI bounds its seeks by, from either class the guest may ask. */
+static int reports_size(uint32_t handle, uint64_t size, int *passed)
+{
+    return query_information(handle, 0x22u, 0x38u, passed) == 0u &&
+        *recomp_memory_u32(TEST_INFORMATION + 0x28u) == size &&
+        query_information(handle, 5u, 0x18u, passed) == 0u &&
+        *recomp_memory_u32(TEST_INFORMATION + 0x08u) == size;
+}
+
+/* The Z: copy of bgm.afs, with Z: mounted: its handle must report the slots'
+   size, not the file's, or CRI never reaches the slots past the file's end. */
+static void test_music_slots(const char *root, int *passed)
+{
+    /* Entries of 1 and 3 sectors: the file is 10240 bytes, its slots 14336. */
+    static uint8_t afs[10240] = {'A', 'F', 'S', 0, 2, 0, 0, 0,
+        0x00, 0x08, 0, 0, 100, 0, 0, 0, 0x00, 0x10, 0, 0, 0x00, 0x18, 0, 0};
+    /* fopen, here and in afs_slots.c, takes only forward slashes off Windows. */
+    const char *const names[2] = {"bgm.afs", ".recomp-storage/partition5/bgm.afs"};
+    char copies[2][MAX_PATH];
+    uint32_t handle;
+    memset(afs + 4096, 'b', 6144u);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        snprintf(copies[i], sizeof copies[i], "%s/%s", root, names[i]);
+        FILE *file = fopen(copies[i], "wb");
+        *passed &= expect("write music archive", file != NULL && fwrite(afs, 1u, sizeof afs, file) == sizeof afs);
+        if (file != NULL) fclose(file);
+    }
+    *passed &= expect("install music slots", recomp_afs_slots_install(copies[0]) &&
+        recomp_afs_slots_size() == 14336u);
+
+    *passed &= expect("open disc music", open_existing("D:\\bgm.afs", GENERIC_READ, 1u, 1u, 0u, passed) == 0u);
+    handle = *recomp_memory_u32(TEST_HANDLE);
+    *passed &= expect("disc music reports its own size", reports_size(handle, sizeof afs, passed));
+    *passed &= close_file(handle, passed);
+
+    *passed &= expect("open cached music", open_existing("Z:\\bgm.afs", GENERIC_READ, 1u, 1u, 0u, passed) == 0u);
+    handle = *recomp_memory_u32(TEST_HANDLE);
+    *passed &= expect("cached music reports its slots' size", reports_size(handle, 14336u, passed));
+    /* The last slot starts at 8192 and ends past the file. */
+    const uint32_t offset = TEST_INFORMATION;
+    const uint32_t read_args[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 16u, offset};
+    *recomp_memory_u32(offset) = 14320u;
+    *recomp_memory_u32(offset + 4u) = 0u;
+    *passed &= expect("read past the file's end", invoke(219u, read_args, 8u, passed) == 0u &&
+        *recomp_memory_u32(TEST_IOSB + 4u) == 16u && *recomp_memory_i8(TEST_BUFFER + 15u) == 'b');
+    *passed &= close_file(handle, passed);
+
+    recomp_afs_slots_shutdown();
+    for (unsigned i = 0u; i < 2u; ++i) *passed &= expect("remove music archive", DeleteFileA(copies[i]) != 0);
+}
+
 int recomp_kernel_file_save_test(void)
 {
     static uint8_t memory[TEST_SIZE];
@@ -321,6 +373,7 @@ int recomp_kernel_file_save_test(void)
             open_existing("D:\\cache.dat", GENERIC_READ, 3u, 0u, 0u, &passed) == 0xc0000034u);
         passed &= expect("utility traversal rejected",
             open_existing("Z:\\..\\cache.dat", GENERIC_READ, 3u, 0u, 0u, &passed) == 0xc000000du);
+        test_music_slots(root, &passed);
         set_path("Z:");
         const uint32_t unlink_arg = TEST_NAME;
         passed &= expect("unmount utility drive", invoke(68u, &unlink_arg, 1u, &passed) == 0u);

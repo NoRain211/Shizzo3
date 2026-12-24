@@ -368,8 +368,7 @@ static bool save_write_allowed(const FileHandleEntry *entry, uint32_t owner)
    cache's bgm.afs at the disc's size reads through the slots; D:'s copy never
    does. An open that may write any bgm.afs (the game's D: to Z: cache copy)
    holds every later open to the plain file until it closes, so the copy
-   neither reads nor writes the overlay's layout. Queries still report the
-   host file's size: the game compares the cache's size with the disc's. */
+   neither reads nor writes the overlay's layout. */
 static void afs_slots_open(FileHandleEntry *entry, HANDLE host_handle, const char *host_path,
     uint32_t desired_access)
 {
@@ -1704,7 +1703,9 @@ static void bridge_nt_query_information_file(void)
             break;
         }
 
-        file_size = (uint64_t)size.QuadPart;
+        /* CRI bounds every seek by the size it reads here: at the host file's,
+           the slots past it would play as silence. */
+        file_size = entry->afs_overlay ? recomp_afs_slots_size() : (uint64_t)size.QuadPart;
         policy = profile_metadata ? "host-profile-file-information" : "host-file-information";
         const uint32_t attributes = profile_metadata
             ? guest_file_attributes(host.FileAttributes) : FILE_ATTRIBUTE_NORMAL;

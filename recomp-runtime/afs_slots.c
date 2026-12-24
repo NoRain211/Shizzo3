@@ -120,8 +120,8 @@ bool recomp_afs_slots_install(const char *archive_path)
         header_size = align_up(data_start);
         slot_size = align_up(largest > reserved ? largest : reserved);
         overlay_size = header_size + slot_size * count;
-        if (overlay_size > 0xffffffffull) {
-            fprintf(stderr, "recomp afs slots: %s would pass 4 GB; not overlaid\n", archive_path);
+        if (overlay_size > INT32_MAX) {
+            fprintf(stderr, "recomp afs slots: %s would pass 2 GB; not overlaid\n", archive_path);
             ok = false;
         }
     }
