@@ -2599,11 +2599,12 @@ static int doa3_beach_water(const RecompD3dVertexLayout *layout, const RecompD3d
 }
 
 /* Modern water (RECOMP_D3D_WATER=0 keeps the game's own). The Forest creek
-   is the texgen reflection with a stage-1 alpha mask; the Beach sea is the
-   layer above. The presenter shades both over a copy of the scene, so it
+   is the texgen reflection with a stage-1 alpha mask; the Beach's shallows
+   and open sea are the layers above, whose INV_SRC_ALPHA planes (Dusk's foam)
+   stay the game's. The presenter shades over a copy of the scene, so it
    needs the world matrix, the eye and the sun. The sky it mirrors is the fog
-   color. Returns true when the draw should be dropped. */
-static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layout,
+   color. */
+static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw)
 {
     static int allowed = -1;
@@ -2614,28 +2615,29 @@ static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         const char *value = getenv("RECOMP_D3D_WATER");
         allowed = !(value && value[0] == '0');
     }
-    if (!allowed) return false;
+    if (!allowed) return;
     int beach = draw->stage1_alpha ? 0 : doa3_beach_water(layout, draw);
-    /* The first sheet in a frame becomes the host film; the second only
-       doubles its ripples, so it is dropped. */
+    /* The first sheet in a frame becomes the host film; the second adds its
+       ripples on top as the game drew them. */
     static uint32_t film_frame = UINT32_MAX, sea_frame = UINT32_MAX;
     const uint32_t frame = recomp_d3d_frame_adapter_swap_counter();
     if (beach == 2) {
-        if (film_frame == frame) return true;
+        if (film_frame == frame) return;
         film_frame = frame;
     }
     /* Dusk draws no sheets, so its open sea is the first sheen after the
        shore planes; Day's film already covers that water. Earlier sheens
        with the same state are not sea. */
     if (beach == 3) {
-        if (sea_frame != frame || film_frame == frame) return false;
+        if (sea_frame != frame || film_frame == frame) return;
         sea_frame = UINT32_MAX;
     } else if (beach == 1) {
         sea_frame = frame;
+        return;
     }
     if ((!draw->stage1_alpha && !beach) ||
         !read_transform(device, D3D_TRANSFORM_WORLD, draw->water.world) ||
-        !read_transform(device, D3D_TRANSFORM_VIEW, view)) return false;
+        !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
     /* The sun is the stage's first directional light when it shines from above. */
     for (uint32_t light = *recomp_memory_u32(device + DOA3_DEVICE_LIGHTS); light;) {
         const float *l = (const float *)(const void *)guest_span(light, 0x90u);
@@ -2660,8 +2662,7 @@ static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         draw->water.sky[axis] = draw->fog.mode ? draw->fog.color[axis] : 0.8f;
     }
     draw->water.time = (float)(recomp_d3d_frame_adapter_swap_counter() % 3600000u) / 60.0f;
-    draw->water.kind = beach == 1 ? RECOMP_D3D_WATER_SEA : beach == 2 ? RECOMP_D3D_WATER_FILM :
-        beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
+    draw->water.kind = beach == 2 ? RECOMP_D3D_WATER_FILM : beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
     /* shortcut: the creek's current is a fixed world direction, against the
        Forest round-start camera's right axis (-0.33, 0, 0.94), so it runs
        right to left on screen; tune if another stage uses it. */
@@ -2670,7 +2671,6 @@ static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
     draw->water.enabled = true;
     draw->blend.src_factor = RECOMP_D3D_BLEND_ONE;
     draw->blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
-    return false;
 }
 
 /* D3D8 point lists, such as SNOW's falling snow, as quads
@@ -2873,7 +2873,7 @@ static void submit_doa3_draw(uint32_t primitive, uint32_t count,
     attach_doa3_lighting(device, &layout, draw, &scene_lights);
     attach_doa3_reflection_texgen(device, &layout, draw);
     attach_doa3_fog(&layout, draw);
-    if (attach_doa3_water(device, &layout, draw)) { ++draw_submitted; goto finished; }
+    attach_doa3_water(device, &layout, draw);
     /* XYZRHW without a diffuse field supplies white, including alpha. */
     if (layout.pretransformed && layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT &&
         recomp_d3d_texture_material_alpha_mode(

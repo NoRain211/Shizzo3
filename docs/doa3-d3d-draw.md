@@ -209,16 +209,18 @@ depth writes, COUNT2 texture matrix, no texgen). The INV_SRC_ALPHA one is a
 flat plane about 0.45 units below the ground, mostly hidden under the sand.
 The two additive ones are ripple sheets draped just above the sand; their
 vertex alpha falls to zero at the shoreline. Dusk draws three INV_SRC_ALPHA
-shore planes and no ripple sheets. On both, a flat additive sheen at sea
+shore planes, which hold the foam line, and no ripple sheets. Before them it
+draws a mirrored scene under sea level: the rocks, the sky and the sun's path.
+On both, a flat additive sheen at sea
 level (no texture matrix) follows; its vertex alpha rises from the waterline
 out to sea, and on Dusk it carries the visible streaks.
 
-Unless `RECOMP_D3D_WATER=0`, the host replaces these looks. The adapter
-matches by render state alone: every INV_SRC_ALPHA layer in that state (the
-day sea plane, all three Dusk shore planes) becomes sea, and the first ripple
-sheet of a frame becomes the film (the second sheet is dropped). In a frame
-without ripple sheets, the first sheen after a sea plane becomes the open sea,
-faded in by its vertex alpha. The match was checked on Beach day and dusk
+Unless `RECOMP_D3D_WATER=0`, the host redraws the ripples and keeps the rest
+of the game's picture. The adapter matches by render state alone: the first
+ripple sheet of a frame becomes the film. In a frame without ripple sheets,
+the first sheen after an INV_SRC_ALPHA plane becomes the open sea, faded in by
+its vertex alpha. The planes, with Dusk's foam, and the second sheet stay the
+game's. The match was checked on Beach day and dusk
 only; another stage drawing in the same state would get the water look too.
 The adapter supplies the world matrix, eye, the stage's
 first downward directional light as the sun, and the fog color as the sky. The
@@ -239,12 +241,16 @@ appears and stops after a frame without water. The water shader then:
   (screen-space reflections), ignoring hits on the bed under the water and
   falling back to the game's reflection texture on the creek and a sky
   gradient elsewhere;
-- reads the bed through the surface, bent by the waves, and absorbs light by
-  the distance it travels, so shallow water is clear and deep water tints;
-- adds caustics on the sea's bed and foam where the water thins at an edge.
+- reads what lies under the surface, bent by the waves: the creek's bed, the
+  sand under the film, and Dusk's mirrored scene, which must not be absorbed
+  or covered by a sky color, as it already is the reflection;
+- absorbs light by the distance it travels in the creek, lightly in the film;
+- adds the Beach layer's own ripple texture on top, caustics on the film's
+  sand and foam where the creek thins at an edge.
 
 The result is premultiplied (blend ONE, INV_SRC_ALPHA). The ripple sheet has
-no depth below it, so its vertex alpha stands in for depth. Colors, wave sizes
+no depth below it, so its vertex alpha stands in for depth. Without a scene
+copy (SDL_GPU's first frame with water) the Beach shows the game's own layer. Colors, wave sizes
 and the creek's flow direction are tuned by eye. Both presenters run the same
 shader, written in HLSL, GLSL and MSL, and pack its constants with
 `recomp_d3d_water_constants`.

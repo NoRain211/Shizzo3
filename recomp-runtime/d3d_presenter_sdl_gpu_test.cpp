@@ -444,9 +444,8 @@ static bool testReflectionTexgen()
     return passed;
 }
 
-// Modern water reads its world matrix, eye and sky from the uniform block. A black texture seen at a
-// grazing angle shows only the Fresnel sky term (blue); a packing slip leaves the constants zero and
-// the pixel black. The sun points down, so no glint adds to it.
+// Before the scene copy exists (the first frame with water), the beach adds only the game's own layer:
+// its texture times its alpha.
 static bool testWater()
 {
     RecompD3dPresenter *presenter = nullptr;
@@ -459,7 +458,7 @@ static bool testWater()
         vertices[i] = {{i & 1u ? 1.0f : -1.0f, i & 2u ? -1.0f : 1.0f, 0.5f}, {0, 0, -1}, {0.25f, 0}};
     }
     const uint16_t indices[] = {0, 1, 2, 3};
-    const uint32_t black[] = {0xff000000u};
+    const uint32_t blue[] = {0x800000ffu};
     auto clear = clearCommand();
     bool passed = expect("water clear", recomp_d3d_presenter_submit(presenter, &clear));
 
@@ -480,10 +479,10 @@ static bool testWater()
     draw.texture.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
     draw.texture.bits_per_pixel = 32;
     draw.texture.width = draw.texture.height = 1;
-    draw.texture_bytes = black;
-    draw.texture_byte_count = sizeof black;
+    draw.texture_bytes = blue;
+    draw.texture_byte_count = sizeof blue;
     draw.water.enabled = true;
-    draw.water.kind = RECOMP_D3D_WATER_SEA;
+    draw.water.kind = RECOMP_D3D_WATER_SHORE;
     draw.water.eye[1] = 0.05f;
     draw.water.eye[2] = 20.0f;
     draw.water.sun[1] = -1.0f;
@@ -493,7 +492,7 @@ static bool testWater()
     const bool read = presentCenterPixel(presenter, bgr);
     passed &= expect("destroy after water", recomp_d3d_presenter_destroy(&presenter));
 
-    if (!read || bgr[0] < 20 || bgr[1] > 8 || bgr[2] > 8) {
+    if (!read || bgr[0] < 126 || bgr[0] > 130 || bgr[1] > 8 || bgr[2] > 8) {
         std::fprintf(stderr, "FAIL water pixel read=%d bgr=%u,%u,%u\n", read, bgr[0], bgr[1], bgr[2]);
         passed = false;
     }
@@ -501,11 +500,12 @@ static bool testWater()
     return passed;
 }
 
-// With the scene, water shows the bed through it: an opaque red floor 0.2 below a sea seen from
-// straight above keeps about 80% of its red (absorption and a 4% sky reflection, which adds a
-// little blue). Without the scene the sea is its own dark body color; without the water the floor
-// stays full red. The scene depth starts the frame after the first water draw, so the second frame
-// is read. MSAA takes the same single-sample depth path.
+// With the scene, water shows the bed through it: an opaque red floor 0.2 below the beach film seen
+// from straight above keeps about 94% of its red (absorption and a 2% sky reflection, which adds a
+// little blue). Its world matrix, eye and sky come from the uniform block, so a packing slip loses
+// the blue. Without the scene the black film adds nothing; without the water the floor stays full
+// red. The scene depth starts the frame after the first water draw, so the second frame is read.
+// MSAA takes the same single-sample depth path.
 static bool testWaterScene(const char *msaa)
 {
     setenv("RECOMP_D3D_MSAA", msaa, 1);
@@ -549,7 +549,7 @@ static bool testWaterScene(const char *msaa)
         draw.texture_byte_count = sizeof red;
         if (water) {
             draw.water.enabled = true;
-            draw.water.kind = RECOMP_D3D_WATER_SEA;
+            draw.water.kind = RECOMP_D3D_WATER_FILM;
             for (uint32_t i = 0; i < 4; ++i) draw.water.world[i * 5] = 1;
             draw.water.eye[1] = 5.0f;
             draw.water.sun[1] = -1.0f;
@@ -570,7 +570,7 @@ static bool testWaterScene(const char *msaa)
     const bool read = passed && presentCenterPixel(presenter, bgr);
     passed &= expect("destroy after water scene", recomp_d3d_presenter_destroy(&presenter));
 
-    if (!read || bgr[2] < 180 || bgr[2] > 230 || bgr[0] < 4 || bgr[0] > 30) {
+    if (!read || bgr[2] < 230 || bgr[2] > 248 || bgr[0] < 2 || bgr[0] > 12) {
         std::fprintf(stderr, "FAIL water scene msaa=%s pixel read=%d bgr=%u,%u,%u\n", msaa, read, bgr[0], bgr[1], bgr[2]);
         passed = false;
     }

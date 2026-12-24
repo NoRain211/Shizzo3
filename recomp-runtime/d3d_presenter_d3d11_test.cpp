@@ -530,11 +530,11 @@ static bool testReflection(RecompD3dPresenter *presenter,
         std::fprintf(stderr, "FAIL modern water premultiplied result got=%08x\n", pixel);
         return false;
     }
-    // The sea ignores the mask, so it hides more of the bed than the masked creek.
-    water.water.kind = RECOMP_D3D_WATER_SEA;
+    // The beach film ignores the mask, so it hides more of the bed than the masked creek.
+    water.water.kind = RECOMP_D3D_WATER_FILM;
     if (submitDraw(presenter, water) != RECOMP_D3D_PRESENTER_OK || !firstPixel(&pixel)) return false;
     if ((pixel >> 24) <= creek_alpha || ((pixel >> 8) & 0xff) == 0) {
-        std::fprintf(stderr, "FAIL modern water sea result got=%08x\n", pixel);
+        std::fprintf(stderr, "FAIL modern water film result got=%08x\n", pixel);
         return false;
     }
     struct DiffuseVertex { float position[3]; uint32_t diffuse; float uv[2], uv1[2]; };
