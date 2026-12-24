@@ -93,6 +93,18 @@ suit recipes (`recipes/doaxbv-suits.pack.gz`) ship with the
 port; none of that game's data does. See
 [ShizzoX swimsuits](docs/doaxbv-swimsuits.md).
 
+### PC Settings in the game
+
+Press **F4**, or hold **Back** and press **Start** on any controller, to open
+PC Settings over the running game, and again (or **Esc** / **B**) to close it.
+It takes the keyboard, the mouse and the controller, and holds the launcher's
+settings plus some it does not list: sharpening, the keyboard's player, the
+select-screen options, the KO replay and the fight HUD's readouts. A yellow
+value starts with the next launch; the rest apply at once. A fight freezes
+while the page is open, except online, where only the settings that cannot
+affect the match are listed. Closing it saves to `private/launcher.json`,
+which the launcher reads too.
+
 ### Free camera
 
 Tick **Free camera** in the launcher, then in a fight or cutscene press
@@ -237,9 +249,9 @@ and l3;
 keys are A-Z, 0-9, F1-F9, F12, Up, Down, Left, Right, Enter, Backspace,
 Space, Tab, Shift, Ctrl and Esc. Buttons you leave out keep their keys,
 except that a key you give to one button leaves the button that had it. F10
-is a Windows system key and F11 is reserved, so neither can be bound. With
-the free camera on, F1, backquote, F12 and P keep their jobs, so a button
-bound to one of those does both.
+is a Windows system key and F11 is reserved, so neither can be bound. F4
+always opens PC Settings, and with the free camera on, F1, backquote, F12 and
+P keep their jobs, so a button bound to one of those does both.
 
 ## Display settings
 
