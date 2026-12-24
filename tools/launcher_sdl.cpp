@@ -37,15 +37,16 @@ const int kVolumes[] = {100, 75, 50, 25, 0};
 
 // Tab names are short: all five must fit the 320-pixel panel.
 // Every item before CHOOSE_ISO is a setting with choices; the rest are buttons, so they come last and have no choice count.
-enum Item { RESOLUTION, MSAA, VOLUME, WIDESCREEN, DISPLAY_MODE, FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
+enum Item { RESOLUTION, MSAA, VOLUME, WIDESCREEN, HUD, DISPLAY_MODE, FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
             CHOOSE_ISO, CHOOSE_FOLDER, BUILD, UPDATE, PLAY, ITEM_COUNT };
-const char *kLabels[] = {"RESOLUTION", "MSAA", "VOLUME", "SCREEN", "DISPLAY MODE", "FREE CAMERA", "SWIMSUITS", "START IN FAVORITE", "CHECK AT START",
+const char *kLabels[] = {"RESOLUTION", "MSAA", "VOLUME", "SCREEN", "HUD", "DISPLAY MODE", "FREE CAMERA", "SWIMSUITS", "START IN FAVORITE", "CHECK AT START",
                          "MOVIES", "VERSION", "DISC ISO", "DISC FOLDER", "BUILD", "UPDATE", "START GAME"};
 // Each row's information line; the panel shows two lines of it.
 const char *kRowInfo[] = {"Sets the render resolution. 480p opens in a window",
                           "Smooths polygon edges with multisampling",
                           "Sets the master volume",
-                          "Wider 3D view. The HUD and menus stay 4:3",
+                          "Wider 3D view. The HUD row shapes the HUD and menus",
+                          "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox",
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
                           "In game, F1 or a right-stick click flies the camera; P freezes",
                           "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite",
@@ -63,7 +64,7 @@ static_assert(std::size(kRowInfo) == ITEM_COUNT, "kRowInfo needs one line per It
 
 // How many values each setting steps through, before the buttons.
 const int kCounts[] = {static_cast<int>(std::size(kHeights)), static_cast<int>(std::size(kSamples)),
-    static_cast<int>(std::size(kVolumes)), static_cast<int>(std::size(kScreens)), static_cast<int>(std::size(kDisplayModes)),
+    static_cast<int>(std::size(kVolumes)), static_cast<int>(std::size(kScreens)), 2, static_cast<int>(std::size(kDisplayModes)),
     2, 2, 2, 2, 2,
     0}; // VERSION: count() gives the installed versions
 static_assert(std::size(kCounts) == CHOOSE_ISO, "kCounts needs one count per setting");
@@ -71,7 +72,7 @@ static_assert(std::size(kCounts) == CHOOSE_ISO, "kCounts needs one count per set
 struct Page { const char *name, *info; std::vector<int> rows; };
 const Page kPages[] = {
     {"GAME", "Starts the game, or builds it from your own DOA3 disc", {PLAY, VERSION, CHOOSE_ISO, CHOOSE_FOLDER, MOVIES, BUILD}},
-    {"VIDEO", "Sets resolution, anti-aliasing, screen shape and display mode", {RESOLUTION, MSAA, WIDESCREEN, DISPLAY_MODE}},
+    {"VIDEO", "Sets resolution, anti-aliasing, screen shape and display mode", {RESOLUTION, MSAA, WIDESCREEN, HUD, DISPLAY_MODE}},
     {"AUDIO", "Sets the master volume", {VOLUME}},
     {"GAMEPLAY", "Swimsuits need your DOAXBV disc: an .iso in private/ or doaxbv-path.txt",
      {FREE_CAMERA, SWIMSUITS, START_FAVORITE}},
@@ -88,6 +89,7 @@ struct Settings {
     int msaa = 1;
     int volume = 100;
     std::string screen = "4:3";
+    bool stretch_hud = false; // the HUD and menus fill a wide screen
     std::string display_mode = "auto"; // the launcher's Display Mode row
     bool free_camera = false;  // F1, ` or the right stick's click takes the camera
     bool swimsuits = true;   // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
@@ -208,6 +210,7 @@ Settings loadSettings(const std::string &path)
     // Only its four values are saved back; anything else is auto.
     if (settings.display_mode != "windowed" && settings.display_mode != "borderless" &&
         settings.display_mode != "fullscreen") settings.display_mode = "auto";
+    if (jsonValue(text, "stretch_hud", value)) settings.stretch_hud = value == "true";
     if (jsonValue(text, "free_camera", value)) settings.free_camera = value == "true";
     if (jsonValue(text, "swimsuits", value)) settings.swimsuits = value != "false";
     if (jsonValue(text, "swimsuit_start_favorite", value)) settings.start_favorite = value == "true";
@@ -223,6 +226,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     file << "{\n  \"height\": " << settings.height << ",\n  \"msaa\": " << settings.msaa
          << ",\n  \"smaa\": false,\n  \"volume\": " << settings.volume
          << ",\n  \"screen\": \"" << settings.screen << '"'
+         << ",\n  \"stretch_hud\": " << (settings.stretch_hud ? "true" : "false")
          << ",\n  \"display_mode\": \"" << settings.display_mode << '"'
          << ",\n  \"free_camera\": " << (settings.free_camera ? "true" : "false")
          << ",\n  \"swimsuits\": " << (settings.swimsuits ? "true" : "false")
@@ -355,6 +359,7 @@ struct Launcher {
         case MSAA: return kSamples[choice[item]] == 1 ? "OFF" : std::to_string(kSamples[choice[item]]) + "X";
         case VOLUME: return kVolumes[choice[item]] == 0 ? "MUTE" : std::to_string(kVolumes[choice[item]]) + "%";
         case WIDESCREEN: return kScreens[choice[item]];
+        case HUD: return choice[item] ? "STRETCHED" : "4:3";
         case DISPLAY_MODE: return kDisplayModes[choice[item]];
         case VERSION: return versions.empty() ? "NONE" : upper(versions[choice[item]].name);
         case CHOOSE_ISO:
@@ -950,6 +955,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < static_cast<int>(std::size(kDisplayModes)); ++i) {
         if (settings.display_mode == lower(kDisplayModes[i])) launcher.choice[DISPLAY_MODE] = i;
     }
+    launcher.choice[HUD] = settings.stretch_hud ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
     launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
     launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
@@ -1087,6 +1093,7 @@ int main(int argc, char **argv)
                 ? std::to_string(std::min(mode->w, mode->h * 4)) + ":" + std::to_string(mode->h)
                 : "64:27";
         }
+        settings.stretch_hud = launcher.choice[HUD] != 0;
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
         settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
         settings.start_favorite = launcher.choice[START_FAVORITE] != 0;

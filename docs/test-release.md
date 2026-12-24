@@ -47,7 +47,8 @@ over this folder; your private\ files stay, and the launcher restarts.
 Then choose Build again to apply the update to the game. This needs a
 release package with a VERSION file, so releases before the first one that
 has it must be updated by hand.
-Widescreen widens the 3D view; the HUD and menus stay 4:3 in the center. The first
+Widescreen widens the 3D view; the HUD and menus stay 4:3 in the center,
+or fill the width with HUD set to Stretched. The first
 boots fill the game's cache while the intro plays. Saves and the cache
 live in private\play-disc (USA 3.0) and private\play-disc-jp (Japan 3.1).
 
