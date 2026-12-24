@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build the DOA3 runner from a user-owned ISO or extracted disc folder."""
 import argparse
+import filecmp
 import gzip
 import hashlib
 import http.client
@@ -378,7 +379,9 @@ def prepare_play_disc(disc, movies, name="play-disc", base=None):
         size = file.stat().st_size
         cut = not movies and file.suffix.casefold() == ".sfd" and size > MOVIE_STUB
         target = folder / relative
-        if target.is_file() and target.stat().st_size == (MOVIE_STUB if cut else size):
+        # An earlier build may have filled this name from base, at the same size as the mod's own file.
+        if (target.is_file() and target.stat().st_size == (MOVIE_STUB if cut else size)
+                and (cut or base is None or filecmp.cmp(target, file))):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".tmp")
@@ -695,7 +698,7 @@ def build(source, movies=True, extractor=None, costumes=True):
         print(f"Filling {len(filled)} missing file(s) from private/{base.relative_to(ROOT / 'private').as_posix()}",
               flush=True)
     print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
-    prepare_play_disc(disc, movies, play, base=base if filled else None)
+    prepare_play_disc(disc, movies, play, base=base)
     if windows:
         os.environ["PATH"] = os.pathsep.join(map(str, windows_tools() + [os.environ["PATH"]]))
         shutil.rmtree(ROOT / "private" / "w64devkit-2.11.0", ignore_errors=True)  # 0.5's toolchain, 720 MB

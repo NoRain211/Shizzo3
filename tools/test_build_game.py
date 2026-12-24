@@ -354,6 +354,13 @@ class PlayDiscTests(unittest.TestCase):
             self.assertEqual([p.name for p in play.iterdir() if p.name.casefold() == "default.xbe"],
                              ["Default.xbe"])
 
+            # The mod supplying a file filled earlier wins, even at the same size.
+            (patch_dir / "voice.afs").write_bytes(b"pp--voice")
+            os.utime(patch_dir / "voice.afs", (1, 1))
+            prepare_play_disc(patch_dir, movies=True, name="play-disc-pp", base=base)
+            self.assertEqual((play / "voice.afs").read_bytes(), b"pp--voice")
+            self.assertEqual((base / "voice.afs").read_bytes(), b"voice.afs")
+
     def test_doa3_pp_refuses_cut_base_movies_unless_no_movies(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)):
             root = Path(folder)
