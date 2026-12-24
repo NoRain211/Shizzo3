@@ -12,13 +12,13 @@ mkdir -p "$(dirname "${OUT}")"
 # Git Bash on Windows hands Docker Windows paths, and must not rewrite the container's.
 if command -v cygpath >/dev/null 2>&1; then
     export MSYS_NO_PATHCONV=1
-    SRC="$(cygpath -m "${ROOT}/tools")"
+    SRC="$(cygpath -m "${ROOT}")"
     DEST="$(cygpath -m "$(dirname "${OUT}")")"
 else
-    SRC="${ROOT}/tools"
+    SRC="${ROOT}"
     DEST="$(dirname "${OUT}")"
 fi
-docker run --rm --platform linux/amd64 -v "${SRC}:/src:ro" -v "${DEST}:/out" ubuntu:22.04 bash -euxc '
+docker run --rm --platform linux/amd64 -v "${SRC}/tools:/src/tools:ro" -v "${SRC}/recomp-runtime:/src/recomp-runtime:ro" -v "${DEST}:/out" ubuntu:22.04 bash -euxc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config curl ca-certificates \
@@ -33,7 +33,8 @@ cmake -S SDL3-3.4.12 -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_IN
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF
 cmake --build sdl-build
 cmake --install sdl-build
-g++ -O2 -std=c++17 -o /out/launcher-linux-x86_64 /src/launcher_sdl.cpp -I/opt/sdl/include \
+g++ -O2 -std=c++17 -o /out/launcher-linux-x86_64 /src/tools/launcher_sdl.cpp /src/recomp-runtime/settings_file.cpp \
+    -I/src/recomp-runtime -I/opt/sdl/include \
     -static-libstdc++ -static-libgcc $(PKG_CONFIG_PATH=/opt/sdl/lib/pkgconfig pkg-config --static --libs sdl3)
 strip /out/launcher-linux-x86_64
 objdump -p /out/launcher-linux-x86_64 | grep NEEDED
