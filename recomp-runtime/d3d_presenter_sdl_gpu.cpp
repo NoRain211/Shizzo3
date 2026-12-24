@@ -1417,7 +1417,7 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
             s += "                    float cos_theta = u.directional_directions[i].w;\n";
             s += "                    float cos_phi = u.directional_colors[i].w;\n";
             s += "                    float t = saturate((rho - cos_phi) / max(cos_theta - cos_phi, 1e-6));\n";
-            s += "                    float spot = rho > cos_theta ? 1.0 : (rho <= cos_phi ? 0.0 : (u.light_ambient[i].w > 0.0 ? pow(max(t, 1e-6), u.light_ambient[i].w) : 1.0));\n";
+            s += "                    float spot = rho >= cos_theta ? 1.0 : (rho <= cos_phi ? 0.0 : (u.light_ambient[i].w > 0.0 ? pow(max(t, 1e-6), u.light_ambient[i].w) : 1.0));\n";
             s += "                    atten *= spot;\n";
             s += "                }\n";
             s += "            }\n";
@@ -1954,7 +1954,7 @@ std::string buildGlslVertexShader(const RecompD3dVertexLayout &layout, uint32_t 
             s += "                    float cos_theta = u.directional_directions[i].w;\n";
             s += "                    float cos_phi = u.directional_colors[i].w;\n";
             s += "                    float t = clamp((rho - cos_phi) / max(cos_theta - cos_phi, 1e-6), 0.0, 1.0);\n";
-            s += "                    float spot = rho > cos_theta ? 1.0 : (rho <= cos_phi ? 0.0 : (u.light_ambient[i].w > 0.0 ? pow(max(t, 1e-6), u.light_ambient[i].w) : 1.0));\n";
+            s += "                    float spot = rho >= cos_theta ? 1.0 : (rho <= cos_phi ? 0.0 : (u.light_ambient[i].w > 0.0 ? pow(max(t, 1e-6), u.light_ambient[i].w) : 1.0));\n";
             s += "                    atten *= spot;\n";
             s += "                }\n";
             s += "            }\n";

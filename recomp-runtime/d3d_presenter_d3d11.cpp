@@ -1981,7 +1981,7 @@ bool drawShaderSource(
             "                    float cos_theta = directional_directions[i].w;\n"
             "                    float cos_phi = directional_colors[i].w;\n"
             "                    float t = saturate((rho - cos_phi) / max(cos_theta - cos_phi, 1e-6f));\n"
-            "                    float spot = rho > cos_theta ? 1.0f : (rho <= cos_phi ? 0.0f : (light_ambient[i].w > 0.0f ? pow(max(t, 1e-6f), light_ambient[i].w) : 1.0f));\n"
+            "                    float spot = rho >= cos_theta ? 1.0f : (rho <= cos_phi ? 0.0f : (light_ambient[i].w > 0.0f ? pow(max(t, 1e-6f), light_ambient[i].w) : 1.0f));\n"
             "                    atten *= spot;\n"
             "                }\n"
             "            }\n"
