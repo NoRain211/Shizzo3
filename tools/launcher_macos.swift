@@ -166,6 +166,8 @@ final class LauncherView: NSView {
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
                           ["Auto", "Windowed", "Borderless", "Fullscreen"],
                           LauncherView.displayModes.firstIndex(of: settings["display_mode"] as? String ?? "auto") ?? 0)
+    let water = Row("Water", "The beach and the forest stream. Original is the Xbox game's look",
+                    ["Original", "Enhanced"], boolSetting("enhanced_water", true) ? 1 : 0)
     let volume = Row("Volume", "Sets the master volume", volumes.map { $0 == 0 ? "Mute" : "\($0)%" },
                      volumes.firstIndex(of: intSetting("volume", 100)) ?? 0)
     let freeCamera = Row("Free Camera", "F1, \u{60} or a right-stick click flies the camera; P freezes the game",
@@ -187,7 +189,7 @@ final class LauncherView: NSView {
         Page(name: "GAME", info: "Starts the game, or builds it from your own DOA3 disc",
              rows: [playRow, versionRow, chooseGame, movies, buildRow]),
         Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, screen shape and display mode",
-             rows: [resolution, msaa, screen, displayMode]),
+             rows: [resolution, msaa, screen, displayMode, water]),
         Page(name: "AUDIO", info: "Sets the master volume", rows: [volume]),
         Page(name: "GAMEPLAY", info: "Chooses the free camera and the DOAXBV swimsuits",
              rows: [freeCamera, swimsuits, startFavorite, disc]),
@@ -444,6 +446,7 @@ final class LauncherView: NSView {
             "volume": volumes[volume.index],
             "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
             "display_mode": LauncherView.displayModes[displayMode.index],
+            "enhanced_water": water.index == 1,
             "free_camera": freeCamera.index == 1,
             "check_updates": checkAtStart.index == 1,
             // Without an installed version the saved pick stays.

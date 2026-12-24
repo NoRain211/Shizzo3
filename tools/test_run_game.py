@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from build_game import MOVIE_STUB
 from package_test import build_launchers
-from run_game import (adx_encoder, chosen_version, installed_versions, keyboard_map, main, rebuild_after_update, runner)
+from run_game import (adx_encoder, chosen_version, installed_versions, keyboard_map, launcher_settings, main,
+                      rebuild_after_update, runner)
 
 
 class KeyboardMapTests(unittest.TestCase):
@@ -89,6 +90,16 @@ Press Up; Press Up; Press Right
             # E opened VIDEO, Right stepped 1080p to 1440p, Down moved to MSAA,
             # Up twice reached the tabs, where Right turned to AUDIO.
             self.assertEqual(result.stdout.split(), ["3", "1", "False", "2"])
+
+class LauncherSettingsTests(unittest.TestCase):
+    def test_water_is_enhanced_until_the_launcher_picks_original(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            saved = Path(folder) / "private" / "launcher.json"
+            saved.parent.mkdir()
+            for text, expected in (("{}", "1"), ('{"enhanced_water": true}', "1"), ('{"enhanced_water": false}', "0")):
+                saved.write_text(text, encoding="utf-8")
+                self.assertEqual(launcher_settings()["RECOMP_D3D_WATER"], expected)
+
 
 class InstalledVersionTests(unittest.TestCase):
     """The versions private/build.json lists, most recently built last, and the pick."""
