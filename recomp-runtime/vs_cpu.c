@@ -23,10 +23,11 @@
 
    Tag needs two pads still: Sparring's tag select picks for three fighters.
 
-   Japan 3.1 and Europe 3.2 have every address below (docs/doa3-select.md),
-   but their lifts merge the battle start and the match end into the fight's
-   state dispatcher, so neither is a function to wrap there. Their forwards
-   bind none of these hooks, and they keep retail Versus. */
+   Japan 3.1 (and DOA3++, its mod) and Europe 3.2 run the same code, but
+   their lifts merge the battle start and the match end into the fight's state
+   dispatcher, so neither is a function to wrap there. The dispatcher runs one
+   state a frame, so their forwards wrap it and the hook reads which state is
+   next (recomp_vs_cpu_fight_state). */
 enum {
     SLOTS = DOA3(0x008613a8u, 0x009b7c88u, 0x00972ce8u),       /* u32 per frontend mode, 2 when it can be chosen */
     PADS = DOA3(0x005e5ed0u, 0x0073c8c8u, 0x006f7928u),        /* bit per pad port that has a controller */
@@ -45,11 +46,7 @@ enum {
     SIDE_MODES = DOA3(0x0048a2a4u, 0x005a25d4u, 0x005a3014u),  /* u8 per side: the game mode a character select returns to */
     OWNER = DOA3(0x0048899fu, 0x005a0cd7u, 0x005a1717u),       /* u8: the one human's side */
     HUMAN_SIDES = DOA3(0x00488984u, 0x005a0cbcu, 0x005a16fcu), /* u8: bit per side a human plays, set by the battle start */
-    /* The battle start and the match end as functions to wrap; 0 where the
-       lift merges them into the dispatcher (Japan 0x00072FE0 and 0x00073870,
-       Europe 0x00072E20 and 0x000736F0). */
-    BATTLE_START = DOA3(0x00077a30u, 0u, 0u),
-    MATCH_END = DOA3(0x000711f0u, 0u, 0u),
+    FIGHT_STATE = DOA3(0x004a0474u, 0x005b1424u, 0x005b1e64u), /* u32: the dispatcher's next state */
     PICK_BYTES = 10u,
     SIDE_PICKS = 5u,
     SIDE_RECORD = 0x68u,
@@ -66,8 +63,13 @@ enum {
     SLOT_OPEN = 2u,
     CHARACTER_SELECT = 2u,
     LEAVING = 2u,
+
+    MATCH_END = 2u,
+    ROUND_END = 4u,
+    BATTLE_START = 5u,
 };
 
+static bool installed;   /* off online, in replays, input logs and SyncTest */
 static bool active;      /* the one-pad Versus is on the way to its fight */
 static bool fighting;    /* its fight has started */
 static uint8_t picks[PICK_BYTES], costumes[PICK_BYTES]; /* as the hand-off set them */
@@ -81,19 +83,14 @@ static uint8_t byte_at(uint32_t address) { return *recomp_memory(address, 1u); }
 static uint16_t word_at(uint32_t address) { uint16_t v; memcpy(&v, recomp_memory(address, 2u), 2u); return v; }
 static void set_byte(uint32_t address, uint8_t v) { *recomp_memory(address, 1u) = v; }
 
-/* An address missing for this build is 0. The hooks need every one, so
-   with any missing (Japan and Europe today) they pass straight through. */
-bool recomp_vs_cpu_available(void)
+void recomp_vs_cpu_install(bool online)
 {
-    static const uint32_t addresses[] = {
-        SLOTS, PADS, GAME_MODE, BATTLE_MODE, PLAYERS, DIFFICULTY, STORY_DIFFICULTY,
-        PICKS, COSTUMES, FIGHTER, REMATCH, MENU_STATE, SIDE_MODES, OWNER, HUMAN_SIDES,
-        BATTLE_START, MATCH_END,
-    };
-    for (size_t i = 0u; i < sizeof addresses / sizeof addresses[0]; ++i)
-        if (addresses[i] == 0u) return false;
-    return true;
+    installed = !online;
+    active = false;
+    fighting = false;
 }
+
+bool recomp_vs_cpu_available(void) { return installed; }
 
 static unsigned pads(void)
 {
@@ -210,14 +207,15 @@ void recomp_vs_cpu_versus(RecompFunction original)
 /* After the hand-off the main loop writes random fighters over the picks
    (0x0006ec80, 0x000500b0's preload), and the battle start loads what is
    there: on the first match, AGAIN or a new character select. It runs with
-   the hand-off's picks, as Versus's 1. */
+   the hand-off's picks, as Versus's 1. After a QUIT the title's demo fights
+   run without passing the main menu, in another battle mode; they keep theirs. */
 void recomp_vs_cpu_start(RecompFunction original)
 {
     if (!recomp_vs_cpu_available()) {
         original();
         return;
     }
-    if (fighting) {
+    if (fighting && byte_at(BATTLE_MODE) == GAME_VERSUS) {
         memcpy(recomp_memory(PICKS, PICK_BYTES), picks, PICK_BYTES);
         memcpy(recomp_memory(COSTUMES, PICK_BYTES), costumes, PICK_BYTES);
         for (uint32_t side = 0u; side < 2u; ++side) {
@@ -226,6 +224,20 @@ void recomp_vs_cpu_start(RecompFunction original)
         }
     }
     recomp_vs_cpu_versus(original);
+}
+
+/* Japan's and Europe's fight dispatcher (Japan 0x00072f50, Europe 0x00072d90)
+   jumps to one state's code: 5 the battle start (Japan 0x00072fe0), 2 the
+   match end (0x00073870) and 4 the round end (0x00074a30), which USA wraps as
+   functions. */
+void recomp_vs_cpu_fight_state(RecompFunction original)
+{
+    switch (*recomp_memory_u32(FIGHT_STATE)) {
+    case BATTLE_START: recomp_vs_cpu_start(original); return;
+    case MATCH_END:
+    case ROUND_END: recomp_vs_cpu_versus(original); return;
+    default: original(); return;
+    }
 }
 
 /* The result menu's CHARACTER SELECT goes back to Versus's select, where one
