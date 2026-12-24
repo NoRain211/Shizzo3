@@ -19,6 +19,7 @@
 #include "scene_freeze_adapter.h"
 #include "select_memory.h"
 #include "stage_select.h"
+#include "widescreen.h"
 
 #include <SDL3/SDL.h>
 
@@ -47,7 +48,7 @@ constexpr std::uint32_t White = 0xffffffffu, Gray = 0xffa8a8b0u, Dim = 0xff68687
     Yellow = 0xffffd040u, Backdrop = 0xe0000000u;
 
 // The page in the overlay's 640 x 480 space.
-constexpr float Edge = 40.0f, Wide = 560.0f, TabsY = 84.0f, TabStep = 140.0f, RowsY = 122.0f, RowStep = 27.0f,
+constexpr float Edge = 40.0f, Wide = 560.0f, TabsY = 84.0f, TabStep = 140.0f, RowsY = 122.0f, RowStep = 26.0f,
     ValueX = 330.0f, InfoY = 382.0f, FooterY = 444.0f;
 
 struct {
@@ -240,16 +241,18 @@ void leavePage()
 }
 
 /* The pointer in the overlay's space: the picture sits centered in the window
-   at its own shape. */
+   at its own shape. The overlay's 640 units span the picture's 4:3 center, or
+   its whole width with RECOMP_D3D_HUD_STRETCH. */
 bool pointer(float *x, float *y, bool *down)
 {
     float px, py, width, height;
+    unsigned w = 4u, h = 3u;
     if (!recomp_input_host_pointer(&px, &py, &width, &height, down)) return false;
-    const float aspect = recomp_overlay_display_aspect();
+    if (!recomp_widescreen(&w, &h)) { w = 4u; h = 3u; }
+    const float aspect = static_cast<float>(w) / static_cast<float>(h);
     const float shownWidth = std::min(width, height * aspect), shownHeight = shownWidth / aspect;
-    const float scale = 480.0f / shownHeight;
-    *x = 320.0f + (px - width * 0.5f) * scale;
-    *y = 240.0f + (py - height * 0.5f) * scale;
+    *x = 320.0f + (px - width * 0.5f) * 480.0f * recomp_overlay_display_aspect() / shownWidth;
+    *y = 240.0f + (py - height * 0.5f) * 480.0f / shownHeight;
     return true;
 }
 
