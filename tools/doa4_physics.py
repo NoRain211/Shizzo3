@@ -2,18 +2,19 @@
 """DOA4 Section-B physics conversion into DOA2U CAT physics records."""
 import struct
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
+import numpy as np
 
-from doa4_format import grid_fits, remap_model_object
+from doa2u_format import u32
+from doa2u_physics import effects
 from doa4_rig import moved_points
 import doa4_x360 as x360
 
-# DOA2U holds 80 kind-1 chain slots and 8 kind-FA copy records per fighter.
+# What DOA2U holds per fighter: kind-1 chains and their links, kind-FA copies,
+# and bytes of the work pool the chains and the kind-2 grids share.
 MAX_CHAINS = 80
+MAX_CHAIN_LINKS = 16
 MAX_COPIES = 8
+POOL_LIMIT = 0xC800
 
 # DOA2U capsule handlers pair span axis 0 with (z, y), 1 with (x, z), and 2 with (x, y).
 CAP_UV = ((2, 1), (0, 2), (0, 1))
@@ -21,12 +22,7 @@ CAP_UV = ((2, 1), (0, 2), (0, 1))
 
 def vertex_indices(model, obj, refs):
     """Translate packed source declaration/byte offsets to concatenated XPR indices."""
-    source = getattr(model, "obj_source", None)
-    if source is not None:
-        which, mesh = source[int(obj)]
-    else:
-        which = int(obj >= model.base)
-        mesh = obj - which * model.base
+    which, mesh = model.obj_source[obj]
     x = model.sources[which]
     decls = x360.decls(x.d, x360.Chunk(x.d, x.chunks()["MdlGeo"].offs[mesh]))
     sizes = np.array([d[2] for d in decls])
@@ -88,8 +84,7 @@ def low_maps(model):
             tag, high, low, ix = struct.unpack_from(">HHH2xI", data, at)
             if tag != 0xFFFF:
                 continue
-            high = remap_model_object(model, high + base)
-            low = remap_model_object(model, low + base)
+            high, low = model.obj_map[high + base], model.obj_map[low + base]
             ends = np.flatnonzero(np.frombuffer(data, ">u4", offset=ix) == 0xFFFFFFFF)
             if not len(ends):
                 raise ValueError("unterminated kind-FA copy list")
@@ -111,14 +106,14 @@ def low_maps(model):
 
 
 def mcl_objects(model):
-    """Object indices written by DOA4 MULTI_CLOTH layers, or None if cat+20 is unknown."""
+    """The objects DOA4's MULTI_CLOTH layers write."""
     objs = set()
     for cat, base in model.cats:
         mc, = x360.u32s(cat, 20, 1)
         if not mc:
             continue
         if cat[mc:mc + 11] != b"MULTI_CLOTH":
-            return None
+            raise ValueError("unknown cloth section")
         cnt, tbl = x360.u32s(cat, mc + 24, 2)
         if not cnt or not tbl:
             continue
@@ -130,9 +125,28 @@ def mcl_objects(model):
                 seen_w.add(wpos)
                 obj_rel, _start, _size, used, nxt, _wflag = x360.u32s(cl, wpos + 24, 6)
                 if used:
-                    objs.add(remap_model_object(model, base + obj_rel))
+                    objs.add(model.obj_map[base + obj_rel])
                 wpos = (wr + nxt) if nxt else 0
     return objs
+
+
+def anchor_object(model, entry):
+    """The object a chain hangs from by a vertex, or None if it hangs from its bone."""
+    _kind, off, obj, src, tag = entry
+    if tag in (2, 3) or not x360.u32s(src, off + 0x44, 1)[0]:
+        return None
+    from_head, _mesh = model.obj_source[obj]
+    return model.obj_map[src[off + 2] + from_head * model.base]
+
+
+def physics_objects(model):
+    """Every object the soft bodies, their copies and the cloth layers name."""
+    found = mcl_objects(model)
+    for entry in model.entries:
+        found.update((entry[2], anchor_object(model, entry)))
+    for high, low, _refs in low_maps(model):
+        found.update((high, low))
+    return found - {None}
 
 
 def shorten(nodes, links, step, limit):
@@ -332,12 +346,8 @@ def physics_section(model, max_links):
         if tag != 2:
             anchor, = struct.unpack_from("<I", header, 0x44)
             if anchor:
-                anchor_obj = header[2]
-                if obj >= model.base:
-                    anchor_obj += getattr(model, "orig_base", model.base)
-                anchor_obj = remap_model_object(model, anchor_obj)
-                header[2] = anchor_obj
-                index, = vertex_indices(model, anchor_obj, np.array([anchor], dtype=np.uint32))
+                header[2] = anchor_object(model, entries[i])
+                index, = vertex_indices(model, header[2], np.array([anchor], dtype=np.uint32))
                 if index == 0:
                     raise ValueError(f"chain anchor on OBJ {header[2]} maps to reserved offset zero")
                 struct.pack_into("<I", header, 0x44, int(index) * 32)
@@ -397,3 +407,47 @@ def physics_section(model, max_links):
         at = append(struct.pack("<HHII", 0xFFFF, high, low, start))
         struct.pack_into("<II", out, 8 * i, 0xFA, at)
     return out
+
+
+# ---- DOA2U's limits ---------------------------------------------------------
+
+def grid_fits(rows, columns, flags):
+    """Whether a DOA2U kind-2 cloth grid fits DOA2U's 28x24 node table."""
+    if rows <= 0 or columns <= 0 or rows > 28 or columns > 24:
+        return False
+    return rows * (columns + 1) <= 700 or (flags & 0xFFFF) == 0
+
+
+def pool_bytes(section):
+    """How much of the work pool a DOA2U soft-body section takes."""
+    total = 0
+    for kind, at in effects(section):
+        if kind == 1:
+            total += section[at] * 0x40
+        elif kind == 2:
+            rows, columns = section[at + 5], section[at + 6]
+            total += rows * 0x1C + columns * 4 + rows * (columns + 1) * 0x40
+    return total
+
+
+def check_limits(section):
+    """Refuse a soft-body section that DOA2U has no room for."""
+    records = effects(section)
+    for kind, at in records:
+        if kind == 1 and section[at] > MAX_CHAIN_LINKS:
+            raise ValueError(f"physics chain has {section[at]} links (limit {MAX_CHAIN_LINKS})")
+        if kind == 2 and not grid_fits(section[at + 5], section[at + 6], u32(section, at + 8)):
+            raise ValueError(f"physics grid {section[at + 5]}x{section[at + 6]} exceeds table")
+    kinds = [kind for kind, _at in records]
+    groups = sum(kind == -2 and before != -2 for before, kind in zip([None, *kinds], kinds))
+    for count, limit, label in (
+        (kinds.count(1), MAX_CHAINS, "kind-1 chains"),
+        (kinds.count(2), 8, "kind-2 grids"),
+        (kinds.count(3), 16, "kind-3 accessories"),
+        (kinds.count(-6), MAX_COPIES, "0xFA low-detail copies"),
+        (groups, 16, "0xFE groups"),
+    ):
+        if count > limit:
+            raise ValueError(f"{label} count {count} exceeds limit {limit}")
+    if pool_bytes(section) > POOL_LIMIT:
+        raise ValueError(f"physics pool {pool_bytes(section)} exceeds limit {POOL_LIMIT}")

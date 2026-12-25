@@ -95,11 +95,11 @@ Costumes live as `<stem>.tpr` and `<stem>.cat` pairs inside three AFS archives
 
 - `tools/doa4_costume.py`: reads one costume from the disc
   (`load_costume`), loads the stock rig, builds the DOA2U meshes, materials,
-  joints, morphs, XPR and CAT, and checks the result.
+  joints, XPR and CAT, and checks the result.
 - `tools/doa4_x360.py`: Xbox 360 `XPR2`, DOA4 `CAT`, material-override, and Xenos texture readers.
 - `tools/doa4_rig.py`: stock DOA2U joint offset measurement and DOA4 skeleton/eye adaptation.
-- `tools/doa4_physics.py`: DOA4 Section-B physics conversion.
-- `tools/doa4_format.py`: DOA2U limits and the pose, morph and physics-limit helpers for its CAT.
+- `tools/doa4_physics.py`: DOA4 Section-B physics conversion, and DOA2U's limits for it.
+- `tools/doa4_morphs.py`: face, chest and hand shapes, matched to DOA2U's and trimmed to fit.
 - `tools/doa2u_format.py`: DOA2U disc files, decryption and the XPR, list and joint readers.
 - `tools/disc_source.py`: XDVDFS ISO and disc folder readers.
 - `tools/test_doa4_costume.py`, `tools/test_import_costumes.py`: synthetic-data unit tests.

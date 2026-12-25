@@ -119,7 +119,7 @@
     "tools/test_doa2u_face.py",
     "tools/test_doa2u_physics.py",
     "tools/doa4_costume.py",
-    "tools/doa4_format.py",
+    "tools/doa4_morphs.py",
     "tools/doa4_physics.py",
     "tools/doa4_rig.py",
     "tools/doa4_x360.py",

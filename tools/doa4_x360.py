@@ -4,10 +4,7 @@ from dataclasses import dataclass
 import math
 import struct
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
+import numpy as np
 
 
 def u32s(data, offset, count):

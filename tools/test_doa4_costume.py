@@ -8,30 +8,19 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+try:
+    import numpy as np
+except ImportError:
+    raise unittest.SkipTest("numpy is not installed")
+
 import doa2u_format
+from doa2u_format import u32
 import doa4_costume
-import doa4_format
+import doa4_morphs
 import doa4_physics
 import doa4_rig
 import doa4_x360 as x360
-
-
-def _build_afs(files):
-    """Build a minimal valid AFS archive from {name: bytes}."""
-    names = list(files)
-    header = b"AFS\0" + struct.pack("<I", len(names))
-    data_start = len(header) + 8 * len(names) + 8
-    body = bytearray()
-    entries = []
-    for name in names:
-        data = files[name]
-        entries.append((data_start + len(body), len(data)))
-        body += data
-        body += b"\0" * (-len(data) % 4)
-    name_table = b"".join(name.encode("latin-1").ljust(32, b"\0") + b"\0" * 16 for name in names)
-    link = struct.pack("<II", data_start + len(body), len(name_table))
-    index = [struct.pack("<II", o, s) for o, s in entries]
-    return header + b"".join(index) + link + bytes(body) + name_table
+from test_import_costumes import make_afs
 
 
 def _build_doa4_disc(root, files):
@@ -40,17 +29,29 @@ def _build_doa4_disc(root, files):
     (root / "SOUND" / "bgm_stream.xwb").write_bytes(b"")
     (root / "snd.afs").write_bytes(b"")
     for archive in doa4_costume.DOA4_ARCHIVES:
-        (root / archive).write_bytes(_build_afs(files if archive == "chrthree.afs" else {"dmy.bin": b""}))
+        (root / archive).write_bytes(make_afs(list(files.items()) if archive == "chrthree.afs" else [("dmy.bin", b"")]))
     return root
+
+
+def _model(vertices=(), **fields):
+    """A ``Costume`` of the body's file alone, with those vertices for its objects and these fields."""
+    count = len(vertices)
+    return SimpleNamespace(**{
+        "name": "kas06", "base": count, "vertices": list(vertices), "world": [np.eye(4)] * count,
+        "mesh": [SimpleNamespace(materials=[], weights=None)] * count,
+        "obj_map": list(range(count)), "obj_source": [(0, i) for i in range(count)],
+        "high": {}, "low": {}, "joint": {}, "shadow": dict.fromkeys(range(15), 0), "extra": {1: [], 9: []},
+        "bone": {}, "local": set(), "entries": [], "cats": [], "origins": {}, "textures": {},
+        "skin_spec": None, "helena_bow_override": None, "shift": None, **fields})
 
 
 def _material(blob, number):
     """(cull, colors, flags, tag) of an OBJ record's material command."""
     at = 0xA0
     for _ in range(number):
-        at += doa4_format.u32(blob, at + 4)
+        at += u32(blob, at + 4)
     colors = struct.unpack_from("<17f", blob, at + 0x20)
-    return doa4_format.u32(blob, at + 12), colors, *struct.unpack_from("<2I", blob, at + 0x68)
+    return u32(blob, at + 12), colors, *struct.unpack_from("<2I", blob, at + 0x68)
 
 
 class Doa4ReaderTests(unittest.TestCase):
@@ -178,16 +179,13 @@ class Doa4ReaderTests(unittest.TestCase):
         self.assertEqual(x360.material_overrides(b"NOTC" + bytes(128)), {})
 
 
-@unittest.skipIf(doa4_format.np is None, "numpy not installed")
 class Doa4ConversionTests(unittest.TestCase):
     def test_stitch_preserves_authored_winding(self):
-        np = doa4_format.np
         indices = np.array([0, 1, 2, -1, 0, 1, 2], dtype=np.int32)
         self.assertEqual(doa4_costume.triangles(doa4_costume.stitch(indices)), [(0, 1, 2), (0, 1, 2)])
         self.assertEqual(doa4_costume.triangles(doa4_costume.stitch(indices, flip=True)), [(1, 0, 2), (1, 0, 2)])
 
     def test_quantize_handles_zero_and_midpoint_weights(self):
-        np = doa4_format.np
         q = doa4_rig.quantize(np.array([
             [0.0, 0.0, 0.0],
             [0.25, 0.75, 0.0],
@@ -196,15 +194,14 @@ class Doa4ConversionTests(unittest.TestCase):
         self.assertEqual(q.tolist(), [0, 12, 4])
 
     def test_parent_cycle_is_refused(self):
-        node = tuple(doa4_format.np.eye(4).ravel())
+        node = tuple(np.eye(4).ravel())
         with mock.patch.object(x360, "hierarchy", return_value=[(node, 0, -1), (node, 1, 2), (node, 2, 1)]):
             with self.assertRaisesRegex(ValueError, "own ancestor"):
                 x360.world_matrices(None)
 
-    def test_head_objects_are_numbered_after_the_bodys(self):
-        np = doa4_format.np
+    def test_a_vertex_is_looked_up_in_its_own_file(self):
         head = SimpleNamespace(d=b"", chunks=lambda: {"MdlGeo": SimpleNamespace(offs=[0, 1, 2, 3])})
-        model = SimpleNamespace(base=2, sources=[None, head])
+        model = SimpleNamespace(sources=[None, head], obj_source={5: (1, 3)})
         with mock.patch.object(x360, "Chunk", side_effect=lambda _data, offset: offset), \
              mock.patch.object(x360, "decls", return_value=[(0, 0, 10, 0, 32, [])]) as decls:
             self.assertEqual(doa4_physics.vertex_indices(model, 5, np.array([64], np.uint32)).tolist(), [2])
@@ -214,12 +211,11 @@ class Doa4ConversionTests(unittest.TestCase):
         copies = struct.pack(">3I", 32, 64, 0xFFFFFFFF)
         section = struct.pack(">4I", 0xFA << 24, 16, 0xFF << 24, 0) + struct.pack(">HHH2xI", 0xFFFF, 3, 4, 28) + copies
         cat = b"CAT\0" + struct.pack(">5I", 24, 24, 0, 0, 0) + section
-        model = SimpleNamespace(cats=[(cat, 0)])
+        model = SimpleNamespace(cats=[(cat, 0)], obj_map=range(5))
         with mock.patch.object(doa4_physics, "vertex_indices", side_effect=lambda _m, _o, refs: refs // 32):
             self.assertEqual(list(doa4_physics.low_maps(model)), [(3, 4, struct.pack("<2I", 32, 64))])
 
     def test_adapt_skeleton_matches_target_offsets(self):
-        np = doa4_format.np
         # Build a synthetic 15-bone skeleton with eyes and slightly shorter limbs.
         origins = {2: np.array([0.5, 0.9, 0.0])}
         base_offs = {
@@ -240,9 +236,9 @@ class Doa4ConversionTests(unittest.TestCase):
         }
         def fill(b):
             if b not in origins:
-                origins[b] = fill(doa4_rig.PARENT[b]) + base_offs[b]
+                origins[b] = fill(doa2u_format.PARENTS[b]) + base_offs[b]
             return origins[b]
-        for b in doa4_rig.PARENT:
+        for b in doa2u_format.PARENTS:
             fill(b)
         origins[17] = origins[1] + np.array([0.030, 0.105, 0.075])
         origins[21] = origins[1] + np.array([-0.030, 0.105, 0.075])
@@ -257,14 +253,7 @@ class Doa4ConversionTests(unittest.TestCase):
                  0: (shoulder, shoulder + target[8] - base_offs[8])}
         for bone, (before, _after) in moves.items():
             verts[bones.index(bone)][0, :3] = before
-        model = SimpleNamespace(
-            origins=origins,
-            bone={i: b for i, b in enumerate(bones)},
-            joint={},
-            local=set(),
-            vertices=verts,
-            mesh=[SimpleNamespace(weights=None) for _ in bones],
-        )
+        model = _model(verts, origins=origins, bone=dict(enumerate(bones)))
         doa4_rig.adapt_skeleton(model, "kas", target)
         residuals = doa4_rig.compare_skeleton(model, target)
         self.assertLess(max(np.linalg.norm(v) for v in residuals.values()), 1e-6)
@@ -272,7 +261,6 @@ class Doa4ConversionTests(unittest.TestCase):
             np.testing.assert_allclose(model.vertices[bones.index(bone)][0, :3], after, atol=1e-6, err_msg=f"bone {bone}")
 
     def test_pack_collider_and_kind2_yaw_limit(self):
-        np = doa4_format.np
         def shift(bone, xyz):
             out = np.zeros_like(xyz)
             if bone == 0:
@@ -319,9 +307,9 @@ class Doa4ConversionTests(unittest.TestCase):
         struct.pack_into(">6f", sec, p54_off + 0x1C, 0.5, 1.0, 1.0, -0.029, 0.0, 0.0)
         cat = b"CAT\0" + struct.pack(">5I", 0, 24, 24 + len(sec), 0, 0) + bytes(sec)
         recs = list(doa4_physics.records(cat, 0))
-        model2 = SimpleNamespace(entries=recs, cats=[(cat, 0)], shift=None, local=set())
+        model2 = _model(entries=recs, cats=[(cat, 0)])
         with mock.patch.object(doa4_physics, "vertex_indices", side_effect=lambda _m, _o, arr: arr):
-            out = doa4_physics.physics_section(model2, doa4_format.MAX_CHAIN_LINKS)
+            out = doa4_physics.physics_section(model2, doa4_physics.MAX_CHAIN_LINKS)
         rec_out = struct.unpack_from("<II", out, 0)[1]
         lt_out, wt_out, at_out = struct.unpack_from("<3I", out, rec_out + 52)
         p54_out = struct.unpack_from("<I", out, rec_out + 0x54)[0]
@@ -337,13 +325,12 @@ class Doa4ConversionTests(unittest.TestCase):
         cat = cat[:24] + bytes(sec)
         model2.entries, model2.cats = list(doa4_physics.records(cat, 0)), [(cat, 0)]
         with mock.patch.object(doa4_physics, "vertex_indices", side_effect=lambda _m, _o, arr: arr):
-            out = doa4_physics.physics_section(model2, doa4_format.MAX_CHAIN_LINKS)
+            out = doa4_physics.physics_section(model2, doa4_physics.MAX_CHAIN_LINKS)
         lengths_at, _widths, _angles, _points, refs_at = struct.unpack_from(
             "<5I", out, struct.unpack_from("<II", out, 0)[1] + 52)
         self.assertEqual(refs_at, lengths_at, "the vertex list before the length table is empty")
 
     def test_shoulder_boundary_pivots_and_collapsed_triangles(self):
-        np = doa4_format.np
         def make_template_cat(pivots):
             sec = bytearray(4 * (len(pivots) + 1))
             for idx, (a, b, rows6_9) in enumerate(pivots):
@@ -384,10 +371,10 @@ class Doa4ConversionTests(unittest.TestCase):
             1: np.array([0.0, 0.30, 0.0]),
             8: np.array([0.15, 0.24, -0.04]),
         }
-        model = SimpleNamespace(
+        model = _model(
+            [verts[:4].copy(), verts.copy()],
             joint={1: 0, 8: 1},
             origins=origins,
-            vertices=[verts[:4].copy(), verts.copy()],
             mesh=[SimpleNamespace(weights=weights[:4], materials=[mat]),
                   SimpleNamespace(weights=weights, materials=[mat])],
         )
@@ -408,7 +395,6 @@ class Doa4ConversionTests(unittest.TestCase):
         self.assertTrue(np.allclose(piv[3], p0 - span, atol=1e-6))
 
     def test_leg_blend_xyzb1_promotes_leg_joints_out_of_section_d(self):
-        np = doa4_format.np
         verts = np.array([
             [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             [0.1, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
@@ -417,19 +403,14 @@ class Doa4ConversionTests(unittest.TestCase):
         mat = x360.Material(np.array([0, 1, 2], dtype=np.int32), 0, (1.0,) * 12 + (0.0,), False, False)
         leg_w = np.array([[0.75, 0.25], [0.5, 0.5], [0.1, 0.9]], dtype=np.float32)
         neck_w = np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]], dtype=np.float32)
-        model = SimpleNamespace(
-            name="kas06",
-            base=2,
+        model = _model(
+            [verts.copy(), verts.copy()],
             mesh=[SimpleNamespace(materials=[mat], weights=neck_w),
                   SimpleNamespace(materials=[mat], weights=leg_w)],
-            vertices=[verts.copy(), verts.copy()],
-            world=[np.eye(4), np.eye(4)],
             bone={0: 1, 1: 6},
             joint={1: 0, 6: 1},
             high={0: 0, 1: 0},
             low={0: 0},
-            shadow={b: 0 for b in range(15)},
-            extra={1: [], 9: []},
             origins={0: np.zeros(3), 1: np.array([0.0, 0.3, 0.0]), 2: np.array([0.0, -0.2, 0.0]), 6: np.array([0.1, -0.25, 0.0])},
             textures={(0, 0): (15, 4, 4, bytes(16))},
         )
@@ -440,17 +421,14 @@ class Doa4ConversionTests(unittest.TestCase):
         self.assertTrue(np.allclose(v9[:, 3], [0.75, 0.5, 0.1], atol=1e-6))
 
         tmpl = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(4)
-        with mock.patch.object(doa4_costume, "apa_block", return_value=b"\x00" * 16), \
-             mock.patch.object(doa4_costume, "physics_section", return_value=b"\x00" * 16), \
-             mock.patch.object(doa4_costume, "physics_pool_bytes", return_value=0), \
-             mock.patch.object(doa4_costume, "morph_sets", return_value=[]), \
-             mock.patch.object(doa4_costume, "_fit_morphs", return_value=b""):
+        with mock.patch.object(doa4_costume, "apa_block", return_value=bytes(16)), \
+             mock.patch.object(doa4_costume, "physics_section", return_value=struct.pack("<2I", 0xFF, 0)), \
+             mock.patch.object(doa4_costume, "morph_sets", return_value=[]):
             cat = doa4_costume.make_cat(model, tmpl)
-        self.assertEqual(doa2u_format.doa2u_lists(cat).weighted, [(doa4_costume.LEG_BLEND_PALETTE[6], 1)])
+        self.assertEqual(doa2u_format.doa2u_lists(cat).weighted, [(doa4_costume.LEG_NUMBERS[6], 1)])
         self.assertEqual([joint.bone for joint in doa2u_format.read_joints(cat, False)], [1])
 
     def test_female_skin_shading_jann_hair_and_helena_bow_materials(self):
-        np = doa4_format.np
         verts = np.array([
             [0.0, 0.0, 0.0,  0.0, 0.0,  1.0, 0.0, 0.0],
             [0.1, 0.0, 0.0,  0.0, 0.0,  1.0, 1.0, 0.0],
@@ -469,14 +447,11 @@ class Doa4ConversionTests(unittest.TestCase):
             x360.Material(np.array([0, 1, 2], dtype=np.int32), 1, bow_colors, False, True),
         ]
         bow_ov = (1.25, 0.65, 0.15, 0.0, 0.9, 0.9, -0.0, 0.0, 0.9, 1.1, 4.8, 0.0, 3.0)
-        model = SimpleNamespace(
-            name="hel06", base=10, bone={0: 1}, high={1: 0},
-            vertices=[verts], mesh=[SimpleNamespace(materials=mats)], world=[np.eye(4)],
-            helena_bow_override=bow_ov, skin_spec=skin_colors[8:11],
-        )
+        model = _model([verts], name="hel06", bone={0: 1}, mesh=[SimpleNamespace(materials=mats)],
+                       helena_bow_override=bow_ov, skin_spec=skin_colors[8:11])
         blob = doa4_costume.object_data(model, 0, 0, 0, {(0, 0): 0, (0, 1): 1})
         _cull, colors, _flags, tag = _material(blob, 0)
-        self.assertEqual(tag, doa4_costume._DOA2U_SKIN_SPEC_KEY)
+        self.assertEqual(tag, doa4_costume._DOA2U_SKIN_TAG)
         self.assertAlmostEqual(colors[16], 10.0, places=5)
         _cull, colors, _flags, tag = _material(blob, 1)
         self.assertEqual(tag, doa4_costume.HELENA_BOW_TAG)
@@ -485,16 +460,12 @@ class Doa4ConversionTests(unittest.TestCase):
 
         # Jann Lee back-to-back hair sheets get 0xFF00004C, specular (flags 3), cull=1.
         jmat = x360.Material(np.array([0, 1, 2, -1, 3, 4, 5], dtype=np.int32), 0, hair_colors, True, False)
-        jmodel = SimpleNamespace(
-            name="jan00", base=10, bone={0: 1},
-            vertices=[verts], mesh=[SimpleNamespace(materials=[jmat])], world=[np.eye(4)],
-        )
+        jmodel = _model([verts], name="jan00", bone={0: 1}, mesh=[SimpleNamespace(materials=[jmat])])
         jblob = doa4_costume.object_data(jmodel, 0, 0, 0, {(0, 0): 0})
         cull, _colors, flags, tag = _material(jblob, 0)
         self.assertEqual((cull, flags, tag), (1, 3, 0xFF00004C))
 
     def test_ayane_head_sorts_blended_front_fringe_after_rear_hair(self):
-        np = doa4_format.np
         body_mesh = SimpleNamespace(vertices=np.zeros((3, 8), dtype=np.float32), weights=None, materials=[])
         # Front fringe at z=0.08 listed BEFORE rear hair at z=-0.05 on ayaaa head (obj 1).
         head_verts = np.array([
@@ -520,7 +491,6 @@ class Doa4ConversionTests(unittest.TestCase):
         self.assertIs(model.mesh[model.high[1]].materials[1], front_fringe)
 
     def test_hand_pose_keys_rejects_repurposed_splayed_apa_code(self):
-        np = doa4_format.np
         # 5 hand vertices (4 fingertips across z + 1 thumb in mid-x).
         rest = np.array([
             [0.10, 0.0, -0.03],
@@ -539,15 +509,14 @@ class Doa4ConversionTests(unittest.TestCase):
         stock_poses = [rest, curled]
         doa4_poses = np.stack([rest, curled, splayed])
         model = SimpleNamespace(body_cat=b"")
-        with mock.patch.object(doa4_costume, "pose_tables", return_value=[([(10, 1)], {})]), \
-             mock.patch.object(doa4_costume, "_doa4_apa_table", return_value=([(10, 2)], {})), \
-             mock.patch.object(doa4_costume, "apv_sets", return_value=[(0, 0, np.arange(5), stock_poses, np.zeros(0, int), [])]), \
-             mock.patch.object(doa4_costume, "mpp", return_value=(np.arange(5), np.arange(5), doa4_poses)):
-            keys = doa4_costume._hand_pose_keys(model, b"", 2, 3)
+        with mock.patch.object(doa4_morphs, "pose_tables", return_value=[([(10, 1)], {})]), \
+             mock.patch.object(doa4_morphs, "_doa4_pose_table", return_value=([(10, 2)], {})), \
+             mock.patch.object(doa4_morphs, "shape_sets", return_value=[SimpleNamespace(positions=stock_poses)]), \
+             mock.patch.object(doa4_morphs, "mpp", return_value=(np.arange(5), np.arange(5), doa4_poses)):
+            keys = doa4_morphs._hand_pose_keys(model, b"", 2, 3)
         self.assertEqual(keys, [0, 1])
 
     def test_prune_unused_objects_preserves_mpp_and_enforces_128_cap(self):
-        np = doa4_format.np
         # 4 meshes: 0 (high), 1 (unreferenced), 2 (MPP target), 3 (unreferenced).
         # Build a tiny big-endian CAT with MPV slot 0 targeting OBJ 2.
         mpv_off = 32
@@ -558,26 +527,12 @@ class Doa4ConversionTests(unittest.TestCase):
         struct.pack_into(">4s28xII", cat, mpv_off, b"MPV\0", 1, mpp_rel)
         struct.pack_into(">4s8x4I", cat, mpp_off, b"MPP\0", 2, 0, 1, 28)
         struct.pack_into(">I", cat, mpp_off + 28, 0)  # non-0xFFFFFFFF vertex ref
-        verts = np.zeros((3, 8), dtype=np.float32)
-        model = SimpleNamespace(
-            base=4,
-            cats=[(bytes(cat), 0)],
-            mesh=[SimpleNamespace(materials=[]) for _ in range(4)],
-            vertices=[verts.copy() for _ in range(4)],
-            world=[np.eye(4) for _ in range(4)],
-            high={0: 0},
-            low={0: 0},
-            shadow={b: 0 for b in range(15)},
-            joint={},
-            bone={0: 0, 1: 0, 2: 0, 3: 0},
-            local=set(),
-            extra={1: [], 9: []},
-            entries=[],
-        )
-        removed = doa4_costume.prune_unused_objects(model)
-        self.assertEqual(removed, 2)
+        model = _model([np.full((3, 8), i, np.float32) for i in range(4)], cats=[(bytes(cat), 0)],
+                       high={0: 0}, low={0: 0}, bone={0: 0, 1: 0, 2: 0, 3: 0})
+        doa4_costume.prune_unused_objects(model)
+        self.assertEqual([vertices[0, 0] for vertices in model.vertices], [0, 2])
         self.assertEqual(len(model.mesh), 2)
-        self.assertEqual(doa4_costume.mpp_info(model, 0)[2], 1)
+        self.assertEqual(doa4_morphs.mpp_info(model, 0)[2], 1)
 
         # >128 objects raises ValueError in check_object_limit.
         big = SimpleNamespace(mesh=[None] * 129)
@@ -585,7 +540,6 @@ class Doa4ConversionTests(unittest.TestCase):
             doa4_costume.check_object_limit(big)
 
     def test_full_resolution_textures_exceeding_8mib_are_not_downscaled(self):
-        np = doa4_format.np
         # Create a 4096x2048 DXT5 texture (8,388,608 bytes) + a second 2048x2048 DXT5
         # texture (4,194,304 bytes) -> > 12 MiB XPR data block, verified without shrinking.
         verts = np.array([
@@ -597,18 +551,12 @@ class Doa4ConversionTests(unittest.TestCase):
         mat1 = x360.Material(np.array([0, 1, 2], dtype=np.int32), 1, (1.0,) * 12 + (0.0,), False, False)
         tex0 = bytes(4096 * 2048)
         tex1 = bytes(2048 * 2048)
-        model = SimpleNamespace(
-            name="kas06",
-            base=1,
+        model = _model(
+            [verts],
             mesh=[SimpleNamespace(materials=[mat0, mat1], weights=None)],
-            vertices=[verts],
-            world=[np.eye(4)],
             bone={0: 0},
-            joint={},
             high={0: 0},
             low={0: 0},
-            shadow={b: 0 for b in range(15)},
-            extra={1: [], 9: []},
             textures={(0, 0): (15, 4096, 2048, tex0), (0, 1): (15, 2048, 2048, tex1)},
         )
         xpr = doa4_costume.make_xpr(model)
@@ -639,7 +587,6 @@ class Doa4ConversionTests(unittest.TestCase):
         self.assertEqual(model.textures[(0, 1)][:3], (15, 2048, 2048))
 
     def test_shadow_prisms_extract_and_replace(self):
-        np = doa4_format.np
         # Build a synthetic stock template CAT (with tag 5) and XPR0 with 15 simple prisms.
         verts = np.array([
             [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -647,14 +594,7 @@ class Doa4ConversionTests(unittest.TestCase):
             [0.0, 0.1, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         ], dtype=np.float32)
         mat = x360.Material(np.array([0, 1, 2], dtype=np.int32), None, (1.0,) * 12 + (1.0,), False, False)
-        tmpl_model = SimpleNamespace(
-            name="kas00", base=15,
-            mesh=[SimpleNamespace(materials=[mat]) for _ in range(15)],
-            vertices=[verts.copy() for _ in range(15)],
-            world=[np.eye(4) for _ in range(15)],
-            bone={i: i for i in range(15)},
-            textures={},
-        )
+        tmpl_model = _model([verts] * 15, mesh=[SimpleNamespace(materials=[mat])] * 15, bone={i: i for i in range(15)})
         tmpl_xpr = doa4_costume.make_xpr(tmpl_model)
         sec_a = bytearray(0x40)
         struct.pack_into("<2I", sec_a, 0, 2, 0xFFFFFFFF)
@@ -667,14 +607,7 @@ class Doa4ConversionTests(unittest.TestCase):
         self.assertEqual(len(prisms), 15)
 
         # Model where shadow bones share obj 0 (also in high): replacement must append 15 slots.
-        dst = SimpleNamespace(
-            mesh=[SimpleNamespace(materials=[mat])],
-            vertices=[verts.copy()],
-            world=[np.eye(4)],
-            high={0: 0}, low={0: 0}, joint={}, extra={1: [], 9: []}, entries=[], cats=[],
-            bone={0: 0},
-            shadow={b: 0 for b in range(15)},
-        )
+        dst = _model([verts], high={0: 0}, low={0: 0}, bone={0: 0})
         doa4_costume.replace_shadow_prisms(dst, prisms)
         self.assertEqual(len(dst.mesh), 16)
         self.assertEqual([dst.shadow[b] for b in range(15)], list(range(1, 16)))

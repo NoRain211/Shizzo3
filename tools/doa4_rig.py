@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stock DOA2U skeleton measurement and DOA4-to-DOA2U limb/eye adaptation."""
-try:
-    import numpy as np
-except ImportError:
-    np = None
+import numpy as np
 
-import doa2u_format
+from doa2u_format import HAND_PARENTS, PARENTS, parse_doa2u, read_joints
 
 # Stock DOA2U left-eye bone (bone 17) offsets from head (bone 1) in model units;
 # right eye (bone 21) mirrors X. Measured from stock head/eye world matrices.
@@ -26,38 +23,33 @@ MEASURED_EYES = {
     "zac": (0.0305, 0.1342, 0.0860),
 }
 
-# Child -> parent in retail joint order. 24/25 are the wrist joints' forearm
-# frames; their bind origins coincide with 4/10.
-PARENT = {
-    1: 0, 0: 2, 3: 7, 8: 0, 4: 8, 7: 6, 6: 2, 5: 4,
-    9: 13, 14: 0, 10: 14, 13: 12, 12: 2, 11: 10,
-}
-WRIST = {5: 24, 11: 25}
+
+def parent_share(weights):
+    """How much of its parent bone each vertex of a DOA4 joint follows, from 0 to 1."""
+    w = np.maximum(np.asarray(weights, dtype=np.float64), 0.0)
+    total = w.sum(1)
+    return np.divide(w[:, 1] + 0.5 * w[:, 2:].sum(1), total, out=np.zeros(len(w)), where=total > 0)
 
 
 def quantize(weights):
-    """Quantize DOA4 half-float joint weights into DOA2U's 0..16 parent blend units."""
-    w = np.maximum(weights, 0.0)
-    total = w.sum(1)
-    parent = np.divide(w[:, 1] + 0.5 * w[:, 2:].sum(1), total, out=np.zeros(len(w)), where=total > 0)
-    return np.floor(16 * parent + 0.5).astype(int)
+    """The parent's share in the sixteenths a DOA2U joint has."""
+    return np.floor(16 * parent_share(weights) + 0.5).astype(int)
 
 
 def moved_points(model, bone, xyz):
-    """Apply `model.shift` to bone-space positions when skeleton adaptation is active."""
+    """Bone-space positions on the skeleton the model was fitted to."""
     xyz = np.asarray(xyz, float)
-    shift = getattr(model, "shift", None)
-    if shift is None or bone >= 0x80 or bone not in model.origins:
+    if model.shift is None or bone not in model.origins:
         return xyz
-    return xyz + shift(bone, xyz.reshape(-1, 3)).reshape(xyz.shape)
+    return xyz + model.shift(bone, xyz.reshape(-1, 3)).reshape(xyz.shape)
 
 
 def measure_stock_offsets(cat, xpr):
     """Yield (bone, xyz) joint offsets measured from one decrypted DOA2U costume."""
-    objects = doa2u_format.parse_doa2u(xpr)
-    for joint in doa2u_format.read_joints(cat, False):
+    objects = parse_doa2u(xpr)
+    for joint in read_joints(cat, False):
         a = joint.bone
-        if a not in PARENT or joint.parent != WRIST.get(a, PARENT[a]):
+        if a not in PARENTS or joint.parent != HAND_PARENTS.get(a, PARENTS[a]):
             continue
         v = np.frombuffer(objects[joint.obj].vertices, "<f4").reshape(-1, 8)
         child, parent = np.asarray(joint.pivots[:2], "<f4")
@@ -74,7 +66,7 @@ def measure_stock_offsets(cat, xpr):
 
 
 def compare_skeleton(model, target_offsets):
-    return {a: target_offsets[a] - (model.origins[a] - model.origins[b]) for a, b in PARENT.items()}
+    return {a: target_offsets[a] - (model.origins[a] - model.origins[b]) for a, b in PARENTS.items()}
 
 
 def _head_lift(host, old):
@@ -90,7 +82,6 @@ def _head_lift(host, old):
 def adapt_skeleton(model, host, target_offsets):
     """Stretch each DOA4 limb onto the host fighter's stock DOA2U joint offsets."""
     errors = compare_skeleton(model, target_offsets)
-    model.shift = None
     if max(np.linalg.norm(d) * 1000 for d in errors.values()) < 0.1:
         return
     old = model.origins.copy()
@@ -98,10 +89,10 @@ def adapt_skeleton(model, host, target_offsets):
 
     def origin(a):
         if a not in new:
-            new[a] = origin(PARENT[a]) + target_offsets[a]
+            new[a] = origin(PARENTS[a]) + target_offsets[a]
         return new[a]
 
-    for a in PARENT:
+    for a in PARENTS:
         origin(a)
     lift, eyes = _head_lift(host, old)
     for a, parent in ((17, 1), (21, 1), (24, 4), (25, 10)):
@@ -139,7 +130,7 @@ def adapt_skeleton(model, host, target_offsets):
         v = model.vertices[i][:, :3]
         dif = shift(a, v)
         if i in joints:
-            b = PARENT[a]
+            b = PARENTS[a]
             w = quantize(model.mesh[i].weights)[:, None] / 16
             dif = (1 - w) * dif + w * (shift(b, v + old[a] - old[b]) - errors[a])
         model.vertices[i][:, :3] = v + dif.astype(np.float32)
