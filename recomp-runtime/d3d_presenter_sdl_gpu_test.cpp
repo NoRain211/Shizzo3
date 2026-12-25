@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_presenter.h"
 #include "d3d_draw_model.h"
+#include "input_keyboard_win32.h"
 #include "screenshot.h"
 
 #include <SDL3/SDL.h>
@@ -640,13 +641,27 @@ static bool testClose()
         return false;
     }
 
-    // Push close event
+    // A click released before the page looks still counts, once; the close comes with it.
     SDL_Event event{};
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 12.0f;
+    event.button.y = 34.0f;
+    SDL_PushEvent(&event);
+    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    SDL_PushEvent(&event);
+    event = {};
     event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
     SDL_PushEvent(&event);
 
     RecompD3dPresenterError error = tick(presenter, 1);
     bool passed = expect("close status", error, RECOMP_D3D_PRESENTER_CLOSED);
+    float x = 0.0f, y = 0.0f;
+    if (!recomp_input_keyboard_take_click(&x, &y) || x != 12.0f || y != 34.0f ||
+        recomp_input_keyboard_take_click(&x, &y)) {
+        std::fprintf(stderr, "FAIL: a short click must count once, where it was pressed\n");
+        passed = false;
+    }
 
     // Sticky close check
     passed &= expect("sticky close",

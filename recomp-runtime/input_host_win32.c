@@ -756,7 +756,7 @@ bool recomp_input_host_mouse_drag(float *dx, float *dy)
     return held;
 }
 
-bool recomp_input_host_pointer(float *x, float *y, float *width, float *height, bool *down)
+bool recomp_input_host_pointer(float *x, float *y, float *width, float *height)
 {
     if (!focused()) return false;
 #ifdef _WIN32
@@ -769,12 +769,11 @@ bool recomp_input_host_pointer(float *x, float *y, float *width, float *height, 
     *y = (float)point.y;
     *width = (float)area.right;
     *height = (float)area.bottom;
-    *down = pressed(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON);
 #else
     int w = 0, h = 0;
     SDL_Window *window = SDL_GetMouseFocus();
     if (window == NULL || !SDL_GetWindowSize(window, &w, &h) || w <= 0 || h <= 0) return false;
-    *down = (SDL_GetMouseState(x, y) & SDL_BUTTON_LMASK) != 0u;
+    SDL_GetMouseState(x, y);
     *width = (float)w;
     *height = (float)h;
 #endif
