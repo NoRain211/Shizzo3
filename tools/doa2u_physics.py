@@ -134,7 +134,7 @@ def _link_frame(direction, draw_pass=1):
     return transpose((_cross(y, z), y, z))
 
 
-def _twist(frame, turn, draw_pass=1):
+def _twist(frame, turn, draw_pass):
     """Take link-space points to the frame DOA3 gives the same link."""
     direction = [-row[1] for row in frame]
     after = _link_frame(_turn(turn, direction), draw_pass)
@@ -469,13 +469,13 @@ class _Section:
         flat = self.references(references, sum(map(len, nodes)))
         if not _same_axes(turn):
             rest = iter(flat)
-            frame = None
+            frame, draw_pass = None, self.source[offset + 3]
             for link, points in enumerate(nodes):
                 pairs = [(point[:3], self.rest(number, found[0]))
                          for point, found in zip(points, [next(rest) for _ in points])
                          if found]
-                frame = _fit_rotation(pairs) or frame or _link_frame(self.settled(offset))
-                twist = _twist(frame, turn)
+                frame = _fit_rotation(pairs) or frame or _link_frame(self.settled(offset), draw_pass)
+                twist = _twist(frame, turn, draw_pass)
                 nodes[link] = [(*_turn(twist, point), point[3]) for point in points]
         return (ids, self.add_nodes(nodes), self.add_references(number, flat), 0,
                 self.add_chain(chain, number, turn))
