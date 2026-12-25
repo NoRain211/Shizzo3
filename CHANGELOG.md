@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.9.0 — 2026-12-25
+
+Settings inside the game, a new launcher, a stretched HUD, Versus against the
+CPU on every version, and online play between Windows and Linux. Both online
+players need 0.9.0: it cannot play against 0.8.x.
+
+### Added
+
+- **PC Settings in the game** (#188, #213). **PC SETTINGS** in Options and
+  **QUICK SETTINGS** in the pause and Sparring menus change the launcher's
+  settings without leaving the game. F4, or Start with Back held, opens the
+  same page. A yellow value applies at the next start.
+- **HUD: 4:3 or Stretched** (#181, #213). Stretched fills a wide screen with
+  the HUD and menus, as on an Xbox set to 16:9. 4:3 stays the default.
+- **Versus against the CPU** on Japan 3.1, Europe 3.2 and DOA3++ (#189, #213).
+  USA 3.0 already had it.
+- **Water: Original or Enhanced** (#213), in the launcher and the game.
+
+### Changed
+
+- **New launcher design** on Windows, Linux and macOS (#216): pages and Play
+  in a sidebar, options set with one click, build progress with a Cancel
+  button, and a Reset Defaults button that asks twice. F5 plays from any page.
+- **Enhanced water** (#207, #213) keeps the Beach's own reflections, foam and
+  second layer of ripples, and adds its waves on top of them.
+
+### Fixed
+
+- **Online desync between Windows and Linux or macOS**, and between players
+  with Movies on and off (#214). These matches ended before character select.
+- **Black screen at the start with Movies off** (#214). The game waited for
+  START after the TECMO logo. It now goes on to the title screen.
+- **MSAA on Vulkan and Metal** (#213) no longer makes translucent effects too
+  thin.
+- **Quick clicks on the PC Settings page** (#215), such as a touchpad tap, are
+  no longer lost.
+
 ## 0.8.7 — 2026-12-24
 
 Installs Gultigargar's costumes again.
