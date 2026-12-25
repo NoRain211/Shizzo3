@@ -30,9 +30,6 @@ enum {
     HIT_AFTER = 5,          /* presents after a loss of life */
     DOWN_AFTER = 4,
     REST = 60,              /* presents checked after the last frame is saved */
-    TAG_EVERY = 300,        /* a tag team's shots come mid-way between its tags */
-    /* Presents after character select appears. */
-    SELECT_FIGHTER = 60, SELECT_ROW = 180, SELECT_SHOT = 360, SELECT_SHOT_AGAIN = 480, SELECT_LEAVE = 500,
     GIVE_UP = 5400,         /* presents of fighting without all three */
     FAULT_LINES = 24,
 };
@@ -63,17 +60,14 @@ static struct {
 } check;
 static unsigned entry;      /* the RECOMP_FORCE_COSTUME entry on test */
 
-enum { CHECK_OFF, CHECK_VERSUS, CHECK_TAG, CHECK_SELECT };
-
-int recomp_costume_check_enabled(void)
+bool recomp_costume_check_enabled(void)
 {
-    static int mode = -1;
-    if (mode < 0) {
+    static int enabled = -1;
+    if (enabled < 0) {
         const char *setting = getenv("RECOMP_COSTUME_CHECK");
-        mode = setting == NULL || OBJECTS == 0 ? CHECK_OFF : strcmp(setting, "1") == 0 ? CHECK_VERSUS :
-            strcmp(setting, "tag") == 0 ? CHECK_TAG : strcmp(setting, "select") == 0 ? CHECK_SELECT : CHECK_OFF;
+        enabled = OBJECTS != 0 && setting != NULL && strcmp(setting, "1") == 0;
     }
-    return mode;
+    return enabled != 0;
 }
 
 unsigned recomp_costume_check_battle(void)
@@ -87,44 +81,19 @@ unsigned recomp_costume_check_battle(void)
 
 bool recomp_costume_check_pad(uint32_t port, RecompInputGamepad *pad)
 {
-    static uint32_t frame, arrived;
-    const int mode = recomp_costume_check_enabled();
-    if (port > (mode == CHECK_TAG ? 1u : 0u)) return false;
+    static uint32_t frame;
+    static bool arrived;
+    if (port != 0u) return false;
     *pad = (RecompInputGamepad){0};
-    if (port == 1u) {
-        /* The ladder picks its own opponents, so a second player joins. */
-        if (arrived == 0u) return true;
-        if (check.fought % TAG_EVERY == TAG_EVERY / 2u) pad->analog_buttons[4] = RECOMP_INPUT_ANALOG_PRESSED;
-        else if (frame % 16u == 8u && !recomp_game_round_live()) {
-            if (frame % 32u == 8u) pad->buttons = RECOMP_INPUT_BUTTON_START;
-            else pad->analog_buttons[RECOMP_INPUT_ANALOG_A] = RECOMP_INPUT_ANALOG_PRESSED;
-        }
-        return true;
-    }
     ++frame;
-    if (arrived == 0u) {
-        const bool there = mode == CHECK_TAG ? recomp_game_walk_to_tag_select(frame, pad) :
-            recomp_game_walk_to_versus(frame, true, pad);
-        if (there) arrived = frame;
+    if (!arrived) {
+        arrived = recomp_game_walk_to_versus(frame, true, pad);
         /* The port's own Versus menu reads the pad as it draws. */
-        const bool show = there ? mode == CHECK_SELECT : recomp_game_at_main_menu();
+        const bool show = !arrived && recomp_game_at_main_menu();
         recomp_d3d_frame_adapter_set_suppressed(!show, !show);
-        return true;
-    }
-    const uint32_t since = frame - arrived;
-    if (mode == CHECK_SELECT && since <= SELECT_LEAVE) {
-        /* The first fighter, then Up to the last costume row, a save costume
-           when there is one, and time for its preview to load and turn. */
-        if (since == SELECT_LEAVE) recomp_d3d_frame_adapter_set_suppressed(true, true);
-        else if (since == SELECT_FIGHTER) pad->analog_buttons[RECOMP_INPUT_ANALOG_A] = RECOMP_INPUT_ANALOG_PRESSED;
-        else if (since == SELECT_ROW) pad->buttons = 1u;
-        else if (since == SELECT_SHOT || since == SELECT_SHOT_AGAIN) recomp_screenshot_request();
-        return true;
-    }
-    if (mode == CHECK_TAG && check.fought % TAG_EVERY == TAG_EVERY / 2u)
-        pad->analog_buttons[4] = RECOMP_INPUT_ANALOG_PRESSED; /* F+P+K tags the partner in */
-    else if (frame % 16u == 0u && !recomp_game_round_live())
+    } else if (frame % 16u == 0u && !recomp_game_round_live()) {
         pad->analog_buttons[RECOMP_INPUT_ANALOG_A] = RECOMP_INPUT_ANALOG_PRESSED;
+    }
     return true;
 }
 
@@ -184,10 +153,6 @@ static void next_present(const RecompLoadedCostume *costume)
     if (check.fought++ == 0u) {
         check.life = life;
         check.due[SHOT_STAND] = STAND_AFTER;
-        if (recomp_costume_check_enabled() == CHECK_TAG) {
-            check.due[SHOT_HIT] = TAG_EVERY;
-            check.due[SHOT_DOWN] = 2u * TAG_EVERY;
-        }
         fprintf(stderr, "recomp costume-check: fight begins present=%" PRIu32 "\n", check.present);
     }
     if (check.fought == STAND_AFTER) check.standing = bone_height_span();

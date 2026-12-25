@@ -149,6 +149,12 @@ void recomp_watchdog_start(void);
 #define RECOMP_XBOX_RAM_SIZE 0x08000000u
 #define RECOMP_XBOX_CACHED_ALIAS 0x80000000u
 #define RECOMP_XBOX_PHYSICAL_ALIAS 0xf0000000u
+/* The guest RAM address behind a cached alias; any other address as it is. */
+static inline uint32_t recomp_uncached_address(uint32_t address)
+{
+    const uint32_t offset = address - RECOMP_XBOX_CACHED_ALIAS;
+    return offset < RECOMP_XBOX_RAM_SIZE ? offset : address;
+}
 /* Guest RAM while plain accesses need no watch, access log or pending device
    write; NULL otherwise. Owned by runtime.c. */
 extern uint8_t *recomp_fast_ram;

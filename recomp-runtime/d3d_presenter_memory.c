@@ -84,9 +84,7 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     if (presenter == NULL || presenter != active_presenter) {
         return RECOMP_D3D_PRESENTER_NOT_INITIALIZED;
     }
-    if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
-        base -= RECOMP_XBOX_CACHED_ALIAS;
-    }
+    base = recomp_uncached_address(base);
     if (size == 0u || (uint64_t)base + size > UINT64_C(0x100000000)) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }

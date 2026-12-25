@@ -31,8 +31,6 @@ bool recomp_game_attract_demo(void);
    one frame in every 16 and, in the front end, only while the scene is
    settled. True on arrival, leaving pad alone. */
 bool recomp_game_walk_to_versus(uint32_t frame, bool select, RecompInputGamepad *pad);
-/* The same walk to Tag Battle's character select. */
-bool recomp_game_walk_to_tag_select(uint32_t frame, RecompInputGamepad *pad);
 /* The settled main menu has Versus under its cursor, where A opens the netplay menu. */
 bool recomp_game_versus_chosen(void);
 /* The front end (game state 0) on its settled main menu (scene 0). */

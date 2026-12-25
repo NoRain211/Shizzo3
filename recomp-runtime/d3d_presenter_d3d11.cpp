@@ -4640,9 +4640,7 @@ RecompD3dPresenterError d3d11_backend_release_memory(
     if (GetCurrentThreadId() != presenter->owner_thread) {
         return RECOMP_D3D_PRESENTER_WRONG_THREAD;
     }
-    if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
-        base -= RECOMP_XBOX_CACHED_ALIAS;
-    }
+    base = recomp_uncached_address(base);
     const uint64_t end = static_cast<uint64_t>(base) + size;
     if (size == 0u || end > 0x100000000ull) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
