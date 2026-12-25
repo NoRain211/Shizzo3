@@ -363,7 +363,7 @@ static class SdlPad
     const uint InitGamepad = 0x2000;
     const int TypePs3 = 4, TypePs4 = 5, TypePs5 = 6;
     // SDL_GamepadButton enum values (SDL_gamepad.h).
-    const int BtnSouth = 0, BtnEast = 1, BtnWest = 2, BtnBack = 4, BtnStart = 6;
+    const int BtnSouth = 0, BtnEast = 1, BtnWest = 2, BtnNorth = 3, BtnBack = 4, BtnStart = 6;
     const int BtnLeftShoulder = 9, BtnRightShoulder = 10;
     const int BtnDpadUp = 11, BtnDpadDown = 12, BtnDpadLeft = 13, BtnDpadRight = 14;
     // SDL_GamepadAxis enum values.
@@ -461,6 +461,7 @@ static class SdlPad
                 if (SDL_GetGamepadButton(pad, BtnSouth)) b |= 0x1000;
                 if (SDL_GetGamepadButton(pad, BtnEast)) b |= 0x2000;
                 if (SDL_GetGamepadButton(pad, BtnWest)) b |= 0x4000;
+                if (SDL_GetGamepadButton(pad, BtnNorth)) b |= 0x8000;
                 buttons |= b;
             }
             return true;
@@ -1058,13 +1059,13 @@ partial class LauncherForm : Form
             else
             {
                 // Clean page title, subtitle, and optional header Reset Defaults button.
-                float headTextW = page.HasDefaults ? ContentW - 140 : ContentW;
+                float headTextW = page.HasDefaults ? ContentW - 190 : ContentW;
                 g.DrawString(page.Name, titleFont, inkBrush, new RectangleF(ContentX, HeaderY - 2, headTextW, 26), near);
                 g.DrawString(page.Info, metaFont, mutedBrush, new RectangleF(ContentX, HeaderY + 21, headTextW, 18), near);
                 if (page.HasDefaults)
                 {
                     bool armed = resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil;
-                    string resetLabel = armed ? "Confirm Reset?" : "Reset Defaults";
+                    string resetLabel = (armed ? "Confirm Reset?" : "Reset Defaults") + (!gamepadMode ? " (R)" : playstationPad ? " (Triangle)" : " (Y)");
                     float rw = g.MeasureString(resetLabel, ctrlFont).Width + 24;
                     newResetBtn = new RectangleF(ContentRight - rw, HeaderY + 4, rw, 28);
                     using (var rp = RoundedRect(newResetBtn.X, newResetBtn.Y, newResetBtn.Width, newResetBtn.Height, 6))
@@ -1402,6 +1403,7 @@ partial class LauncherForm : Form
         if (build == null) return true;
         using (var kill = Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + build.Id) { UseShellExecute = false, CreateNoWindow = true }))
             kill.WaitForExit();
+        if (!build.WaitForExit(5000)) { notice = "The build did not stop. Try again"; return false; }
         EndBuild();
         notice = "Build cancelled";
         return true;
@@ -1453,6 +1455,7 @@ partial class LauncherForm : Form
         menu = m; row = r;
         scroll = 0;
         hoverRow = hoverSeg = -1;
+        rowRects = new RectangleF[0]; // the last paint's rows belong to the old page
         resetArmedPage = -1;
     }
 
@@ -1469,6 +1472,7 @@ partial class LauncherForm : Form
     void ResetPageDefaults()
     {
         Page page = pages[menu];
+        if (!page.HasDefaults) return;
         if (resetArmedPage != menu || DateTime.UtcNow >= resetArmedUntil)
         {
             resetArmedPage = menu;
@@ -1584,6 +1588,7 @@ partial class LauncherForm : Form
             case Keys.Tab: SwitchPage(shift ? -1 : 1); break;
             case Keys.Up: case Keys.W: MoveCursor(-1); break;
             case Keys.Down: case Keys.S: MoveCursor(1); break;
+            case Keys.R: ResetPageDefaults(); break; // the pad's Y or Triangle too
             case Keys.Return: case Keys.Space: Accept(); break;
             case Keys.Escape: Back(true); break;
             case Keys.Back: Back(false); break; // never closes the launcher
@@ -1657,7 +1662,7 @@ partial class LauncherForm : Form
         catch (DllNotFoundException) { return 0; }
     }
 
-    // D-pad or left stick, A/Cross, START plays, B/Circle or BACK, X/Square cancels, LB/RB or L1/R1 switch pages.
+    // D-pad or left stick, A/Cross, START plays, B/Circle or BACK, X/Square cancels, Y/Triangle resets a page, LB/RB or L1/R1 switch pages.
     void PadTick()
     {
         int buttons = ReadPadButtons();
@@ -1676,6 +1681,7 @@ partial class LauncherForm : Form
         if ((pressed & 0x10) != 0) Press(Keys.Play, Keys.None, true);
         if ((pressed & 0x2000) != 0 || (pressed & 0x20) != 0) Press(Keys.Escape, Keys.None, true);
         if ((pressed & 0x4000) != 0) Press(Keys.Cancel, Keys.None, true);
+        if ((pressed & 0x8000) != 0) Press(Keys.R, Keys.None, true);
         if ((pressed & 0x100) != 0) Press(Keys.PageUp, Keys.None, true);
         if ((pressed & 0x200) != 0) Press(Keys.PageDown, Keys.None, true);
 

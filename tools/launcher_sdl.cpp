@@ -698,16 +698,12 @@ struct Launcher {
         if (measureText(font, text) <= max_w) return text;
         const float dots_w = measureText(font, "...");
         if (dots_w >= max_w) return "...";
-        size_t cut = text.size();
-        while (cut > 0) {
-            --cut;
-            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-            if (measureText(font, text.substr(0, cut)) + dots_w <= max_w) {
-                while (cut > 0 && text[cut - 1] == ' ') --cut;
-                return text.substr(0, cut) + "...";
-            }
-        }
-        return "...";
+        // ImGui stops at the first character that does not fit, so a long build line is measured once.
+        const char *end = text.c_str();
+        font->CalcTextSizeA(fontPx(font), (max_w - dots_w) * fb_scale, 0.0f, text.c_str(), text.c_str() + text.size(), &end);
+        size_t cut = static_cast<size_t>(end - text.c_str());
+        while (cut > 0 && text[cut - 1] == ' ') --cut;
+        return text.substr(0, cut) + "...";
     }
 
     enum class Align { Near, Center, Far };
@@ -1083,6 +1079,7 @@ struct Launcher {
         row = r;
         scroll_px = 0.0f;
         hover_row = hover_seg = -1;
+        row_rects.clear(); // the last frame's rows belong to the old page
         reset_armed_page = -1;
     }
 
@@ -1343,7 +1340,14 @@ struct Launcher {
     {
         if (build == nullptr) return;
         const Uint64 now = SDL_GetTicks();
-        if (now < cancel_until) { stopBuild(); return; }
+        if (now < cancel_until) {
+            stopBuild();
+            // The game may be installed already when only the costume downloads were left.
+            const std::string chosen = chosenName();
+            refreshInstalled();
+            chooseVersion(chosen);
+            return;
+        }
         cancel_until = now + 4000;
         notice = "Press Cancel again to stop the build";
     }
@@ -1484,7 +1488,8 @@ struct Launcher {
         const float h = std::max(1.0f, p1.y - p0.y);
         for (int i = v0; i < v1; ++i) {
             ImDrawVert &v = dl->VtxBuffer[i];
-            v.col = lerpColor(col_top, col_bot, (v.pos.y - p0.y) / h);
+            const bool soft_edge = (v.col & IM_COL32_A_MASK) == 0; // stays transparent, or two halves show a seam
+            v.col = lerpColor(col_top, col_bot, (v.pos.y - p0.y) / h) & (soft_edge ? ~IM_COL32_A_MASK : ~0u);
         }
     }
 
@@ -1678,12 +1683,13 @@ struct Launcher {
             dl->PopClipRect();
             dl->AddRect(hp0, hp1, rgba(255, 255, 255, 28), hr, 0, border_1);
         } else {
-            const float head_text_w = page.has_defaults ? kContentW - 140.0f : kContentW;
+            const float head_text_w = page.has_defaults ? kContentW - 190.0f : kContentW;
             drawText(dl, fonts.title, page.name, {kContentX, kHeaderY - 2.0f, head_text_w, 26.0f}, ink);
             drawText(dl, fonts.meta, pageInfo(menu), {kContentX, kHeaderY + 21.0f, head_text_w, 18.0f}, muted);
             if (page.has_defaults) {
                 const bool armed = reset_armed_page == menu && SDL_GetTicks() < reset_armed_until;
-                const std::string reset_label = armed ? "Confirm Reset?" : "Reset Defaults";
+                const std::string reset_label = std::string(armed ? "Confirm Reset?" : "Reset Defaults") +
+                    (!gamepad_mode ? " (R)" : playstationPad() ? " (Triangle)" : " (Y)");
                 const float rw = measureText(fonts.ctrl, reset_label) + 24.0f;
                 reset_rect = {kContentRight - rw, kHeaderY + 4.0f, rw, 28.0f};
                 dl->AddRectFilled(pt(reset_rect.x, reset_rect.y), pt(reset_rect.right(), reset_rect.bottom()),
@@ -2109,6 +2115,7 @@ int main(int argc, char **argv)
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
                     result = launcher.back(true);
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) launcher.cancelBuild();
+                else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) launcher.resetCurrentPage();
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) launcher.switchPage(-1);
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) launcher.switchPage(1);
                 break;
@@ -2145,6 +2152,7 @@ int main(int argc, char **argv)
                 case SDLK_PAGEUP: launcher.switchPage(-1); break;
                 case SDLK_E: if (no_mod) launcher.switchPage(1); break;
                 case SDLK_PAGEDOWN: launcher.switchPage(1); break;
+                case SDLK_R: if (no_mod) launcher.resetCurrentPage(); break;
                 case SDLK_RETURN:
                 case SDLK_SPACE: result = launcher.accept(); break;
                 case SDLK_ESCAPE: result = launcher.back(true); break;

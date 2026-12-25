@@ -518,12 +518,13 @@ final class LauncherView: NSView {
         needsDisplay = true
     }
 
-    // Stops the build and everything it started: the children are found through their parents.
+    // Stops the build and everything it started: the children are found through their parents,
+    // which are paused first so that none starts another in the meantime.
     func stopBuild() {
         guard let process = buildProcess, process.isRunning else { return }
         let tree = Process()
         tree.executableURL = URL(fileURLWithPath: "/bin/sh")
-        tree.arguments = ["-c", "kill_tree() { for c in $(pgrep -P $1); do kill_tree $c; done; kill -TERM $1; }; kill_tree $0",
+        tree.arguments = ["-c", "kill_tree() { kill -STOP $1; for c in $(pgrep -P $1); do kill_tree $c; done; kill -TERM $1; kill -CONT $1; }; kill_tree $0",
                           String(process.processIdentifier)]
         try? tree.run()
         tree.waitUntilExit()
@@ -585,6 +586,8 @@ final class LauncherView: NSView {
     // Checks for a newer release, or installs the one found. A quiet check says nothing unless it finds one.
     func update(quiet: Bool) {
         guard work == .idle else { return }
+        // An install replaces the tools the build is reading; a check may run beside it.
+        if pending && buildProcess != nil { notice = "Wait for the build to finish"; return }
         work = pending ? .installing : .checking
         updateRow.names = ["Working..."]
         if !quiet { updateRow.info = work == .installing ? "Downloading the update" : "Checking for updates" }
@@ -612,6 +615,7 @@ final class LauncherView: NSView {
         inPage = true
         row = index
         scrollPx = 0
+        rowRects = [] // the last draw's rows belong to the old page
         clampScroll()
     }
 
@@ -669,6 +673,7 @@ final class LauncherView: NSView {
         tab = wrapIndex(tab + delta, pages.count)
         row = 0
         scrollPx = 0
+        rowRects = []
         hoverRow = -1
         hoverSeg = -1
         resetArmedPage = -1
@@ -710,6 +715,7 @@ final class LauncherView: NSView {
             if pad.buttonA.isPressed { buttons |= 0x1000 }
             if pad.buttonB.isPressed { buttons |= 0x2000 }
             if pad.buttonX.isPressed { buttons |= 0x4000 }
+            if pad.buttonY.isPressed { buttons |= 0x8000 }
         }
         if ps != playstationPad { playstationPad = ps; if gamepadMode { needsDisplay = true } }
         guard NSApp.isActive else {
@@ -726,6 +732,7 @@ final class LauncherView: NSView {
         if (pressed & 0x10) != 0 { onPad(); startGame() }
         if (pressed & 0x2000) != 0 { onPad(); back(canClose: true) }
         if (pressed & 0x4000) != 0 { onPad(); if canCancelTask { cancelBuild() } }
+        if (pressed & 0x8000) != 0 { onPad(); resetCurrentPage() }
         if (pressed & 0x100) != 0 { onPad(); switchPage(-1) }
         if (pressed & 0x200) != 0 { onPad(); switchPage(1) }
 
@@ -788,6 +795,7 @@ final class LauncherView: NSView {
         case 13 where noMod: applyDirection(0, -1) // W
         case 125: applyDirection(0, 1) // Down
         case 1 where noMod: applyDirection(0, 1) // S
+        case 15 where noMod: resetCurrentPage() // R
         case 12 where noMod, 116: switchPage(-1) // Q, PageUp
         case 14 where noMod, 121: switchPage(1) // E, PageDown
         case 36, 76, 49: accept() // Return, Enter, Space
@@ -867,7 +875,7 @@ final class LauncherView: NSView {
         if !cancelRect.isEmpty && cancelRect.contains(p) { cancelBuild(); return }
         let m = hitTab(p)
         if m >= 0 {
-            if m != tab { tab = m; row = 0; scrollPx = 0; hoverRow = -1; hoverSeg = -1; resetArmedPage = -1 }
+            if m != tab { switchPage(m - tab) }
             inPage = true
             return
         }
@@ -1027,12 +1035,12 @@ final class LauncherView: NSView {
             heroPath.lineWidth = 1
             heroPath.stroke()
         } else {
-            let headTextW = page.hasDefaults ? contentW - 140 : contentW
+            let headTextW = page.hasDefaults ? contentW - 190 : contentW
             text(page.name, titleFont, ink, NSRect(x: contentX, y: headerY - 2, width: headTextW, height: 26))
             text(page.info, metaFont, muted, NSRect(x: contentX, y: headerY + 21, width: headTextW, height: 18))
             if page.hasDefaults {
                 let armed = resetArmedPage == tab && Date() < resetArmedUntil
-                let resetLabel = armed ? "Confirm Reset?" : "Reset Defaults"
+                let resetLabel = (armed ? "Confirm Reset?" : "Reset Defaults") + (!gamepadMode ? " (R)" : playstationPad ? " (Triangle)" : " (Y)")
                 let rw = width(resetLabel, ctrlFont) + 24
                 resetRect = NSRect(x: contentRight - rw, y: headerY + 4, width: rw, height: 28)
                 let rp = NSBezierPath(roundedRect: resetRect, xRadius: 6, yRadius: 6)

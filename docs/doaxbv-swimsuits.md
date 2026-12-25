@@ -25,15 +25,16 @@ _Dead or Alive Xtreme Beach Volleyball_ disc.
    _xtreme_, _doax_ or _beach_ in its name) or the extracted folder in
    DOA3's `private/` folder. A `doaxbv-re` checkout next to this one
    (`..\doaxbv-re`) is found too, with nothing to copy. Otherwise:
-   - **Windows and Linux:** drop the `.iso`, the folder or its `datahdd.afs` on
-     the launcher window, or open **Gameplay** > **DOAXBV Disc** and choose it;
+   - **Windows and Linux:** drop the folder, its `datahdd.afs` or an `.iso` named
+     as above on the launcher window, or open **Gameplay** > **DOAXBV Disc** and
+     choose any `.iso`;
    - **macOS:** open **Gameplay** > **DOAXBV Disc** and choose it;
    - **any platform:** write its path on the first line of
      `private/doaxbv-path.txt`, or set `RECOMP_DOAXBV_DISC`.
 
    The first start remembers the disc it found in `private/doaxbv-path.txt`.
-3. **Leave Swimsuits on** in the launcher (**Gameplay** page on Windows; it
-   is on by default) and start the game.
+3. **Leave Swimsuits on** in the launcher (**Gameplay** page; it is on
+   by default) and start the game.
 4. **In a fight with a woman, click L3** and press **LB** (see
    [In a fight](#in-a-fight)). The first time a suit is chosen it is built
    from the disc, in a few milliseconds.

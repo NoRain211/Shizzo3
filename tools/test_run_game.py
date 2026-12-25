@@ -75,15 +75,14 @@ $keyDown = $type.GetMethod('OnKeyDown', $flags)
 function Press($key) { $keyDown.Invoke($form, @([Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::$key))) }
 $resolution = $type.GetField('resolution', $flags).GetValue($form)
 $resolution.Index = 2
-Press E; Press Right; Press Down
+Press E; Press Right; $afterRight = $resolution.Index; Press Down
 $afterDown = $type.GetField('row', $flags).GetValue($form)
 Press Up; Press Up
 $afterUp = $type.GetField('row', $flags).GetValue($form)
 $msaa = $type.GetField('msaa', $flags).GetValue($form)
 $msaa.Index = 3
-$reset = $type.GetMethod('ResetPageDefaults', $flags)
-$reset.Invoke($form, $null); $afterOne = $msaa.Index; $reset.Invoke($form, $null)
-"$($resolution.Index) $afterDown $afterUp $afterOne $($msaa.Index)"
+Press R; $afterOne = $msaa.Index; Press R
+"$afterRight $afterDown $afterUp $afterOne $($msaa.Index)"
 Press Escape; Press Down
 "$($type.GetField('inPage', $flags).GetValue($form)) $($type.GetField('menu', $flags).GetValue($form))"
 '''
