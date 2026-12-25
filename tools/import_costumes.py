@@ -125,6 +125,21 @@ def load_record(saves: Path) -> dict[str, dict[str, str]]:
     raise ValueError(f"{path} is damaged; fix or delete it")
 
 
+def open_record(saves: Path, dry_run: bool) -> dict[str, dict[str, str]]:
+    """The record, after settling the costume that an interrupted run was writing."""
+    if not dry_run:
+        _cleanup_stale_temps(saves)
+    records = load_record(saves)
+    for key, entry in list(records.items()):
+        if entry.pop("status", None) == "writing":
+            files = {kind: saves / f"{entry['target']}.{kind}" for kind in ("xpr", "cat")}
+            if all(path.is_file() for path in files.values()):
+                entry.update({f"{kind}_sha256": sha256(path) for kind, path in files.items()})
+            else:
+                del records[key]
+    return records
+
+
 def save_record(saves: Path, entries: dict[str, dict[str, str]]) -> None:
     path = saves / RECORD_NAME
     if not entries:
@@ -220,9 +235,7 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
     report = Report()
     for name in sorted(set(only).difference(names)):
         report.add("failed", f"{name} is not on the disc")
-    if not dry_run:
-        _cleanup_stale_temps(saves)
-    records = load_record(saves)
+    records = open_record(saves, dry_run)
     present = {path.stem.lower() for path in saves.glob("*") if path.suffix.lower() in (".xpr", ".cat")}
     room = {host: slots - sum(re.fullmatch(host + "[0-9a-f]{2}", stem) is not None for stem in present)
             for host, slots in build_game.COSTUME_SLOTS.items()}
@@ -271,13 +284,15 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
             key, name, _host, target, outcome = futures.pop(future)  # a kept future keeps its result
             try:
                 xpr, cat = future.result()
+                # The record goes first, so that a killed run leaves no costume that --remove does not know.
+                records[key] = {"target": target, "xpr_sha256": hashlib.sha256(xpr).hexdigest(),
+                                "cat_sha256": hashlib.sha256(cat).hexdigest(), "status": "writing"}
+                save_record(saves, records)
                 write_costume_pair(saves, target, xpr, cat)
             except Exception as error:
                 report.add("failed", f"{name}: {str(error) or type(error).__name__}")
                 continue
-            records[key] = {"target": target, "xpr_sha256": hashlib.sha256(xpr).hexdigest(),
-                            "cat_sha256": hashlib.sha256(cat).hexdigest()}
-            # After each pair, so that a killed run leaves no costume that --remove does not know.
+            del records[key]["status"]
             save_record(saves, records)
             report.add(outcome, f"{name} -> {target}")
     return report
@@ -286,9 +301,7 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
 def remove(saves: Path, *, only: Iterable[str] = (), dry_run: bool = False) -> Report:
     """Delete the installed costumes, all or ``only`` some, except those the player edited."""
     report = Report()
-    if not dry_run:
-        _cleanup_stale_temps(saves)
-    records = load_record(saves)
+    records = open_record(saves, dry_run)
     for key, entry in sorted(records.items()):
         name = key.partition(":")[2]
         if only and name not in only:

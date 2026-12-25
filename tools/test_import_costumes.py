@@ -244,6 +244,28 @@ class FailureTests(ImporterTest):
         self.assertEqual(contents(self.saves), {
             "kas50.xpr": b"old", "kas50.cat": b"old cat", "kas52.xpr": b"old", "kas52.cat": b"old cat"})
 
+    def test_a_run_killed_while_it_writes_leaves_no_unknown_costume(self):
+        write = ic.write_costume_pair
+
+        def before(*_costume):
+            raise KeyboardInterrupt
+
+        def after(*costume):
+            write(*costume)
+            raise KeyboardInterrupt
+
+        def killed_install(killed):
+            with mock.patch.object(ic, "write_costume_pair", killed), self.assertRaises(KeyboardInterrupt):
+                self.install("kas00")
+
+        for killed, rerun, removed in ((before, "installed", {}), (after, "updated", {"removed": ["kas00 -> kas50"]})):
+            killed_install(killed)
+            self.assertEqual(self.install("kas00"), {rerun: ["kas00 -> kas50"]})
+            self.remove()
+            killed_install(killed)
+            self.assertEqual(self.remove(), removed)
+            self.assertEqual(contents(self.saves), {})
+
     def test_one_failing_costume_does_not_stop_the_rest(self):
         self.assertEqual(self.install("bas00", "kas00"),
                          {"failed": ["bas00: too many bones"], "installed": ["kas00 -> kas50"]})
