@@ -70,7 +70,7 @@ too, from the Japan bindings; see [Fan mod](docs/doa3-pp.md).
 | CRI Sofdec movies | Play natively |
 | Hand-written game logic | Stage boundary and danger-zone collision |
 | ShizzoX swimsuits | Every woman in the cast can wear her swimsuits from the ShizzoX game, switched live in a fight, built from your own copy of that disc |
-| Shizzo2U costumes | The shared fighters can wear 164 costumes from the Shizzo2U game, converted from your own copy of that disc |
+| Shizzo2U costumes | The shared fighters can wear 164 costumes from the Shizzo2U game, converted from your own copy of that disc, and 83 from the Xbox 360 sequel |
 | Free camera | Take the game's camera and fly it through fights and cutscenes, freeze and step the game, hide the HUD, change swimsuits (with your ShizzoX disc) and save screenshots; see [Free camera](docs/free-camera.md) |
 
 ### ShizzoX swimsuits
@@ -112,6 +112,18 @@ costumes join the end of each fighter's costume list in character select.
 when you have built several, and `--remove` takes out only what this tool added.
 Three costumes belong to a fighter this game does not have. Online matches use
 the disc's costumes. See [Shizzo2U costumes](docs/doa2u-costumes.md).
+
+The Xbox 360 sequel adds 83 more, for the same fighters and for Christie, Brad
+Wong and Hayate. This needs both discs, as the costumes are fitted to that
+game's skeletons first, and your own Python with numpy (`pip install numpy`);
+the one in the Windows release does not have it:
+
+```
+python tools/import_costumes.py --doa4 "<360 ISO or folder>" --doa2u "<ISO or folder>"
+```
+
+Costumes of fighters this game does not have are left out. See
+[Xbox 360 costumes](docs/doa4-costumes.md).
 
 ### PC Settings in the game
 
