@@ -36,6 +36,8 @@ MAX_OBJECTS = 127
 MAX_JOINTS = 16
 #: Textures the port gives a save costume (COSTUME_MAX_TEXTURES).
 MAX_TEXTURES = 256
+#: The largest files the port loads for a save costume (COSTUME_BLOCK_XPR, COSTUME_BLOCK_CAT).
+MAX_XPR, MAX_CAT = 0xC00000, 0x400000
 #: Texture stages a DOA3 material may name: the game clears the one after the
 #: last (FUN_00157700), and the device has four.
 MAX_STAGES = 3
@@ -707,8 +709,11 @@ def _convert(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) -> tuple[
     face, missing = build_face_section(cat, base_cat, layout)
     for line in dropped + missing:
         log.info("left out: %s", line)
-    return _write_bank(meshes, *bank_textures(xpr)), _write_cat((
-        _write_lists(drawn), physics, face, _write_joints([joint for joint, _ in fitted])))
+    bank = _write_bank(meshes, *bank_textures(xpr))
+    out = _write_cat((_write_lists(drawn), physics, face, _write_joints([joint for joint, _ in fitted])))
+    if len(bank) > MAX_XPR or len(out) > MAX_CAT:
+        raise CostumeError(f"a .xpr of {len(bank)} bytes and a .cat of {len(out)}, more than the port loads")
+    return bank, out
 
 
 def _source_offsets(joints: list[Joint], weighted: list[tuple[int, int, int]], objects: list[Object],
