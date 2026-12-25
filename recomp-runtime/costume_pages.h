@@ -35,17 +35,12 @@ enum {
 
 typedef struct {
     uint8_t key;             /* the two hex digits after the prefix */
-    int16_t xpr, cat;        /* file indices, -1 until found */
+    int16_t xpr, cat;        /* name indices, -1 until found */
 } CostumeSlot;
 
 typedef struct {
-    char name[COSTUME_NAME_SIZE];
-    uint32_t size;           /* bytes, as the scan saw it */
-} CostumeFile;
-
-typedef struct {
-    CostumeFile files[COSTUME_NAMES];
-    unsigned file_count;
+    char names[COSTUME_NAMES][COSTUME_NAME_SIZE];
+    unsigned name_count;
     CostumeSlot slots[COSTUME_PREFIXES][COSTUME_MAX];
     unsigned slot_count[COSTUME_PREFIXES];
 } CostumeTables;
@@ -54,12 +49,12 @@ void costume_tables_reset(CostumeTables *tables);
 /* Adds a file the scan found for a prefix, as the game does: the first
    COSTUME_MAX distinct keys in folder order get a slot, later ones are
    dropped, and a key needs both its .xpr and .cat to count. */
-void costume_tables_add(CostumeTables *tables, unsigned prefix, const char *name, uint32_t size);
+void costume_tables_add(CostumeTables *tables, unsigned prefix, const char *name);
 /* The costumes with both files, in slot order. */
 unsigned costume_tables_count(const CostumeTables *tables, unsigned prefix);
-/* The index'th complete costume's files; false past the count. */
+/* The index'th complete costume's file names; false past the count. */
 bool costume_tables_get(const CostumeTables *tables, unsigned prefix, unsigned index,
-    const CostumeFile **xpr, const CostumeFile **cat);
+    const char **xpr, const char **cat);
 
 /* NULL when the game's tables can hold the model a costume's .xpr describes,
    or what is wrong with it. bytes holds the file as read, unregistered. */

@@ -379,6 +379,19 @@ class RecordLifecycleTests(unittest.TestCase):
             self.assertEqual((saves / "kasA0.xpr").read_bytes(), b"booster-xpr")
             self.assertEqual((saves / "DOA3SAVE.DAT").read_bytes(), b"save-data")
 
+    def test_remove_after_a_killed_update_removes_the_costume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saves = Path(tmp)
+            ic.install_costume_source(self._sample_costumes(), saves, base_loader=fake_base_loader,
+                                      converter=fake_converter_v1, jobs=1, emit=lambda _line: None)
+            # The update had renamed its .xpr and not its .cat.
+            os.replace(saves / "kas50.xpr", saves / "kas50.xpr.bak.tmp")
+            (saves / "kas50.xpr").write_bytes(b"new")
+            (saves / "kas50.cat.tmp").write_bytes(b"new cat")
+            removed = ic.remove_installed_costumes(saves, emit=lambda _line: None)
+            self.assertEqual(removed.left_edited, [])
+            self.assertEqual(list(saves.iterdir()), [])
+
     def test_player_edited_file_is_left_alone_on_rerun_and_remove(self):
         with tempfile.TemporaryDirectory() as tmp:
             saves = Path(tmp) / "saves"
@@ -491,6 +504,35 @@ class AtomicityAndFailureTests(unittest.TestCase):
             self.assertEqual((saves / "kas50.xpr").read_bytes(), b"old-xpr")
             self.assertEqual((saves / "kas50.cat").read_bytes(), b"old-cat")
             self.assertEqual(sorted(p.name for p in saves.iterdir()), ["kas50.cat", "kas50.xpr"])
+
+            # The undo fails as well: the next run finds what it needs to finish it.
+            calls = 0
+            def fail_from_second_replace(src, dst):
+                nonlocal calls
+                calls += 1
+                if calls >= 2:
+                    raise OSError("the .xpr is locked")
+                return real_replace(src, dst)
+
+            with mock.patch.object(ic.os, "replace", side_effect=fail_from_second_replace):
+                with self.assertRaises(OSError):
+                    ic.write_costume_pair(saves, "kas50", b"new-xpr", b"new-cat")
+            ic._cleanup_stale_temps(saves)
+            self.assertEqual({path.name: path.read_bytes() for path in saves.iterdir()},
+                             {"kas50.xpr": b"old-xpr", "kas50.cat": b"old-cat"})
+
+    def test_a_brief_lock_does_not_stop_an_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saves = Path(tmp)
+            real_replace, locks = os.replace, iter([PermissionError("scanned"), None, None])
+            def locked_once(src, dst):
+                if (error := next(locks)) is not None:
+                    raise error
+                return real_replace(src, dst)
+
+            with mock.patch.object(ic.os, "replace", side_effect=locked_once), mock.patch.object(ic.time, "sleep"):
+                ic.write_costume_pair(saves, "kas50", b"xpr", b"cat")
+            self.assertEqual(sorted(path.name for path in saves.iterdir()), ["kas50.cat", "kas50.xpr"])
 
     def test_a_run_killed_between_the_renames_is_undone(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -34,6 +34,7 @@ import re
 import shutil
 import struct
 import sys
+import time
 
 import build_game
 from disc_source import open_source, read_afs_index
@@ -450,6 +451,16 @@ def load_record(path: Path) -> dict[str, dict[str, str]]:
     return entries
 
 
+def _replace(source: Path, target: Path) -> None:
+    """``os.replace``, but wait out an antivirus scan of the fresh file."""
+    for _ in range(20):
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            time.sleep(0.1)
+    os.replace(source, target)
+
+
 def save_record(path: Path, entries: dict[str, dict[str, str]]) -> None:
     """Atomically write the importer's record file, or delete it when empty."""
     if not entries:
@@ -463,7 +474,7 @@ def save_record(path: Path, entries: dict[str, dict[str, str]]) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
+        _replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -478,8 +489,8 @@ def _write_temp(path: Path, data: bytes) -> None:
 def write_costume_pair(saves: Path, target: str, xpr: bytes, cat: bytes) -> None:
     """Write <target>.xpr and <target>.cat via temp files and rename.
 
-    Any error or interruption cleans up temporary files and rolls back the
-    first rename if the second fails, so half a costume is never left behind.
+    An error or interruption undoes a half-written pair. Should that fail too,
+    the temporary files stay for the next run's ``_cleanup_stale_temps``.
     """
     saves.mkdir(parents=True, exist_ok=True)
     xpr_dst = saves / f"{target}.xpr"
@@ -488,33 +499,21 @@ def write_costume_pair(saves: Path, target: str, xpr: bytes, cat: bytes) -> None
     cat_tmp = saves / f"{target}.cat.tmp"
     xpr_bak = saves / f"{target}.xpr.bak.tmp"
 
-    had_existing_xpr = xpr_dst.is_file()
-    replaced_xpr = False
     try:
         _write_temp(xpr_tmp, xpr)
         _write_temp(cat_tmp, cat)
-        if had_existing_xpr:
+        if xpr_dst.is_file():
             shutil.copyfile(xpr_dst, xpr_bak)
-        os.replace(xpr_tmp, xpr_dst)
-        replaced_xpr = True
-        os.replace(cat_tmp, cat_dst)
+        _replace(xpr_tmp, xpr_dst)
+        _replace(cat_tmp, cat_dst)
     except BaseException:
-        if replaced_xpr:
-            if had_existing_xpr and xpr_bak.is_file():
-                try:
-                    os.replace(xpr_bak, xpr_dst)
-                except OSError:
-                    pass
-            elif not had_existing_xpr:
-                xpr_dst.unlink(missing_ok=True)
+        _cleanup_stale_temps(saves)
         raise
-    finally:
-        for temp in (xpr_tmp, cat_tmp, xpr_bak):
-            temp.unlink(missing_ok=True)
+    xpr_bak.unlink(missing_ok=True)
 
 
 def _cleanup_stale_temps(saves: Path) -> None:
-    """Undo a pair that a killed run left half renamed, then delete its temporary files."""
+    """Undo a pair left half renamed, then delete the temporary files."""
     if not saves.is_dir():
         return
     for cat_tmp in saves.glob("*.cat.tmp"):
@@ -523,10 +522,11 @@ def _cleanup_stale_temps(saves: Path) -> None:
             continue  # the .xpr was not renamed yet
         backup, xpr = saves / f"{stem}.xpr.bak.tmp", saves / f"{stem}.xpr"
         if backup.is_file():
-            os.replace(backup, xpr)
+            _replace(backup, xpr)
         elif not (saves / f"{stem}.cat").exists():
             xpr.unlink(missing_ok=True)
-    for entry in saves.iterdir():
+    # In name order, a .cat.tmp goes before its .xpr.tmp: alone it would mean a renamed .xpr.
+    for entry in sorted(saves.iterdir()):
         if entry.is_file() and _TEMP_FILE.fullmatch(entry.name):
             entry.unlink(missing_ok=True)
 
@@ -551,7 +551,7 @@ def _scan_present_stems(saves: Path) -> tuple[set[str], set[str], Counter[str]]:
         lower = stem.lower()
         occupied_lower.add(lower)
         # Canonicalize <pfx>a<0-9> to <pfx>A<0-9> so build_game.COSTUME_NAME matches it.
-        canonical = lower[:3] + lower[3:].upper() if len(lower) == 5 and lower[3] == "a" and lower[4].isdigit() else stem
+        canonical = lower[:3] + lower[3:].upper() if len(lower) == 5 and lower[3] == "a" and lower[4].isdigit() else lower
         if build_game.COSTUME_NAME.fullmatch(canonical):
             present.add(canonical)
         elif _HEX_COSTUME.fullmatch(lower) and lower[:3] in build_game.COSTUME_SLOTS:
@@ -900,6 +900,8 @@ def remove_installed_costumes(
     """
     summary = RemoveSummary()
     rec_path = record_path if record_path is not None else saves / RECORD_FILENAME
+    if not dry_run:
+        _cleanup_stale_temps(saves)
     records = load_record(rec_path)
     wanted = {name.lower() for name in only} if only is not None else None
     remaining = dict(records)

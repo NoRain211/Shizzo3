@@ -26,11 +26,12 @@ static uint32_t get(uint32_t at)
 
 static void put(uint32_t at, uint32_t value) { memcpy(xpr_file + at, &value, sizeof value); }
 
-enum { OBJECT_SIZE = 0x60 + 4 * 0x1d };
+enum { MATERIAL_DWORDS = 0x2b, OBJECT_SIZE = 0x60 + 4 * MATERIAL_DWORDS + 4 };
 
 /* An .xpr of empty objects, each with a vertex buffer, an index list and one
-   material without textures, and textures of 128 bytes. Returns its size; *resources is the first record
-   after the model block. */
+   material without textures but with room for four, and textures of 128
+   bytes. Returns its size; *resources is the first record after the model
+   block. */
 static uint32_t make_xpr(uint32_t objects, uint32_t textures, uint32_t *resources)
 {
     memset(xpr_file, 0, sizeof xpr_file);
@@ -46,7 +47,7 @@ static uint32_t make_xpr(uint32_t objects, uint32_t textures, uint32_t *resource
         put(object + 0x10u, 3u);
         put(object + 0x18u, 3u);
         put(object + 0x60u, 0x80000000u);
-        put(object + 0x64u, 0x1du);
+        put(object + 0x64u, MATERIAL_DWORDS);
     }
     uint32_t at = first + OBJECT_SIZE * objects;
     *resources = at;
@@ -94,8 +95,17 @@ static void check_models(void)
     check(problem_is(size, NULL), "three textures load");
     put(material + 0x68u, 4u);
     check(problem_is(size, "has a material with more than 3 textures"), "a fourth texture stops the game");
+    put(material + 0x68u, 1u);
+    put(material + 0x6cu, 0x888u);
+    check(problem_is(size, NULL), "a stage without a texture loads");
+    put(material + 0x6cu, 1u);
+    check(problem_is(size, "has a material without its texture"), "a texture the file lacks is refused");
+    put(material + 0x68u, 0u);
     put(material + 4u, get(8u));
     check(problem_is(size, "has a damaged material"), "a material past the header is refused");
+    put(material, 1u);
+    put(material + 4u, 0u);
+    check(problem_is(size, "has a damaged material"), "a material the game would never step past is refused");
     put(0u, 0u);
     check(problem_is(size, "is not an XPR0 file"), "another file is refused");
 
@@ -108,7 +118,10 @@ static void check_models(void)
     uint32_t offsets[4] = {0x14u, 0x20u, 0u, 0x30u};
     memcpy(cat + 4, offsets, sizeof offsets);
     check(costume_cat_problem(cat, sizeof cat) == NULL, "a .cat with plain offsets loads, one of them absent");
-    check(costume_cat_problem(cat, 0x30u) != NULL && costume_cat_problem(cat, 0u) != NULL, "a cut .cat is refused");
+    check(costume_cat_problem(cat, 0x30u) != NULL && costume_cat_problem(cat, 0x14u) != NULL &&
+          costume_cat_problem(cat, 0u) != NULL, "a cut .cat is refused");
+    cat[0] = 0x20;
+    check(costume_cat_problem(cat, sizeof cat) != NULL, "a DOA2U .cat is refused");
     const uint32_t word = 0x00012340u;
     memcpy(cat, &word, sizeof word);
     for (uint32_t i = 0u, key = word >> 5; i < 4u; ++i, key = key * 5u / 7u) offsets[i] ^= key;
@@ -134,17 +147,17 @@ int main(void)
 {
     costume_tables_reset(&tables);
     /* Folder order: the pack's kas17 before the Booster Disc's kasa0. */
-    costume_tables_add(&tables, 5, "kas17.cat", 0);
-    costume_tables_add(&tables, 5, "kas17.xpr", 0);
-    costume_tables_add(&tables, 5, "kas18.xpr", 0);      /* no .cat: not counted */
-    costume_tables_add(&tables, 5, "kasa0.cat", 0);
-    costume_tables_add(&tables, 5, "kasa0.xpr", 0);
-    costume_tables_add(&tables, 5, "kasxx.xpr", 0);      /* no hex key */
-    costume_tables_add(&tables, 5, "kas19.jpg", 0);      /* neither file */
+    costume_tables_add(&tables, 5, "kas17.cat");
+    costume_tables_add(&tables, 5, "kas17.xpr");
+    costume_tables_add(&tables, 5, "kas18.xpr");      /* no .cat: not counted */
+    costume_tables_add(&tables, 5, "kasa0.cat");
+    costume_tables_add(&tables, 5, "kasa0.xpr");
+    costume_tables_add(&tables, 5, "kasxx.xpr");      /* no hex key */
+    costume_tables_add(&tables, 5, "kas19.jpg");      /* neither file */
     check(costume_tables_count(&tables, 5) == 2, "complete costumes count");
-    const CostumeFile *xpr, *cat;
+    const char *xpr, *cat;
     check(costume_tables_get(&tables, 5, 1, &xpr, &cat) &&
-          strcmp(xpr->name, "kasa0.xpr") == 0 && strcmp(cat->name, "kasa0.cat") == 0,
+          strcmp(xpr, "kasa0.xpr") == 0 && strcmp(cat, "kasa0.cat") == 0,
           "the second complete costume skips the incomplete kas18");
     check(!costume_tables_get(&tables, 5, 2, &xpr, &cat), "nothing past the count");
     check(costume_tables_count(&tables, 0) == 0, "another prefix is empty");
@@ -154,21 +167,21 @@ int main(void)
     char name[16];
     for (unsigned key = 0; key < 70; ++key) {
         snprintf(name, sizeof name, "aya%02X.xpr", key);
-        costume_tables_add(&tables, 11, name, 0);
+        costume_tables_add(&tables, 11, name);
         snprintf(name, sizeof name, "aya%02X.cat", key);
-        costume_tables_add(&tables, 11, name, 0);
+        costume_tables_add(&tables, 11, name);
     }
     check(costume_tables_count(&tables, 11) == COSTUME_MAX, "64 costumes at most");
-    check(costume_tables_get(&tables, 11, 63, &xpr, &cat) && strcmp(xpr->name, "aya3F.xpr") == 0,
+    check(costume_tables_get(&tables, 11, 63, &xpr, &cat) && strcmp(xpr, "aya3F.xpr") == 0,
           "the 64th costume is the 64th key");
 
     /* A second file for the same key and extension takes the first's entry. */
     costume_tables_reset(&tables);
-    costume_tables_add(&tables, 3, "abc00.xpr", 0);
-    costume_tables_add(&tables, 3, "abc00old.xpr", 0);
-    costume_tables_add(&tables, 3, "abc00.cat", 0);
-    check(tables.file_count == 2, "a duplicate name takes no new entry");
-    check(costume_tables_get(&tables, 3, 0, &xpr, &cat) && strcmp(xpr->name, "abc00old.xpr") == 0,
+    costume_tables_add(&tables, 3, "abc00.xpr");
+    costume_tables_add(&tables, 3, "abc00old.xpr");
+    costume_tables_add(&tables, 3, "abc00.cat");
+    check(tables.name_count == 2, "a duplicate name takes no new entry");
+    check(costume_tables_get(&tables, 3, 0, &xpr, &cat) && strcmp(xpr, "abc00old.xpr") == 0,
           "the later file wins");
 
     /* 64 complete costumes for every prefix fit in the file table. */
@@ -176,16 +189,16 @@ int main(void)
     for (unsigned prefix = 0; prefix < COSTUME_PREFIXES; ++prefix)
         for (unsigned key = 0; key < COSTUME_MAX; ++key) {
             snprintf(name, sizeof name, "abc%02X.xpr", key);
-            costume_tables_add(&tables, prefix, name, 0);
+            costume_tables_add(&tables, prefix, name);
             snprintf(name, sizeof name, "abc%02X.cat", key);
-            costume_tables_add(&tables, prefix, name, 0);
+            costume_tables_add(&tables, prefix, name);
         }
     bool all = true;
     for (unsigned prefix = 0; prefix < COSTUME_PREFIXES; ++prefix)
         all = all && costume_tables_count(&tables, prefix) == COSTUME_MAX;
     check(all, "every prefix holds 64 costumes");
-    costume_tables_add(&tables, 18, "abc3Fold.cat", 0);
-    check(costume_tables_get(&tables, 18, 63, &xpr, &cat) && strcmp(cat->name, "abc3Fold.cat") == 0,
+    costume_tables_add(&tables, 18, "abc3Fold.cat");
+    check(costume_tables_get(&tables, 18, 63, &xpr, &cat) && strcmp(cat, "abc3Fold.cat") == 0,
           "a later file wins in a full table");
 
     unsigned first, count;
