@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 namespace {
 
@@ -184,8 +185,8 @@ bool recomp_settings_write(const std::string &path, const RecompSettingsEntries 
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\n  \"" : ",\n  \"") + entries[i].first + "\": " + entries[i].second;
     out += "\n}\n";
-    char temporary[1024];
-    FILE *file = recomp_atomic_open(path.c_str(), temporary, sizeof temporary);
+    std::vector<char> temporary(path.size() + 64u);
+    FILE *file = recomp_atomic_open(path.c_str(), temporary.data(), temporary.size());
     return file != nullptr &&
-        recomp_atomic_commit(file, temporary, path.c_str(), std::fwrite(out.data(), 1u, out.size(), file) == out.size());
+        recomp_atomic_commit(file, temporary.data(), path.c_str(), std::fwrite(out.data(), 1u, out.size(), file) == out.size());
 }
