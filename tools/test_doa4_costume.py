@@ -441,7 +441,6 @@ class Doa4ConversionTests(unittest.TestCase):
 
         tmpl = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(4)
         with mock.patch.object(doa4_costume, "apa_block", return_value=b"\x00" * 16), \
-             mock.patch.object(doa4_physics, "physics_section", return_value=b"\x00" * 16), \
              mock.patch.object(doa4_costume, "physics_section", return_value=b"\x00" * 16), \
              mock.patch.object(doa4_costume, "physics_pool_bytes", return_value=0), \
              mock.patch.object(doa4_costume, "morph_sets", return_value=[]), \

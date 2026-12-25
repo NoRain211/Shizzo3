@@ -59,24 +59,6 @@ HELENA_HEAD_CAT = {
 RIG_OF = {"hyt": "ein", "cri": "kor", "bra": "jan"}
 
 
-def shadow_normals(mesh):
-    """The 12-byte declarations have no normals or UVs. Sum face area vectors."""
-    pos = mesh.vertices[:, :3].astype(float)
-    normal = np.zeros_like(pos)
-    for mat in mesh.materials:
-        start = 0
-        for stop in [*np.flatnonzero(mat.indices < 0), len(mat.indices)]:
-            line = mat.indices[start:stop]
-            start = stop + 1
-            a, b, c = line[:-2], line[1:-1], line[2:]
-            face = np.cross(pos[b] - pos[a], pos[c] - pos[a])
-            face[1::2] *= -1
-            for idx in (a, b, c):
-                np.add.at(normal, idx, face)
-    normal[~normal.any(axis=1)] = (0, 1, 0)
-    return normal
-
-
 # ---- The stock DOA2U rig ----------------------------------------------------
 
 def stock_shadow_prisms(cat, xpr):
@@ -143,10 +125,6 @@ def replace_shadow_prisms(model, shadow_prisms):
             used_non_shadow.add(info[2])
 
     old_shadow = dict(model.shadow)
-    spare_slots = [
-        oi for oi in dict.fromkeys(old_shadow.values())
-        if oi not in used_non_shadow
-    ]
     targets = {}
     assigned = set()
     for bone in range(15):
@@ -157,16 +135,10 @@ def replace_shadow_prisms(model, shadow_prisms):
     for bone in range(15):
         if bone in targets:
             continue
-        free = next((s for s in spare_slots if s not in assigned), None)
-        if free is not None:
-            targets[bone] = free
-            assigned.add(free)
-        else:
-            targets[bone] = len(model.mesh)
-            model.mesh.append(None)
-            model.vertices.append(None)
-            model.world.append(None)
-            assigned.add(targets[bone])
+        targets[bone] = len(model.mesh)
+        model.mesh.append(None)
+        model.vertices.append(None)
+        model.world.append(None)
     for bone in range(15):
         target = targets[bone]
         model.mesh[target] = shadow_prisms[bone]
@@ -266,12 +238,7 @@ class Costume:
             v = m.vertices.copy()
             origin = matrix[3, :3] if i in self.local else self.origins[self.bone[i]]
             v[:, :3] = v[:, :3] @ matrix[:3, :3] + matrix[3, :3] - origin
-            source = (
-                shadow_normals(m)
-                if i in self.shadow.values() and not v[:, 3:6].any()
-                else v[:, 3:6]
-            )
-            normal = source @ np.linalg.inv(matrix[:3, :3]).T
+            normal = v[:, 3:6] @ np.linalg.inv(matrix[:3, :3]).T
             lengths = np.linalg.norm(normal, axis=1, keepdims=True)
             normal[lengths[:, 0] == 0] = (0, 1, 0)
             v[:, 3:6] = normal / np.where(lengths > 0, lengths, 1)

@@ -183,8 +183,6 @@ def physics_pool_bytes(cat):
             rows = cat[rec + 5] if cat[rec + 5] <= 0x1C else 0x1B
             cols = cat[rec + 6] if cat[rec + 6] <= 0x18 else 0x17
             total += rows * 0x1C + cols * 4 + rows * (cols + 1) * 0x40
-        elif kind in (9, 0xC):
-            total += 0x300
     return total
 
 
@@ -208,9 +206,7 @@ def check_physics_limits(cat):
         (kinds.count(1), 80, "kind-1 chains"),
         (kinds.count(2), 8, "kind-2 grids"),
         (kinds.count(3), 16, "kind-3 accessories"),
-        (kinds.count(0), 3, "kind-0 groups"),
         (kinds.count(0xFA), 8, "0xFA low-detail copies"),
-        (kinds.count(0xFB), 4, "0xFB records"),
         (groups, 16, "0xFE groups"),
     )
     for got, limit, label in checks:
