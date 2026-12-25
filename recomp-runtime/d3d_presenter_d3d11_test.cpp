@@ -530,11 +530,11 @@ static bool testReflection(RecompD3dPresenter *presenter,
         std::fprintf(stderr, "FAIL modern water premultiplied result got=%08x\n", pixel);
         return false;
     }
-    // The sea ignores the mask, so it hides more of the bed than the masked creek.
-    water.water.kind = RECOMP_D3D_WATER_SEA;
+    // The beach film ignores the mask, so it hides more of the bed than the masked creek.
+    water.water.kind = RECOMP_D3D_WATER_FILM;
     if (submitDraw(presenter, water) != RECOMP_D3D_PRESENTER_OK || !firstPixel(&pixel)) return false;
     if ((pixel >> 24) <= creek_alpha || ((pixel >> 8) & 0xff) == 0) {
-        std::fprintf(stderr, "FAIL modern water sea result got=%08x\n", pixel);
+        std::fprintf(stderr, "FAIL modern water film result got=%08x\n", pixel);
         return false;
     }
     struct DiffuseVertex { float position[3]; uint32_t diffuse; float uv[2], uv1[2]; };
@@ -1189,6 +1189,17 @@ static bool testWidescreen2dPlacement(
     bool passed = submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
         submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
         checkPixels(presenter, color, readback, "16:9 narrow 2D quad squeezed", squeezed);
+    const uint32_t unsqueezed[] = {black, black, red, red};
+    presenter->hud_stretch = true;
+    passed = passed && submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
+        submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
+        checkPixels(presenter, color, readback, "16:9 narrow 2D quad stretched", unsqueezed);
+    presenter->hud_stretch = false;
+    draw.host_overlay = true;
+    passed = passed && submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
+        submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
+        checkPixels(presenter, color, readback, "16:9 host overlay kept", unsqueezed);
+    draw.host_overlay = false;
     vertices[0].x = vertices[2].x = 0.0f;
     passed = passed && submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK &&
         submitDraw(presenter, draw) == RECOMP_D3D_PRESENTER_OK &&
@@ -2019,6 +2030,26 @@ static bool testWidescreen2dScale()
         sameScale(widescreen2dScale(&presenter, 0.0f, 720.0f, -80.0f, 560.0f), 0.75f, 1.0f);
 }
 
+static bool testHudStretch()
+{
+    _putenv_s("RECOMP_D3D_HUD_STRETCH", "0");
+    const bool off = !recomp_hud_stretch();
+    _putenv_s("RECOMP_D3D_HUD_STRETCH", "1");
+    const bool on = recomp_hud_stretch();
+    _putenv_s("RECOMP_D3D_HUD_STRETCH", "");
+    if (!off || !on || recomp_hud_stretch()) return false;
+    // At 21:9 the HUD fills the width and movies still keep the film's shape.
+    RecompD3dPresenter presenter{};
+    presenter.config.width = 720u;
+    presenter.config.height = 480u;
+    presenter.aspect_w = 64u;
+    presenter.aspect_h = 27u;
+    presenter.hud_stretch = true;
+    return sameScale(widescreen2dScale(&presenter, 200.0f, 300.0f, 10.0f, 40.0f), 1.0f, 1.0f) &&
+        sameScale(widescreen2dScale(&presenter, 90.0f, 630.0f, 0.0f, 480.0f), 0.75f, 1.0f) &&
+        sameScale(widescreen2dScale(&presenter, 0.0f, 720.0f, -80.0f, 560.0f), 0.75f, 1.0f);
+}
+
 static bool testTargetLifetimes(
     RecompD3dPresenter *presenter, ID3D11Texture2D *readback)
 {
@@ -2840,6 +2871,10 @@ int main()
     }
     if (!testWidescreen2dScale()) {
         std::fprintf(stderr, "FAIL widescreen 2D scale\n");
+        return 1;
+    }
+    if (!testHudStretch()) {
+        std::fprintf(stderr, "FAIL HUD stretch\n");
         return 1;
     }
     if (!testWidescreenShape()) {

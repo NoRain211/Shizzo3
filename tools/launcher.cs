@@ -94,11 +94,17 @@ static class Game
         return installs.FirstOrDefault(i => i.Name == remembered) ?? installs.LastOrDefault();
     }
 
-    public static void SaveSettings(Dictionary<string, object> settings)
+    // Writes the rows changed since the launcher showed them, and returns the file's settings. The game's
+    // own PC Settings page saves this file too, so the other rows, and keys without one here, stay as they are.
+    public static Dictionary<string, object> SaveSettings(Dictionary<string, object> settings, Dictionary<string, object> shown)
     {
         Directory.CreateDirectory(Path.Combine(Root, "private"));
+        var merged = LoadSettings();
+        foreach (var setting in settings)
+            if (!merged.ContainsKey(setting.Key) || !Equals(setting.Value, shown[setting.Key])) merged[setting.Key] = setting.Value;
         // UTF-8 without a byte order mark keeps a non-ASCII disc path intact.
-        File.WriteAllText(Private("launcher.json"), new JavaScriptSerializer().Serialize(settings));
+        File.WriteAllText(Private("launcher.json"), new JavaScriptSerializer().Serialize(merged));
+        return merged;
     }
 
     public static int Int(Dictionary<string, object> s, string key, int fallback)
@@ -252,9 +258,11 @@ static class Game
         env["RECOMP_D3D_SMAA"] = Bool(settings, "smaa", false) ? "1" : "0";
         string shape = ScreenShape(settings);
         env["RECOMP_D3D_WIDESCREEN"] = shape == "4:3" ? "0" : shape;
+        env["RECOMP_D3D_HUD_STRETCH"] = Bool(settings, "stretch_hud", false) ? "1" : "0";
         string displayMode = Str(settings, "display_mode", "auto");
         if (displayMode == "auto") env.Remove("RECOMP_D3D_DISPLAY_MODE");
         else env["RECOMP_D3D_DISPLAY_MODE"] = displayMode;
+        env["RECOMP_D3D_WATER"] = Bool(settings, "enhanced_water", true) ? "1" : "0";
         env["RECOMP_FREE_CAMERA"] = Bool(settings, "free_camera", false) ? "1" : "0";
         env["RECOMP_AUDIO_GAIN"] = (Int(settings, "volume", 100) / 100.0).ToString(CultureInfo.InvariantCulture);
         if (Bool(settings, "swimsuits", true)) SwimsuitEnv(env, settings);
@@ -419,7 +427,7 @@ partial class LauncherForm : Form
     const int W = 960, H = 540, TopH = 44, Side = 30, FadeY = 334;
     const int PanelW = 480, Inset = 20, TabY = TopH + 12, TabH = 26, ListY = TabY + TabH + 18, RowH = 36, InfoY = H - 64;
 
-    readonly Row resolution, msaa, smaa, screen, displayModeRow, renderer, volume, freeCamera, swimsuits, startFavorite, chooseDisc, chooseGame, movies, chooseVersion, updateRow, checkAtStart;
+    readonly Row resolution, msaa, smaa, screen, hud, displayModeRow, water, renderer, volume, freeCamera, swimsuits, startFavorite, chooseDisc, chooseGame, movies, chooseVersion, updateRow, checkAtStart;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the tabs when not inPage.
     int menu, row;
@@ -516,12 +524,16 @@ partial class LauncherForm : Form
             Index = Math.Max(0, Array.IndexOf(Samples, Game.Int(settings, "msaa", 1))) };
         smaa = Toggle("SMAA", "Smooths edges with a post-process filter", Game.Bool(settings, "smaa", false), 0);
         int savedScreen = Array.IndexOf(Screens, Game.ScreenShape(settings)); // -1: an ultrawide "W:H"
-        screen = new Row { Label = "Screen", Info = "Wider 3D view. The HUD and menus stay 4:3", Names = Screens,
+        screen = new Row { Label = "Screen", Info = "Wider 3D view. The HUD row shapes the HUD and menus", Names = Screens,
             Index = savedScreen >= 0 ? savedScreen : 3 };
         savedShape = savedScreen >= 0 ? null : Game.ScreenShape(settings);
+        hud = new Row { Label = "HUD", Info = "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox",
+            Names = new[] { "4:3", "Stretched" }, Index = Game.Bool(settings, "stretch_hud", false) ? 1 : 0 };
         displayModeRow = new Row { Label = "Display Mode", Info = "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
             Names = new[] { "Auto", "Windowed", "Borderless", "Fullscreen" },
             Index = Math.Max(0, Array.IndexOf(DisplayModes, Game.Str(settings, "display_mode", "auto"))) };
+        water = new Row { Label = "Water", Info = "The beach and the forest stream. Original is the Xbox game's look",
+            Names = new[] { "Original", "Enhanced" }, Index = Game.Bool(settings, "enhanced_water", true) ? 1 : 0, Default = 1 };
         renderer = new Row { Label = "Renderer", Info = "Vulkan may stutter less on some GPUs. SMAA needs Direct3D 11",
             Names = new[] { "Direct3D 11", "Vulkan" }, Index = Game.Bool(settings, "vulkan", false) ? 1 : 0 };
         int savedVolume = Array.IndexOf(Volumes, Game.Int(settings, "volume", 100));
@@ -546,9 +558,9 @@ partial class LauncherForm : Form
             new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = PlayInfo(), Action = "play" }, chooseVersion, chooseGame, movies, buildRow } },
             new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, screen shape, display mode and the renderer",
-                Rows = PageRows(resolution, msaa, smaa, screen, displayModeRow, renderer) },
+                Rows = PageRows(resolution, msaa, smaa, screen, hud, displayModeRow, water, renderer) },
             new Page { Name = "AUDIO", Info = "Sets the master volume", Rows = PageRows(volume) },
-            new Page { Name = "GAMEPLAY", Info = "Chooses the free camera and the DOAXBV swimsuits",
+            new Page { Name = "GAMEPLAY", Info = "In game, F4 (pad: hold Back, press Start) opens PC Settings",
                 Rows = PageRows(freeCamera, swimsuits, startFavorite, chooseDisc) },
             new Page { Name = "UPDATE", Info = UpdateStatus(), Rows = PageRows(updateRow, checkAtStart) },
         };
@@ -572,6 +584,7 @@ partial class LauncherForm : Form
         animTimer.Tick += delegate { AnimTick(); };
         // Buttons already down at start (the press that opened the launcher) wait for a release.
         try { padHeld = Pad.Buttons(); padTimer.Start(); } catch (DllNotFoundException) { }
+        shown = Kept();
         if (disc != null && DiscPath(disc) != null) UseDisc(disc);
     }
 
@@ -630,7 +643,9 @@ partial class LauncherForm : Form
         return new Dictionary<string, object> {
             { "height", Heights[resolution.Index] }, { "msaa", Samples[msaa.Index] }, { "smaa", smaa.Index == 1 },
             { "screen", screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index] },
+            { "stretch_hud", hud.Index == 1 },
             { "display_mode", DisplayModes[displayModeRow.Index] },
+            { "enhanced_water", water.Index == 1 },
             { "vulkan", renderer.Index == 1 },
             { "volume", Volumes[volume.Index] },
             { "free_camera", freeCamera.Index == 1 },
@@ -911,7 +926,7 @@ partial class LauncherForm : Form
             MessageBox.Show("Install Python 3.12 or newer from https://www.python.org/downloads/windows/ and add it to PATH, then build again.", "DOA3 launcher");
             return;
         }
-        Game.SaveSettings(Settings());
+        Save(Settings());
         var command = new List<string> { Quote(python[0]) }; // the bundled python.exe path may hold spaces
         command.AddRange(python.Skip(1));
         command.Add("-u");
@@ -983,9 +998,23 @@ partial class LauncherForm : Form
     // the saved ultrawide shape; play sizes it to the current screen.
     void KeepSettings()
     {
+        try { Save(Kept()); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    Dictionary<string, object> Kept()
+    {
         var kept = Settings();
         if (screen.Index == 3 && savedShape != null) kept["screen"] = savedShape;
-        try { Game.SaveSettings(kept); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return kept;
+    }
+
+    Dictionary<string, object> shown; // the rows at the last save, or when the launcher opened
+
+    public Dictionary<string, object> Save(Dictionary<string, object> settings)
+    {
+        var saved = Game.SaveSettings(settings, shown);
+        shown = settings;
+        return saved;
     }
 
     static int Clamp(int value, int max) { return Math.Min(Math.Max(value, 0), max); }
@@ -1300,8 +1329,7 @@ static class Program
             var form = new LauncherForm(args.Length > 0 ? args[0] : null);
             Application.Run(form);
             if (form.Tag as string != "play") return;
-            Dictionary<string, object> settings = form.Settings();
-            Game.SaveSettings(settings);
+            Dictionary<string, object> settings = form.Save(form.Settings());
 #endif
             string error = Game.Play(settings);
             if (error != null) MessageBox.Show(error, "Dead or Alive 3");

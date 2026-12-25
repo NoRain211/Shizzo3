@@ -136,13 +136,14 @@ typedef struct RecompD3dFog {
    adapter supplies what the shader cannot derive from the vertices;
    positions are in the units the guest draws in. The result is
    premultiplied (blend ONE, INV_SRC_ALPHA). */
-/* Creek: a masked mirror (the Forest stream). Sea: an open surface over a
-   sloping bed. Film: a sheet draped just above the bed, whose vertex alpha
-   is its coverage and thins to a foam line at the edge (the Beach shallows). */
-enum { RECOMP_D3D_WATER_CREEK, RECOMP_D3D_WATER_SEA, RECOMP_D3D_WATER_FILM, RECOMP_D3D_WATER_SHORE };
+/* Creek: a masked mirror (the Forest stream). Film: a sheet draped just above
+   the sand, whose vertex alpha is its coverage (the Beach shallows by day).
+   Shore: the open sea over the game's own mirrored scene, whose vertex alpha
+   rises from the waterline (the Beach at dusk). */
+enum { RECOMP_D3D_WATER_CREEK, RECOMP_D3D_WATER_FILM, RECOMP_D3D_WATER_SHORE };
 typedef struct RecompD3dWater {
     bool enabled;
-    uint8_t kind;     /* RECOMP_D3D_WATER_CREEK, _SEA, _FILM or _SHORE (sea faded in by vertex alpha) */
+    uint8_t kind;     /* RECOMP_D3D_WATER_CREEK, _FILM or _SHORE */
     float world[16];  /* model to world, row vectors */
     float eye[3];     /* camera position in world space */
     float time;       /* seconds, from the guest frame counter */
@@ -188,6 +189,9 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* Guest viewport for transformed draws: X, Y, width, height in target
        pixels, then MinZ, MaxZ. Zero width keeps the whole target. */
     float viewport[6];
+    /* The runner's own overlay (overlay.c), already shaped for a widescreen
+       picture, so the presenter does not narrow it again. */
+    bool host_overlay;
     /* Additional world-view-projection matrices for 1..3 explicit weights. */
     float blend_transforms[3][16];
     uint32_t blend_weight_count;

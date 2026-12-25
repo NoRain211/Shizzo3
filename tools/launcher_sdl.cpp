@@ -8,6 +8,8 @@
 // and a panel on the left with the page tabs, the chosen page's rows and their
 // information. Gamepad, keyboard, mouse and touch all work, so it runs from
 // Steam Game Mode. Exits 1 when closed without Play.
+#include "settings_file.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -37,16 +39,18 @@ const int kVolumes[] = {100, 75, 50, 25, 0};
 
 // Tab names are short: all five must fit the 320-pixel panel.
 // Every item before CHOOSE_ISO is a setting with choices; the rest are buttons, so they come last and have no choice count.
-enum Item { RESOLUTION, MSAA, VOLUME, WIDESCREEN, DISPLAY_MODE, FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
+enum Item { RESOLUTION, MSAA, VOLUME, WIDESCREEN, HUD, DISPLAY_MODE, WATER, FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
             CHOOSE_ISO, CHOOSE_FOLDER, BUILD, UPDATE, PLAY, ITEM_COUNT };
-const char *kLabels[] = {"RESOLUTION", "MSAA", "VOLUME", "SCREEN", "DISPLAY MODE", "FREE CAMERA", "SWIMSUITS", "START IN FAVORITE", "CHECK AT START",
+const char *kLabels[] = {"RESOLUTION", "MSAA", "VOLUME", "SCREEN", "HUD", "DISPLAY MODE", "WATER", "FREE CAMERA", "SWIMSUITS", "START IN FAVORITE", "CHECK AT START",
                          "MOVIES", "VERSION", "DISC ISO", "DISC FOLDER", "BUILD", "UPDATE", "START GAME"};
 // Each row's information line; the panel shows two lines of it.
 const char *kRowInfo[] = {"Sets the render resolution. 480p opens in a window",
                           "Smooths polygon edges with multisampling",
                           "Sets the master volume",
-                          "Wider 3D view. The HUD and menus stay 4:3",
+                          "Wider 3D view. The HUD row shapes the HUD and menus",
+                          "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox",
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
+                          "The beach and the forest stream. Original is the Xbox game's look",
                           "In game, F1 or a right-stick click flies the camera; P freezes",
                           "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite",
                           "Each fighter starts in her first favorite (L3 + X / B)",
@@ -57,21 +61,21 @@ const char *kRowInfo[] = {"Sets the render resolution. 480p opens in a window",
                           "", // the build status
                           "Builds the game from your own DOA3 disc; takes 10-20 minutes",
                           "Checks GitHub for a newer release and installs it",
-                          "Saves these settings and starts the game"};
+                          "Starts the game. There, F4 or Back + Start opens PC Settings"};
 static_assert(std::size(kLabels) == ITEM_COUNT, "kLabels needs one label per Item");
 static_assert(std::size(kRowInfo) == ITEM_COUNT, "kRowInfo needs one line per Item");
 
 // How many values each setting steps through, before the buttons.
 const int kCounts[] = {static_cast<int>(std::size(kHeights)), static_cast<int>(std::size(kSamples)),
-    static_cast<int>(std::size(kVolumes)), static_cast<int>(std::size(kScreens)), static_cast<int>(std::size(kDisplayModes)),
-    2, 2, 2, 2, 2,
+    static_cast<int>(std::size(kVolumes)), static_cast<int>(std::size(kScreens)), 2, static_cast<int>(std::size(kDisplayModes)),
+    2, 2, 2, 2, 2, 2,
     0}; // VERSION: count() gives the installed versions
 static_assert(std::size(kCounts) == CHOOSE_ISO, "kCounts needs one count per setting");
 
 struct Page { const char *name, *info; std::vector<int> rows; };
 const Page kPages[] = {
     {"GAME", "Starts the game, or builds it from your own DOA3 disc", {PLAY, VERSION, CHOOSE_ISO, CHOOSE_FOLDER, MOVIES, BUILD}},
-    {"VIDEO", "Sets resolution, anti-aliasing, screen shape and display mode", {RESOLUTION, MSAA, WIDESCREEN, DISPLAY_MODE}},
+    {"VIDEO", "Sets resolution, anti-aliasing, screen shape and display mode", {RESOLUTION, MSAA, WIDESCREEN, HUD, DISPLAY_MODE, WATER}},
     {"AUDIO", "Sets the master volume", {VOLUME}},
     {"GAMEPLAY", "Swimsuits need your DOAXBV disc: an .iso in private/ or doaxbv-path.txt",
      {FREE_CAMERA, SWIMSUITS, START_FAVORITE}},
@@ -88,7 +92,9 @@ struct Settings {
     int msaa = 1;
     int volume = 100;
     std::string screen = "4:3";
+    bool stretch_hud = false; // the HUD and menus fill a wide screen
     std::string display_mode = "auto"; // the launcher's Display Mode row
+    bool enhanced_water = true; // false keeps the game's own beach and stream
     bool free_camera = false;  // F1, ` or the right stick's click takes the camera
     bool swimsuits = true;   // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
     bool start_favorite = false;
@@ -208,6 +214,8 @@ Settings loadSettings(const std::string &path)
     // Only its four values are saved back; anything else is auto.
     if (settings.display_mode != "windowed" && settings.display_mode != "borderless" &&
         settings.display_mode != "fullscreen") settings.display_mode = "auto";
+    if (jsonValue(text, "stretch_hud", value)) settings.stretch_hud = value == "true";
+    if (jsonValue(text, "enhanced_water", value)) settings.enhanced_water = value != "false";
     if (jsonValue(text, "free_camera", value)) settings.free_camera = value == "true";
     if (jsonValue(text, "swimsuits", value)) settings.swimsuits = value != "false";
     if (jsonValue(text, "swimsuit_start_favorite", value)) settings.start_favorite = value == "true";
@@ -217,20 +225,41 @@ Settings loadSettings(const std::string &path)
     return settings;
 }
 
-bool saveSettings(const std::string &path, const Settings &settings)
+RecompSettingsEntries entriesOf(const Settings &settings)
 {
-    std::ofstream file(path, std::ios::trunc);
-    file << "{\n  \"height\": " << settings.height << ",\n  \"msaa\": " << settings.msaa
-         << ",\n  \"smaa\": false,\n  \"volume\": " << settings.volume
-         << ",\n  \"screen\": \"" << settings.screen << '"'
-         << ",\n  \"display_mode\": \"" << settings.display_mode << '"'
-         << ",\n  \"free_camera\": " << (settings.free_camera ? "true" : "false")
-         << ",\n  \"swimsuits\": " << (settings.swimsuits ? "true" : "false")
-         << ",\n  \"swimsuit_start_favorite\": " << (settings.start_favorite ? "true" : "false")
-         << ",\n  \"movies\": " << (settings.movies ? "true" : "false")
-         << ",\n  \"check_updates\": " << (settings.check_updates ? "true" : "false")
-         << ",\n  \"version\": \"" << settings.version << "\"\n}\n";
-    return static_cast<bool>(file);
+    RecompSettingsEntries entries;
+    const auto put = [&](const char *key, const std::string &value) { recomp_settings_put(&entries, key, value); };
+    const auto flag = [&](const char *key, bool on) { put(key, on ? "true" : "false"); };
+    const auto quoted = [&](const char *key, const std::string &value) { put(key, '"' + value + '"'); };
+    put("height", std::to_string(settings.height));
+    put("msaa", std::to_string(settings.msaa));
+    flag("smaa", false);
+    put("volume", std::to_string(settings.volume));
+    quoted("screen", settings.screen);
+    flag("stretch_hud", settings.stretch_hud);
+    quoted("display_mode", settings.display_mode);
+    flag("enhanced_water", settings.enhanced_water);
+    flag("free_camera", settings.free_camera);
+    flag("swimsuits", settings.swimsuits);
+    flag("swimsuit_start_favorite", settings.start_favorite);
+    flag("movies", settings.movies);
+    flag("check_updates", settings.check_updates);
+    quoted("version", settings.version);
+    return entries;
+}
+
+// Writes the rows changed since the launcher opened. The game's own PC Settings page saves this
+// file too, so the other rows, and keys without one here, stay as they are.
+bool saveSettings(const std::string &path, const Settings &settings, const Settings &opened)
+{
+    std::string text;
+    RecompSettingsEntries saved;
+    if (recomp_settings_read(path, &text) && !recomp_settings_parse(text, &saved)) saved.clear();
+    const RecompSettingsEntries now = entriesOf(settings), before = entriesOf(opened);
+    for (std::size_t i = 0; i < now.size(); ++i)
+        if (now[i] != before[i] || recomp_settings_find(saved, now[i].first) == nullptr)
+            recomp_settings_put(&saved, now[i].first, now[i].second);
+    return recomp_settings_write(path, saved);
 }
 
 template <size_t N>
@@ -355,7 +384,9 @@ struct Launcher {
         case MSAA: return kSamples[choice[item]] == 1 ? "OFF" : std::to_string(kSamples[choice[item]]) + "X";
         case VOLUME: return kVolumes[choice[item]] == 0 ? "MUTE" : std::to_string(kVolumes[choice[item]]) + "%";
         case WIDESCREEN: return kScreens[choice[item]];
+        case HUD: return choice[item] ? "STRETCHED" : "4:3";
         case DISPLAY_MODE: return kDisplayModes[choice[item]];
+        case WATER: return choice[item] ? "ENHANCED" : "ORIGINAL";
         case VERSION: return versions.empty() ? "NONE" : upper(versions[choice[item]].name);
         case CHOOSE_ISO:
         case CHOOSE_FOLDER: return "CHOOSE";
@@ -950,6 +981,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < static_cast<int>(std::size(kDisplayModes)); ++i) {
         if (settings.display_mode == lower(kDisplayModes[i])) launcher.choice[DISPLAY_MODE] = i;
     }
+    launcher.choice[HUD] = settings.stretch_hud ? 1 : 0;
+    launcher.choice[WATER] = settings.enhanced_water ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
     launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
     launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
@@ -958,9 +991,35 @@ int main(int argc, char **argv)
     launcher.chooseVersion(settings.version);
     launcher.row = launcher.built() ? kPlayRow : kDiscRow;
     if (settings.check_updates) launcher.startUpdate(true);
+    const auto shown = [&launcher](Settings settings) {
+        settings.height = kHeights[launcher.choice[RESOLUTION]];
+        settings.msaa = kSamples[launcher.choice[MSAA]];
+        settings.volume = kVolumes[launcher.choice[VOLUME]];
+        settings.screen = kScreens[launcher.choice[WIDESCREEN]];
+        settings.display_mode = lower(kDisplayModes[launcher.choice[DISPLAY_MODE]]);
+        if (launcher.choice[WIDESCREEN] == 3) {
+            // The primary screen's own shape when it is wider than 16:9 (at most the
+            // runtime's 4:1), else 21:9 (2560x1080).
+            const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+            settings.screen = mode != nullptr && mode->w * 9 > mode->h * 16
+                ? std::to_string(std::min(mode->w, mode->h * 4)) + ":" + std::to_string(mode->h)
+                : "64:27";
+        }
+        settings.stretch_hud = launcher.choice[HUD] != 0;
+        settings.enhanced_water = launcher.choice[WATER] != 0;
+        settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
+        settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
+        settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
+        settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
+        settings.movies = launcher.choice[MOVIES] != 0;
+        // Play, and the next start, keep the version the row shows; without one the saved name stays.
+        if (!launcher.versions.empty()) settings.version = launcher.chosenName();
+        return settings;
+    };
     // A plain exit keeps an untouched saved ultrawide; play saves what the row shows.
-    const Settings loaded = settings;
     const int shown_screen = launcher.choice[WIDESCREEN];
+    Settings opened = shown(settings);
+    if (shown_screen == 3) opened.screen = settings.screen;
 
     int result = -1;
     int held_dx = 0, held_dy = 0;
@@ -1074,28 +1133,9 @@ int main(int argc, char **argv)
 
     // Settings hold after a plain exit too, so the game plays with them later.
     {
-        settings.height = kHeights[launcher.choice[RESOLUTION]];
-        settings.msaa = kSamples[launcher.choice[MSAA]];
-        settings.volume = kVolumes[launcher.choice[VOLUME]];
-        settings.screen = kScreens[launcher.choice[WIDESCREEN]];
-        settings.display_mode = lower(kDisplayModes[launcher.choice[DISPLAY_MODE]]);
-        if (launcher.choice[WIDESCREEN] == 3) {
-            // The primary screen's own shape when it is wider than 16:9 (at most the
-            // runtime's 4:1), else 21:9 (2560x1080).
-            const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
-            settings.screen = mode != nullptr && mode->w * 9 > mode->h * 16
-                ? std::to_string(std::min(mode->w, mode->h * 4)) + ":" + std::to_string(mode->h)
-                : "64:27";
-        }
-        settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
-        settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
-        settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
-        settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
-        settings.movies = launcher.choice[MOVIES] != 0;
-        // Play, and the next start, keep the version the row shows; without one the saved name stays.
-        if (!launcher.versions.empty()) settings.version = launcher.chosenName();
-        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
-        if (!saveSettings(settings_path, settings)) {
+        settings = shown(settings);
+        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = opened.screen;
+        if (!saveSettings(settings_path, settings, opened)) {
             std::fprintf(stderr, "launcher: cannot write %s\n", settings_path.c_str());
             if (result == 0) result = 1;
         }

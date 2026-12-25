@@ -768,6 +768,7 @@ if(RECOMP_PROGRAM_DIR)
         hud_text.c
         hud_text_doa3.c
         menu_quit.c
+        menu_settings.c
         menu_categories.c
         vs_cpu.c
         cpu_costume.c
@@ -858,6 +859,9 @@ if(RECOMP_PROGRAM_DIR)
         game_state.c
         game_storage.cpp
         netplay_menu.cpp
+        settings_file.cpp
+        pc_settings.cpp
+        pc_settings_menu.cpp
         netplay_menu_room.cpp
         netplay_menu_find.cpp
         overlay.c
@@ -970,7 +974,8 @@ if(RECOMP_PROGRAM_DIR)
     # Settings launcher for launcher.sh. SteamOS has no compiler, so it is built
     # beside the runner rather than on first use like the macOS launcher.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(recomp_launcher ../tools/launcher_sdl.cpp)
+        add_executable(recomp_launcher ../tools/launcher_sdl.cpp settings_file.cpp)
+        target_include_directories(recomp_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         recomp_use_sdl3(recomp_launcher)
     endif()
 endif()
@@ -1082,10 +1087,15 @@ add_executable(recomp_menu_quit_test menu_quit.c menu_categories.c quit_icon.c q
 if(NOT MSVC)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
 endif()
+add_executable(recomp_menu_settings_test menu_settings.c d3d_texture_model.c menu_settings_test.c)
+add_executable(recomp_menu_settings_jp_test menu_settings.c d3d_texture_model.c menu_settings_test.c)
+target_compile_definitions(recomp_menu_settings_jp_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
 add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
 # The selects: Versus against the CPU, random CPU costumes (Japan and USA
 # calling conventions), Stage Select's Random default and remembered picks.
 add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
+add_executable(recomp_vs_cpu_jp_test vs_cpu.c vs_cpu_test.c)
+target_compile_definitions(recomp_vs_cpu_jp_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 target_compile_definitions(recomp_cpu_costume_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
 add_executable(recomp_cpu_costume_usa_test cpu_costume.c cpu_costume_test.c)
@@ -1157,10 +1167,13 @@ add_test(NAME recomp-runtime-free-camera-photo COMMAND recomp_free_camera_photo_
 add_test(NAME recomp-runtime-costume-teams COMMAND recomp_costume_teams_test)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
+add_test(NAME recomp-runtime-menu-settings COMMAND recomp_menu_settings_test)
+add_test(NAME recomp-runtime-menu-settings-jp COMMAND recomp_menu_settings_jp_test)
 add_executable(recomp_menu_categories_test menu_categories.c menu_categories_test.c)
 add_test(NAME recomp-runtime-menu-categories COMMAND recomp_menu_categories_test)
 add_test(NAME recomp-runtime-overlay-text COMMAND recomp_overlay_text_test)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
+add_test(NAME recomp-runtime-vs-cpu-jp COMMAND recomp_vs_cpu_jp_test)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
 add_test(NAME recomp-runtime-cpu-costume-usa COMMAND recomp_cpu_costume_usa_test)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
@@ -1394,6 +1407,8 @@ add_test(NAME recomp-runtime-netplay-lobby COMMAND recomp_netplay_lobby_test)
 add_executable(recomp_netplay_settings_test netplay_settings_test.cpp)
 target_link_libraries(recomp_netplay_settings_test PRIVATE recomp_netplay)
 add_test(NAME recomp-runtime-netplay-settings COMMAND recomp_netplay_settings_test)
+add_executable(recomp_pc_settings_test pc_settings_test.cpp pc_settings.cpp settings_file.cpp)
+add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
 add_executable(recomp_netplay_profile_test netplay_profile_test.cpp)
 target_link_libraries(recomp_netplay_profile_test PRIVATE recomp_netplay)
 add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test)

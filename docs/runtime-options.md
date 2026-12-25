@@ -6,7 +6,7 @@ otherwise. Diagnostics print to stderr.
 
 ## Player settings
 
-`Launcher.exe` and `DOA3.exe` set all but `RECOMP_D3D_FOG` and `RECOMP_D3D_WATER`, then start the game. On macOS and Linux,
+`Launcher.exe` and `DOA3.exe` set all but `RECOMP_D3D_FOG`, then start the game. On macOS and Linux,
 `launcher.sh` saves them to `private/launcher.json` and `run_game.sh` applies
 them.
 
@@ -16,6 +16,7 @@ them.
 | `RECOMP_D3D_MSAA` | MSAA sample count, clamped to 1-32. The GPU must support the count. |
 | `RECOMP_D3D_SMAA` | Any value except `0` enables SMAA. Direct3D 11 only. |
 | `RECOMP_D3D_WIDESCREEN` | Any value except `0` reports the dashboard's 16:9 setting to the game and shows it at 16:9. The 3D view widens; the HUD and menus keep their 4:3 shape in the center. `16:10`, `64:27` (2560x1080) or another `W:H` from 4:3 to 4:1 renders that shape instead. Online sessions and replays always render 16:9 and fit it to the window. |
+| `RECOMP_D3D_HUD_STRETCH` | Any value except `0` leaves the HUD, menus and subtitles as the game draws them at 16:9 on the Xbox: they fill the picture's width instead of keeping 4:3 in the center, and so do the runner's own overlays. Off by default (the launcher's HUD row, `stretch_hud`). Other widescreen shapes are filled the same way, so 64:27 stretches the 2D layer by 16/9. Movies keep the film's shape. No effect at 4:3. It changes only this side's picture, online too. |
 | `RECOMP_D3D_DISPLAY_MODE` | The launcher's Display Mode: `windowed`, `borderless` or `fullscreen` (exclusive at the monitor's mode). Unset keeps each platform's own rule: on Windows, a scaled picture fills the primary screen and a 480-line one opens in a window; on non-Steam Linux and macOS, scaled pictures stay windowed; Steam Big Picture and Steam Deck open fullscreen. F11 and Alt+Enter toggle a window with the chosen fullscreen kind without changing the setting. |
 | `RECOMP_FREE_CAMERA` | `1` lets F1, `` ` `` or the right stick's click take the camera and fly it ([Free camera](free-camera.md)); its other options are listed there. |
 | `RECOMP_KEYBOARD_PORT` | Player port the keyboard controls, `0`-`3` (`0`=P1 .. `3`=P4, default `0`). Allows playing on keyboard as P2-P4 alongside a controller on P1. |
@@ -33,7 +34,7 @@ them.
 | `RECOMP_AUDIO_GAIN` | Master gain from 0 to 1, default 1. 0 or an invalid value mutes output. |
 | `RECOMP_JUKEBOX` | The Jukebox's folder: albums (`<album>/tracks.txt`), `doa3/names.txt` and `assignments.txt`. Default `jukebox` beside `private/`. Assignments replace the game's music from the `Z:` cache's `bgm.afs`, offline only (`recomp-runtime/jukebox.h`). |
 | `RECOMP_D3D_FOG` | `0` disables the host table-fog model, for before/after comparisons. |
-| `RECOMP_D3D_WATER` | On by default. `0` keeps the game's own Forest and Beach water instead of the host's (reflections, depth color, caustics and foam; [water](doa3-d3d-draw.md#water)). |
+| `RECOMP_D3D_WATER` | On by default. `0` (the launcher's Water on Original) keeps the game's own Forest and Beach water without the host's additions (moving waves, reflections, caustics and sun glints; [water](doa3-d3d-draw.md#water)). |
 
 The swimsuit switch reads `RECOMP_DOAXBV_DISC` and `RECOMP_COSTUME_PACK`;
 `run_game.sh`, `Launcher.exe` and `DOA3.exe` set both when a DOAXBV disc is chosen. See
@@ -49,7 +50,7 @@ The launcher does not set this one:
 
 ### Select screens
 
-The launchers do not set these yet. All three stay off online, in SyncTest
+All three stay off online, in SyncTest
 and in input logs, where every run must pick alike
 ([select map](doa3-select.md#host-hooks)).
 
@@ -58,6 +59,29 @@ and in input logs, where every run must pick alike
 | `RECOMP_CPU_RANDOM_COSTUME` | `1` dresses CPU opponents in Story, Time Attack and Survival (single and tag) in a random costume from those the select screen offers, where the game would give their default one; Story's special picks stay. |
 | `RECOMP_RANDOM_STAGE_DEFAULT` | On by default: a fresh Stage Select opens on Random in every mode. `0` keeps the game's third row. |
 | `RECOMP_REMEMBER_PICKS` | `1` starts each pad's Character Select on the character and costume row it last confirmed, and Stage Select on the last stage confirmed (not Random), kept in `private/last-picks.json`. A character still locked, or a costume row not earned, keeps the game's default. |
+
+### PC Settings page
+
+PC SETTINGS in Options, QUICK SETTINGS in the pause and Sparring menus, F4, or
+Back held with Start open it in the game (`recomp-runtime/pc_settings_menu.cpp`;
+the menu rows are in [the menus that open PC Settings](doa3-settings-menus.md)).
+Its settings are one table in `recomp-runtime/pc_settings.cpp`: a row's page,
+label, `private/launcher.json` key, variable and choices, whether online play
+hides it, and how it applies while the game runs. A new setting is one row
+there; `Apply::NextStart` needs no other code.
+
+The runner reads `private/launcher.json` when it starts and sets the variables
+of the keys no launcher passes on, unless the variable is set already:
+`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3),
+`randomCpuCostumes`, `randomStageDefault`, `rememberPicks`, `koReplay`
+(`original`, `dynamic`), `titleCategories`, `comboDamage`, `criticalStun`,
+`lifeBarColour`, `lifeBarCustom`, `frameData`, `frameMeter`, `holdFeedback`
+and `skillInfo`. So a variable set by hand wins over the file.
+
+The page writes only the keys it changed and keeps the rest; it leaves a file
+it cannot parse alone and says so. It never opens in a replay, an input log or
+SyncTest. While it can open, the game gets a pad's Back press 12 input samples late,
+so Back + Start does not also act in the game.
 
 ## Test harness
 

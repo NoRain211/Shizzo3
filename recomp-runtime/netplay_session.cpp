@@ -13,6 +13,7 @@
 #include "netplay_profile.h"
 #include "netplay_settings.h"
 #include "netplay_stats.h"
+#include "pc_settings_menu.h"
 #include "overlay.h"
 #include "replay.h"
 #include "rollback.h"
@@ -153,6 +154,7 @@ static RecompInputGamepad localPad(std::uint32_t frame)
         return pad;
     }
     (void)recomp_input_host_sample(0u, &pad);
+    recomp_pc_settings_menu_filter(0u, &pad); // the peer sees an idle pad while the page is open
     return pad;
 }
 

@@ -18,6 +18,7 @@
 #include "screenshot.h"
 #include "guest_snapshot.h"
 #include "netplay_session.h"
+#include "pc_settings.h"
 #include "rollback.h"
 #include "sha.h"
 #include "synctest.h"
@@ -595,6 +596,10 @@ static const char *importName(RecompImportKind kind)
 int main(int argc, char **argv)
 {
     recomp_install_host_diagnostics();
+#ifdef RECOMP_FULL_PROGRAM
+    // The settings the launchers do not pass on, before anything reads their variables.
+    recomp_pc_settings_export("private/launcher.json");
+#endif
 #ifdef _WIN32
     /* Every guest thread is a fiber on this one. At Normal priority, busy
        desktop apps left it ready but unscheduled for 20-50 ms. */

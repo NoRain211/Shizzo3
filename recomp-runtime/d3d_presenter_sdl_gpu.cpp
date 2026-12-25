@@ -455,6 +455,7 @@ struct RecompD3dPresenter {
     float scale = 1.0f;
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
+    bool hud_stretch = false; // the 2D layer fills a widescreen picture, from RECOMP_D3D_HUD_STRETCH
 
     // SetGammaRamp applies when a frame is shown; guest reads stay uncorrected.
     bool gamma_enabled = false;
@@ -502,7 +503,7 @@ inline uint32_t mainWidth(const RecompD3dPresenter *p) {
 inline RecompWidescreen2dScale widescreen2dScale(const RecompD3dPresenter *p,
     float left, float right, float top, float bottom) {
     return recomp_widescreen_2d_scale(static_cast<float>(p->config.width),
-        static_cast<float>(p->config.height), p->aspect_w, p->aspect_h,
+        static_cast<float>(p->config.height), p->aspect_w, p->aspect_h, p->hud_stretch,
         left, right, top, bottom);
 }
 
@@ -1516,9 +1517,9 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "    float3 water_n = float3(0.0, 1.0, 0.0), water_v = float3(0.0, 1.0, 0.0), water_spec = float3(0.0), water_scatter = float3(0.0);\n";
     s += "    float water_footprint = length(fwidth(in.water_pos.xz));\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5;\n";
+    s += "        bool beach = u.water_sun.w > 1.5;\n";
     s += "        float4 w = water_surface(in.water_pos.xz, u.water_eye.w, water_footprint, u.water_flow.xy,\n";
-    s += "            sea ? 1.6 : 7.0, sea ? 0.05 : 0.03);\n";
+    s += "            beach ? 1.6 : 7.0, beach ? 0.05 : 0.03);\n";
     s += "        w.xy -= in.water_tilt;\n";
     s += "        water_n = normalize(float3(-w.x, 1.0, -w.y));\n";
     s += "        water_v = normalize(u.water_eye.xyz - in.water_pos);\n";
@@ -1534,7 +1535,7 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "        water_crest = saturate(w.z);\n";
     s += "        water_scatter = u.water_sun_color.rgb * (water_crest * water_crest * (0.3 + 0.7 * back));\n";
     s += "        float3 r = (u.water_view * float4(reflect(-water_v, water_n), 0.0)).xyz;\n";
-    s += "        in.texcoord = (u.reflection_transform * float4(r, 1.0)).xy;\n";
+    s += "        if (!beach) in.texcoord = (u.reflection_transform * float4(r, 1.0)).xy;\n";
     s += "    }\n";
     s += "    if (u.reflection_flags.x > 0.5 && u.reflection_flags.x < 2.5) {\n";
     s += "        float4 base = guest_texture.sample(guest_sampler, in.texcoord);\n";
@@ -1604,42 +1605,70 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "        if (!alpha_pass) discard_fragment();\n";
     s += "    }\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5, film = u.water_sun.w > 2.5 && u.water_sun.w < 3.5;\n";
-    s += "        float cover = film ? saturate(in.color.a * 3.0) : u.water_sun.w > 3.5 ?\n";
-    s += "            saturate((in.color.a - 0.2) * 5.0) : sea ? 1.0 : saturate(shaded.a);\n";
     s += "        float3 r = reflect(-water_v, water_n);\n";
+    // Steep ripple normals can bounce the view ray under the surface.
     s += "        r = normalize(float3(r.x, max(r.y, 0.02), r.z));\n";
-    s += "        float3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * float3(0.55, 0.7, 1.0), saturate(r.y));\n";
-    s += "        float3 mirror = sea ? sky : shaded.rgb * 0.9;\n";
-    s += "        float3 absorb = sea ? float3(0.9, 0.16, 0.11) : float3(1.2, 0.55, 0.7);\n";
-    s += "        float3 body = dot(u.water_sky.rgb, float3(0.333)) * (sea ? float3(0.02, 0.3, 0.34) : float3(0.02, 0.05, 0.04));\n";
-    s += "        float3 under = body;\n";
-    s += "        float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
-    s += "        if (u.water_scene.x > 0.5) {\n";
-    s += "            float2 uv = in.position.xy * u.water_flow.zw;\n";
-    s += "            float3 bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u);\n";
-    s += "            depth = film ? 0.02 + 0.12 * cover : in.water_pos.y - bed.y;\n";
-    s += "            float2 bent = uv + water_n.xz * 0.03 * saturate(depth);\n";
-    s += "            float3 bent_bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
-    s += "            if (!film && bent_bed.y > in.water_pos.y) { bent = uv; bent_bed = bed; }\n";
-    s += "            float3 bed_color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
-    s += "            if (sea) bed_color *= 1.0 + 1.5 * water_caustic(bent_bed.xz, u.water_eye.w) *\n";
-    s += "                exp(-1.5 * depth) * u.water_sun_color.rgb * saturate(2.0 * u.water_sun.y);\n";
-    s += "            float3 through = exp(-absorb * (film ? depth / max(water_v.y, 0.1) : distance(bent_bed, in.water_pos)));\n";
-    s += "            under = bed_color * through + body * (1.0 - through);\n";
+    s += "        float2 uv = in.position.xy * u.water_flow.zw;\n";
+    s += "        if (u.water_sun.w > 1.5 && u.water_scene.x < 0.5) {\n";
+    // Without the scene copy the beach keeps the game's additive layer.
+    s += "            shaded = float4(shaded.rgb * shaded.a, 0.0);\n";
+    s += "        } else if (u.water_sun.w > 1.5) {\n";
+    // The beach keeps the game's picture. What lies under the surface (the
+    // sand by day, the mirrored rocks and sun at dusk) shows through, bent by
+    // the waves; the layer's own ripple texture goes on top.
+    s += "            bool film = u.water_sun.w < 2.5;\n";
+    s += "            float cover = saturate(in.color.a * (film ? 3.0 : 4.0));\n";
+    s += "            float3 tilt = (u.water_view * float4(water_n.x, 0.0, water_n.z, 0.0)).xyz;\n";
+    s += "            float2 bent = uv + float2(tilt.x, -tilt.y - 0.6 * tilt.z) * (film ? 0.06 : 0.3) * cover;\n";
+    s += "            float3 bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
+    s += "            if (bed.y > in.water_pos.y + 0.02) { bent = uv; bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u); }\n";
+    s += "            float3 color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
     s += "            float hit;\n";
     s += "            float3 traced = water_trace(in.water_pos, r, in.position.xy, hit, u, scene_color, scene_sampler, scene_depth);\n";
-    s += "            mirror = mix(mirror, traced, hit);\n";
-    s += "            opacity = 1.0;\n";
+    s += "            float light = dot(color, float3(0.333)), glint = 0.5 * light;\n";
+    s += "            if (film) {\n";
+    s += "                color *= 1.0 + 1.5 * water_caustic(bed.xz, u.water_eye.w) * u.water_sun_color.rgb;\n";
+    s += "                color *= exp(-float3(0.3, 0.06, 0.04) * (0.02 + 0.12 * cover) / max(water_v.y, 0.15));\n";
+    s += "                float3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * float3(0.55, 0.7, 1.0), saturate(r.y));\n";
+    s += "                color = mix(color, mix(sky, traced, hit), min(water_fresnel, 0.14));\n";
+    s += "                glint = 0.4;\n";
+    s += "            } else {\n";
+    // The mirrored scene is already a reflection: only what it lacks,
+    // such as the fighters, is added where it is dark.
+    s += "                color = mix(color, traced, hit * clamp(water_fresnel, 0.1, 0.6) * saturate(1.0 - light));\n";
+    s += "            }\n";
+    s += "            color += min(water_spec, float3(0.8)) * glint;\n";
+    s += "            shaded = float4(color * cover + shaded.rgb * shaded.a, cover);\n";
+    s += "        } else {\n";
+    s += "            float cover = saturate(shaded.a);\n";
+    s += "            float3 mirror = shaded.rgb * 0.9;\n";
+    s += "            float3 body = dot(u.water_sky.rgb, float3(0.333)) * float3(0.02, 0.05, 0.04);\n";
+    s += "            float3 under = body;\n";
+    s += "            float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
+    s += "            if (u.water_scene.x > 0.5) {\n";
+    s += "                float3 bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u);\n";
+    s += "                depth = in.water_pos.y - bed.y;\n";
+    s += "                float2 bent = uv + water_n.xz * 0.03 * saturate(depth);\n";
+    s += "                float3 bent_bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
+    s += "                if (bent_bed.y > in.water_pos.y) { bent = uv; bent_bed = bed; }\n";
+    s += "                float3 bed_color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
+    s += "                float3 through = exp(-float3(1.2, 0.55, 0.7) * distance(bent_bed, in.water_pos));\n";
+    s += "                under = bed_color * through + body * (1.0 - through);\n";
+    s += "                float hit;\n";
+    s += "                float3 traced = water_trace(in.water_pos, r, in.position.xy, hit, u, scene_color, scene_sampler, scene_depth);\n";
+    s += "                mirror = mix(mirror, traced, hit);\n";
+    s += "                opacity = 1.0;\n";
+    s += "            }\n";
+    // Still water seen from a fighting-game camera reflects more
+    // than a rippled Schlick term gives; the floor stands in for
+    // the calmer surface between waves.
+    s += "            float reflectance = max(water_fresnel, 0.55);\n";
+    s += "            float3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
+    s += "            float foam = saturate(1.0 - depth / 0.06) * saturate(0.4 + water_crest);\n";
+    s += "            color = mix(color, dot(u.water_sky.rgb, float3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
+    s += "            float alpha = cover * max(opacity * saturate(depth / 0.02), 0.8 * foam);\n";
+    s += "            shaded = float4(color * alpha, alpha);\n";
     s += "        }\n";
-    s += "        float reflectance = max(water_fresnel, sea ? 0.04 : 0.55);\n";
-    s += "        float3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
-    s += "        float foam = film || u.water_sun.w > 3.5\n";
-    s += "            ? saturate(1.0 - cover / 0.3) * saturate(cover / 0.05) * saturate(0.3 + water_crest)\n";
-    s += "            : saturate(1.0 - depth / 0.06) * saturate(0.4 + water_crest);\n";
-    s += "        color = mix(color, dot(u.water_sky.rgb, float3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
-    s += "        float alpha = cover * max(opacity * saturate(depth / 0.02), 0.8 * foam);\n";
-    s += "        shaded = float4(color * alpha, alpha);\n";
     s += "    }\n";
     s += "    return shaded;\n";
     s += "}\n";
@@ -2074,9 +2103,9 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "    vec3 water_n = vec3(0.0, 1.0, 0.0), water_v = vec3(0.0, 1.0, 0.0), water_spec = vec3(0.0), water_scatter = vec3(0.0);\n";
     s += "    float water_footprint = length(fwidth(v_water_pos.xz));\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5;\n";
+    s += "        bool beach = u.water_sun.w > 1.5;\n";
     s += "        vec4 w = water_surface(v_water_pos.xz, u.water_eye.w, water_footprint, u.water_flow.xy,\n";
-    s += "            sea ? 1.6 : 7.0, sea ? 0.05 : 0.03);\n";
+    s += "            beach ? 1.6 : 7.0, beach ? 0.05 : 0.03);\n";
     s += "        w.xy -= v_water_tilt;\n";
     s += "        water_n = normalize(vec3(-w.x, 1.0, -w.y));\n";
     s += "        water_v = normalize(u.water_eye.xyz - v_water_pos);\n";
@@ -2092,7 +2121,7 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "        water_crest = clamp(w.z, 0.0, 1.0);\n";
     s += "        water_scatter = u.water_sun_color.rgb * (water_crest * water_crest * (0.3 + 0.7 * back));\n";
     s += "        vec3 r = (u.water_view * vec4(reflect(-water_v, water_n), 0.0)).xyz;\n";
-    s += "        tc = (u.reflection_transform * vec4(r, 1.0)).xy;\n";
+    s += "        if (!beach) tc = (u.reflection_transform * vec4(r, 1.0)).xy;\n";
     s += "    }\n";
     s += "    if (u.reflection_flags.x > 0.5 && u.reflection_flags.x < 2.5) {\n";
     s += "        vec4 base = texture(guest_texture, tc);\n";
@@ -2161,42 +2190,70 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "        if (!alpha_pass) discard;\n";
     s += "    }\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5, film = u.water_sun.w > 2.5 && u.water_sun.w < 3.5;\n";
-    s += "        float cover = film ? clamp(v_color.a * 3.0, 0.0, 1.0) : u.water_sun.w > 3.5 ?\n";
-    s += "            clamp((v_color.a - 0.2) * 5.0, 0.0, 1.0) : sea ? 1.0 : clamp(shaded.a, 0.0, 1.0);\n";
     s += "        vec3 r = reflect(-water_v, water_n);\n";
+    // Steep ripple normals can bounce the view ray under the surface.
     s += "        r = normalize(vec3(r.x, max(r.y, 0.02), r.z));\n";
-    s += "        vec3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * vec3(0.55, 0.7, 1.0), clamp(r.y, 0.0, 1.0));\n";
-    s += "        vec3 mirror = sea ? sky : shaded.rgb * 0.9;\n";
-    s += "        vec3 absorb = sea ? vec3(0.9, 0.16, 0.11) : vec3(1.2, 0.55, 0.7);\n";
-    s += "        vec3 body = dot(u.water_sky.rgb, vec3(0.333)) * (sea ? vec3(0.02, 0.3, 0.34) : vec3(0.02, 0.05, 0.04));\n";
-    s += "        vec3 under = body;\n";
-    s += "        float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
-    s += "        if (u.water_scene.x > 0.5) {\n";
-    s += "            vec2 uv = gl_FragCoord.xy * u.water_flow.zw;\n";
-    s += "            vec3 bed = water_world_at(uv, water_depth_at(uv));\n";
-    s += "            depth = film ? 0.02 + 0.12 * cover : v_water_pos.y - bed.y;\n";
-    s += "            vec2 bent = uv + water_n.xz * 0.03 * clamp(depth, 0.0, 1.0);\n";
-    s += "            vec3 bent_bed = water_world_at(bent, water_depth_at(bent));\n";
-    s += "            if (!film && bent_bed.y > v_water_pos.y) { bent = uv; bent_bed = bed; }\n";
-    s += "            vec3 bed_color = textureLod(scene_color, bent, 0.0).rgb;\n";
-    s += "            if (sea) bed_color *= 1.0 + 1.5 * water_caustic(bent_bed.xz, u.water_eye.w) *\n";
-    s += "                exp(-1.5 * depth) * u.water_sun_color.rgb * clamp(2.0 * u.water_sun.y, 0.0, 1.0);\n";
-    s += "            vec3 through = exp(-absorb * (film ? depth / max(water_v.y, 0.1) : distance(bent_bed, v_water_pos)));\n";
-    s += "            under = bed_color * through + body * (1.0 - through);\n";
+    s += "        vec2 uv = gl_FragCoord.xy * u.water_flow.zw;\n";
+    s += "        if (u.water_sun.w > 1.5 && u.water_scene.x < 0.5) {\n";
+    // Without the scene copy the beach keeps the game's additive layer.
+    s += "            shaded = vec4(shaded.rgb * shaded.a, 0.0);\n";
+    s += "        } else if (u.water_sun.w > 1.5) {\n";
+    // The beach keeps the game's picture. What lies under the surface (the
+    // sand by day, the mirrored rocks and sun at dusk) shows through, bent by
+    // the waves; the layer's own ripple texture goes on top.
+    s += "            bool film = u.water_sun.w < 2.5;\n";
+    s += "            float cover = clamp(v_color.a * (film ? 3.0 : 4.0), 0.0, 1.0);\n";
+    s += "            vec3 tilt = (u.water_view * vec4(water_n.x, 0.0, water_n.z, 0.0)).xyz;\n";
+    s += "            vec2 bent = uv + vec2(tilt.x, -tilt.y - 0.6 * tilt.z) * (film ? 0.06 : 0.3) * cover;\n";
+    s += "            vec3 bed = water_world_at(bent, water_depth_at(bent));\n";
+    s += "            if (bed.y > v_water_pos.y + 0.02) { bent = uv; bed = water_world_at(uv, water_depth_at(uv)); }\n";
+    s += "            vec3 color = textureLod(scene_color, bent, 0.0).rgb;\n";
     s += "            float hit;\n";
     s += "            vec3 traced = water_trace(v_water_pos, r, gl_FragCoord.xy, hit);\n";
-    s += "            mirror = mix(mirror, traced, hit);\n";
-    s += "            opacity = 1.0;\n";
+    s += "            float light = dot(color, vec3(0.333)), glint = 0.5 * light;\n";
+    s += "            if (film) {\n";
+    s += "                color *= 1.0 + 1.5 * water_caustic(bed.xz, u.water_eye.w) * u.water_sun_color.rgb;\n";
+    s += "                color *= exp(-vec3(0.3, 0.06, 0.04) * (0.02 + 0.12 * cover) / max(water_v.y, 0.15));\n";
+    s += "                vec3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * vec3(0.55, 0.7, 1.0), clamp(r.y, 0.0, 1.0));\n";
+    s += "                color = mix(color, mix(sky, traced, hit), min(water_fresnel, 0.14));\n";
+    s += "                glint = 0.4;\n";
+    s += "            } else {\n";
+    // The mirrored scene is already a reflection: only what it lacks,
+    // such as the fighters, is added where it is dark.
+    s += "                color = mix(color, traced, hit * clamp(water_fresnel, 0.1, 0.6) * clamp(1.0 - light, 0.0, 1.0));\n";
+    s += "            }\n";
+    s += "            color += min(water_spec, 0.8) * glint;\n";
+    s += "            shaded = vec4(color * cover + shaded.rgb * shaded.a, cover);\n";
+    s += "        } else {\n";
+    s += "            float cover = clamp(shaded.a, 0.0, 1.0);\n";
+    s += "            vec3 mirror = shaded.rgb * 0.9;\n";
+    s += "            vec3 body = dot(u.water_sky.rgb, vec3(0.333)) * vec3(0.02, 0.05, 0.04);\n";
+    s += "            vec3 under = body;\n";
+    s += "            float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
+    s += "            if (u.water_scene.x > 0.5) {\n";
+    s += "                vec3 bed = water_world_at(uv, water_depth_at(uv));\n";
+    s += "                depth = v_water_pos.y - bed.y;\n";
+    s += "                vec2 bent = uv + water_n.xz * 0.03 * clamp(depth, 0.0, 1.0);\n";
+    s += "                vec3 bent_bed = water_world_at(bent, water_depth_at(bent));\n";
+    s += "                if (bent_bed.y > v_water_pos.y) { bent = uv; bent_bed = bed; }\n";
+    s += "                vec3 bed_color = textureLod(scene_color, bent, 0.0).rgb;\n";
+    s += "                vec3 through = exp(-vec3(1.2, 0.55, 0.7) * distance(bent_bed, v_water_pos));\n";
+    s += "                under = bed_color * through + body * (1.0 - through);\n";
+    s += "                float hit;\n";
+    s += "                vec3 traced = water_trace(v_water_pos, r, gl_FragCoord.xy, hit);\n";
+    s += "                mirror = mix(mirror, traced, hit);\n";
+    s += "                opacity = 1.0;\n";
+    s += "            }\n";
+    // Still water seen from a fighting-game camera reflects more
+    // than a rippled Schlick term gives; the floor stands in for
+    // the calmer surface between waves.
+    s += "            float reflectance = max(water_fresnel, 0.55);\n";
+    s += "            vec3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
+    s += "            float foam = clamp(1.0 - depth / 0.06, 0.0, 1.0) * clamp(0.4 + water_crest, 0.0, 1.0);\n";
+    s += "            color = mix(color, dot(u.water_sky.rgb, vec3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
+    s += "            float alpha = cover * max(opacity * clamp(depth / 0.02, 0.0, 1.0), 0.8 * foam);\n";
+    s += "            shaded = vec4(color * alpha, alpha);\n";
     s += "        }\n";
-    s += "        float reflectance = max(water_fresnel, sea ? 0.04 : 0.55);\n";
-    s += "        vec3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
-    s += "        float foam = film || u.water_sun.w > 3.5\n";
-    s += "            ? clamp(1.0 - cover / 0.3, 0.0, 1.0) * clamp(cover / 0.05, 0.0, 1.0) * clamp(0.3 + water_crest, 0.0, 1.0)\n";
-    s += "            : clamp(1.0 - depth / 0.06, 0.0, 1.0) * clamp(0.4 + water_crest, 0.0, 1.0);\n";
-    s += "        color = mix(color, dot(u.water_sky.rgb, vec3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
-    s += "        float alpha = cover * max(opacity * clamp(depth / 0.02, 0.0, 1.0), 0.8 * foam);\n";
-    s += "        shaded = vec4(color * alpha, alpha);\n";
     s += "    }\n";
     s += "    out_color = shaded;\n";
     s += "}\n";
@@ -2618,9 +2675,9 @@ SDL_GPUGraphicsPipeline *getOrCreatePipeline(RecompD3dPresenter *presenter,
     pkey.color_format = color_fmt;
     pkey.depth_format = depth_fmt;
     pkey.sample_count = sample_count;
-    // Modern water's alpha is its opacity, already blended; coverage would thin it twice.
+    // A blended draw's alpha already thins it, as does modern water's; coverage would thin it twice.
     pkey.alpha_to_coverage = sample_count != SDL_GPU_SAMPLECOUNT_1 && draw.depth.alpha_test_enable &&
-        !draw.water.enabled;
+        !draw.blend.blend_enable && !draw.water.enabled;
 
     pkey.depth_test_enable = draw.depth.depth_test_enable;
     pkey.depth_write_enable = draw.depth.depth_write_enable;
@@ -3518,6 +3575,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     p->widescreen = widescreen;
     p->aspect_w = aspect_w;
     p->aspect_h = aspect_h;
+    p->hud_stretch = recomp_hud_stretch();
     p->use_spirv = (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
     p->owner_thread = std::this_thread::get_id();
     const char *performance = std::getenv("RECOMP_PERF_COUNTER");
@@ -4023,7 +4081,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             constants[13] = 1.0f;
             constants[14] = 0.0f;
             constants[15] = 1.0f;
-            if (presenter->widescreen && !draw.program_count && !draw.target.offscreen) {
+            if (presenter->widescreen && !draw.host_overlay && !draw.program_count &&
+                !draw.target.offscreen) {
                 float left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
                 for (uint32_t i = 0u; i < draw.vertex_count; ++i) {
                     float xy[2];
