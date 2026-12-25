@@ -209,7 +209,7 @@ def _convert_collider(shape, values, turn, move):
     return shape, (float(out), *centre, radius, *span)
 
 
-def _effects(section: bytes) -> list[tuple[int, int]]:
+def effects(section: bytes) -> list[tuple[int, int]]:
     """The ``(kind, offset)`` table at the start of section 1."""
     entries = []
     position = 0
@@ -249,7 +249,7 @@ class _Section:
 
     def groups(self):
         groups = []
-        for kind, offset in _effects(self.source):
+        for kind, offset in effects(self.source):
             if kind != -2:
                 groups.append(_Group(kind, offset))
             elif groups:
@@ -886,7 +886,7 @@ def soft_body_bones(cat: bytes) -> Iterator[tuple[int, int, bool]]:
     """
     section = cat_section(cat, 2)
     kind = 0
-    for entry, at in _effects(section):
+    for entry, at in effects(section):
         kind = kind if entry == -2 else entry
         if at == NO_CHANGE:
             continue

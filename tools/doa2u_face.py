@@ -72,7 +72,7 @@ def _triples(data, offset, count, flip):
     return [(flip * values[i], values[i + 1], values[i + 2]) for i in range(0, 3 * count, 3)]
 
 
-def _shape_sets(cat):
+def shape_sets(cat):
     base = _u32(cat, 12)
     if cat[base:base + 4] != b"apv\0":
         return []
@@ -261,7 +261,7 @@ def build_face_section(cat: bytes, base_cat: bytes, layout: CostumeLayout) -> tu
     ``base_cat`` tells what the fighter's own expressions look like in DOA3.
     """
     base, missing = _Base(base_cat), []
-    sets, poses_of = _shape_sets(cat), _pose_shapes(cat)
+    sets, poses_of = shape_sets(cat), _pose_shapes(cat)
     drawn = {}
     for bone, number in doa2u_lists(cat).high:
         drawn.setdefault(bone, number)
