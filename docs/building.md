@@ -24,18 +24,21 @@ the extracted folder. It holds the source, the pinned lifter and the scripts,
 with no game files or prebuilt game. Instead of the archive you can clone the
 repository with `git clone --recurse-submodules`.
 
-The launcher's **UPDATE** page checks GitHub for a newer release when it opens and
+The launcher's **Updates** page checks GitHub for a newer release when it opens and
 unpacks it over the extracted folder (`private/` stays); run `./build_game.sh`
 again afterwards. It needs a release archive with a `VERSION` file, so a checkout
 is never updated.
 
 ## Build from the launcher
 
-`./launcher.sh` opens on its GAME page. Choose
-your disc with DISC ISO (an image) or DISC FOLDER (an extracted disc), or drop
-either on the window, set MOVIES, and choose BUILD. The page shows the build's
+`./launcher.sh` opens on its Game page. Choose
+your disc with **DOA3 Disc** (an `.iso` image, or `default.xbe` in an extracted
+disc), or drop an `.iso`, extracted folder, or `default.xbe` on the window, set
+Movies, and choose Build. On Linux, a dropped `.iso` with `xtreme`, `doax`, or
+`beach` in its name becomes the DOAXBV swimsuit disc; pick such a DOA3 image
+with **DOA3 Disc**. The page shows the build's
 latest line and keeps the full output in `private/build.log`; leaving while it
-runs asks twice, then stops it. When it finishes, choose START GAME on the same
+runs asks twice, then stops it. When it finishes, choose Start Game on the same
 page.
 
 The Linux package ships a prebuilt launcher, so this page needs nothing
@@ -79,8 +82,8 @@ the build before it compiles.
 
 `./launcher.sh` opens a window to pick resolution, anti-aliasing, volume and
 widescreen, saves them to `private/launcher.json` and starts the game.
-Building another disc version adds it to the **VERSION** row on the GAME page;
-**START GAME** plays the version you pick, which the launcher remembers. Each
+Building another disc version adds it to the **Version** row on the Game page;
+**Start Game** plays the version you pick, which the launcher remembers. Each
 version keeps its own runner folder (`build/recomp-program` for USA 3.0,
 `build/recomp-program-jp` for Japan 3.1), so building one never replaces
 another. `./run_game.sh` starts the game with the saved choices and the
@@ -126,7 +129,7 @@ It installs distrobox into `~/.local`, creates an Ubuntu 24.04 container named
 `doa3-build` that shares your home folder, runs `install_deps.sh` and then
 `build_game.sh` there. The ISO must be under your home folder too. The finished
 checkout runs on SteamOS itself. In Desktop Mode, `./launcher.sh` does the same
-from its GAME page, and `./build_game.sh` on SteamOS runs this script.
+from its Game page, and `./build_game.sh` on SteamOS runs this script.
 
 `./launcher.sh` opens a gamepad-friendly settings screen, then starts the game;
 `./run_game.sh` starts the game with the saved choices.
@@ -153,7 +156,7 @@ The build lifts again only when the update changes the lifter (including an
 edited checkout), the recipe's function list or manual functions, or the
 runtime forwards file it lifts against; otherwise it reuses the generated
 program. If it cannot find the disc, run it once with the ISO path as before.
-A release ZIP updates itself from its **UPDATE** page; the next start builds
+A release ZIP updates itself from its **Updates** page; the next start builds
 the updated sources again from the chosen version's play folder (on Windows
 the launcher asks for BUILD instead).
 

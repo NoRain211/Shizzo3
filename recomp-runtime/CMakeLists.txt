@@ -970,14 +970,21 @@ if(RECOMP_PROGRAM_DIR)
         recomp_add_program_runner(recomp_program_runner
             d3d_presenter_sdl_gpu.cpp overlay_sdl_gpu.cpp)
     endif()
+endif()
 
-    # Settings launcher for launcher.sh. SteamOS has no compiler, so it is built
-    # beside the runner rather than on first use like the macOS launcher.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(recomp_launcher ../tools/launcher_sdl.cpp settings_file.cpp)
-        target_include_directories(recomp_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-        recomp_use_sdl3(recomp_launcher)
-    endif()
+# Settings launcher for launcher.sh. SteamOS has no compiler, so it is built
+# beside the runner rather than on first use like the macOS launcher. Built
+# whenever SDL3 is present on Linux so CI also checks it.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
+    add_executable(recomp_launcher
+        ../tools/launcher_sdl.cpp
+        settings_file.cpp
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
+    target_include_directories(recomp_launcher PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${imgui_SOURCE_DIR}/backends")
+    target_link_libraries(recomp_launcher PRIVATE recomp_imgui)
+    recomp_use_sdl3(recomp_launcher)
 endif()
 
 if(WIN32)

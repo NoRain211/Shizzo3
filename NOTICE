@@ -39,8 +39,6 @@ Shaderc Authors; https://github.com/google/shaderc). LWJGL is licensed under
 the BSD 3-Clause License (Copyright (c) 2012-present Lightweight Java Game
 Library; https://www.lwjgl.org/license).
 
-The PlayStation button glyphs in assets/glyphs/playstation are from Kenney's
-Input Prompts pack, version 1.5A (kenney.nl/assets/input-prompts), by Kenney
-(www.kenney.nl), under Creative Commons Zero (CC0). Only the four glyphs the
-launchers draw (Cross, Circle, L1 and R1) are included; their license text is
-in assets/glyphs/playstation/LICENSE.txt.
+Dear ImGui v1.91.9 (ocornut/imgui, MIT License, Copyright (c) 2014-2025 Omar
+Cornut) draws the runtime's overlays and the Linux launcher's interface. The
+build fetches it; its LICENSE.txt remains in the fetched source.

@@ -62,7 +62,7 @@ class KeyboardMapTests(unittest.TestCase):
             keyboard_map()
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
-    def test_launcher_arrows_move_rows_change_values_and_reach_the_tabs(self):
+    def test_launcher_keys_move_change_and_reset_rows(self):
         script = r'''
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -75,10 +75,16 @@ $keyDown = $type.GetMethod('OnKeyDown', $flags)
 function Press($key) { $keyDown.Invoke($form, @([Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::$key))) }
 $resolution = $type.GetField('resolution', $flags).GetValue($form)
 $resolution.Index = 2
-Press E; Press Right; Press Down
+Press E; Press Right; $afterRight = $resolution.Index; Press Down
 $afterDown = $type.GetField('row', $flags).GetValue($form)
-Press Up; Press Up; Press Right
-"$($resolution.Index) $afterDown $($type.GetField('inPage', $flags).GetValue($form)) $($type.GetField('menu', $flags).GetValue($form))"
+Press Up; Press Up
+$afterUp = $type.GetField('row', $flags).GetValue($form)
+$msaa = $type.GetField('msaa', $flags).GetValue($form)
+$msaa.Index = 3
+Press R; $afterOne = $msaa.Index; Press R
+"$afterRight $afterDown $afterUp $afterOne $($msaa.Index)"
+Press Escape; Press Down
+"$($type.GetField('inPage', $flags).GetValue($form)) $($type.GetField('menu', $flags).GetValue($form))"
 '''
         with tempfile.TemporaryDirectory() as folder:
             build_launchers(Path(folder))
@@ -87,9 +93,9 @@ Press Up; Press Up; Press Right
                                      "-ExecutionPolicy", "Bypass", "-Command", script],
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
-            # E opened VIDEO, Right stepped 1080p to 1440p, Down moved to MSAA,
-            # Up twice reached the tabs, where Right turned to AUDIO.
-            self.assertEqual(result.stdout.split(), ["3", "1", "False", "2"])
+            # E opened Video, Right stepped 1080p to 1440p, Down and Up moved and wrapped to the last row.
+            # Reset Defaults waits for a second press. Escape reached the rail, where Down turned to Audio.
+            self.assertEqual(result.stdout.split(), ["3", "1", "7", "3", "0", "False", "2"])
 
 class LauncherSettingsTests(unittest.TestCase):
     def test_water_is_enhanced_until_the_launcher_picks_original(self):

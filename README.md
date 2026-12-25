@@ -184,11 +184,11 @@ python tools/xbe_info.py private/imported-disc/disc/default.xbe
 Download the ZIP from the latest
 [release](https://github.com/NoRain211/Shizzo3/releases/latest) and extract it
 to a folder with a short path. Drag a game ISO or extracted disc folder onto
-`Launcher.exe`, or choose it on the launcher's **GAME** page, to build
-the game; **START GAME** on that page
+`Launcher.exe`, or choose it on the launcher's **Game** page, to build
+the game; **Start Game** on that page
 plays with the resolution, anti-aliasing, widescreen and volume you pick; see
 [docs/test-release.md](docs/test-release.md). The **Version** row on that page
-lists the disc versions you have built, and **START GAME** plays the one you
+lists the disc versions you have built, and **Start Game** plays the one you
 pick; the launcher remembers it, and each version keeps its own saves. After
 that, `DOA3.exe` starts the game with those settings. In a checkout,
 `python tools/package_test.py --launchers .` builds both exes. On Windows a checkout needs
@@ -198,7 +198,7 @@ CMake (245 MB, about 850 MB unpacked) into `private/`.
 On macOS and Linux, extract the release's
 `DOA3-<version>-macOS.tar.gz` or `DOA3-<version>-Linux.tar.gz` and run
 `./build_game.sh` with your ISO, then `./launcher.sh` or `./run_game.sh`, or
-open `./launcher.sh` and build from its GAME page; see
+open `./launcher.sh` and build from its Game page; see
 [docs/building.md](docs/building.md). The game keeps its cache and saves in
 `private/play-disc` (USA 3.0; Japan 3.1 in `private/play-disc-jp`) and each
 session's log in `private/play-logs`.
@@ -220,7 +220,7 @@ if you already built Japan 3.1 — the build fills any missing retail files from
 versions of the mod are refused.
 
 1. Drag the mod folder, or its `Default.xbe`, onto `Launcher.exe`, or
-   choose it on the launcher's **GAME** page. On macOS and Linux, drop it on
+   choose it on the launcher's **Game** page. On macOS and Linux, drop it on
    `./launcher.sh`, or run `./build_game.sh "<mod folder>"`. From the
    command line, give the folder, not the XBE:
    `python tools/build_game.py "<mod folder>"`.
@@ -228,8 +228,8 @@ versions of the mod are refused.
    `private/play-disc-pp`, and puts the mod costumes in its own save folder
    (`TDATA/54430000`). Files on another drive are copied (about 4.4 GB with
    movies).
-3. On the **GAME** page, set **Version** to the 1.49 fan mod and select
-   **START GAME**.
+3. On the **Game** page, set **Version** to the 1.49 fan mod and select
+   **Start Game**.
 
 The first boot spends about two minutes filling the game's cache behind the
 opening movie. Online, fan-mod players meet only other fan-mod players on the
@@ -240,10 +240,7 @@ same port version. Details are in [Fan mod](docs/doa3-pp.md).
 The first connected controller, or the keyboard, drives player 1: arrows are
 the D-pad, Enter is Start, Backspace is Back, A and S are X and Y, Z and X
 are A and B, Q and W are White and Black, E and R are the triggers, and Tab
-is L3, which opens the ShizzoX swimsuit menu. On a PlayStation pad the
-launchers' hint bar shows Cross, Circle and L1/R1 art instead of the Xbox
-button names; the art is Kenney's CC0 Input Prompts pack, in
-`assets/glyphs/playstation`.
+is L3, which opens the ShizzoX swimsuit menu.
 
 To rebind the keyboard, create `private/keyboard.json` with the buttons to
 change, for example `{"a": "Space", "b": "Ctrl", "start": "F9"}`. Buttons are
