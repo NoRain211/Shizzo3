@@ -407,10 +407,11 @@ static bool movie_is_cut(const char *path, uint64_t size)
 /* The read filter of a cut movie's handle, which also marks it as one. */
 static void movie_cut_filter(uint64_t offset, uint8_t *bytes, uint32_t count)
 {
-    static const uint8_t end[4] = {0x00u, 0x00u, 0x01u, 0xb9u};
+    const uint32_t end = 0xb9010000u; /* the bytes 00 00 01 b9 */
     for (uint32_t i = 0u; i < count; ++i) {
         const uint64_t at = offset + i;
-        if (at >= MOVIE_CUT_END) bytes[i] = at < MOVIE_CUT_END + sizeof end ? end[at - MOVIE_CUT_END] : 0xffu;
+        if (at >= MOVIE_CUT_END)
+            bytes[i] = at < MOVIE_CUT_END + 4u ? (uint8_t)(end >> (8u * (at - MOVIE_CUT_END))) : 0xffu;
     }
 }
 
