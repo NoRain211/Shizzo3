@@ -29,7 +29,8 @@ this repository.
 - `--remove --only kas00` removes both games' `kas00`; `doa4:kas00` or
   `doa2u:kas00` removes one.
 
-All 83 were run in a fight on USA 3.0 and looked at standing.
+All 83 were run in a fight on USA 3.0 and Japan 3.1, and looked at standing on
+USA 3.0.
 
 ## Source formats (Xbox 360 DOA4)
 
