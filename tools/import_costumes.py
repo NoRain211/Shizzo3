@@ -56,7 +56,6 @@ SELECT_INDEX = {"zac": 0, "tin": 1, "jan": 2, "kte": 3, "ryu": 4, "kas": 5, "gen
                 "lei": 12, "aya": 13, "kor": 14, "sam": 24}
 
 _TARGET = re.compile(r"[a-z]{3}[0-9]{2}")
-_TEMP_FILE = re.compile(r"[a-z]{3}[0-9]{2}\.(?:xpr|cat|xpr\.bak)\.tmp")
 
 
 class Report:
@@ -127,13 +126,15 @@ def load_record(saves: Path) -> dict[str, dict[str, str]]:
 
 def open_record(saves: Path, dry_run: bool) -> dict[str, dict[str, str]]:
     """The record, after settling the costume that an interrupted run was writing."""
-    if not dry_run:
-        _cleanup_stale_temps(saves)
     records = load_record(saves)
     for key, entry in list(records.items()):
         previous = entry.pop("previous", None)
-        if previous is None or player_change(saves, entry) is None:
-            continue  # not interrupted, or only after both files were written
+        if previous is None:
+            continue
+        if not dry_run:
+            _undo_half_pair(saves, entry["target"], entry["xpr_sha256"])
+        if player_change(saves, entry) is None:
+            continue  # both files were written
         # Never take the hashes of what is there: it can be the player's edit.
         if previous:
             entry.update(previous)
@@ -182,7 +183,7 @@ def write_costume_pair(saves: Path, target: str, xpr: bytes, cat: bytes) -> None
     """Write <target>.xpr and <target>.cat via temp files and rename.
 
     An error or interruption undoes a half-written pair. Should that fail too,
-    the temporary files stay for the next run's ``_cleanup_stale_temps``.
+    the temporary files stay for the next run's ``open_record``.
     """
     xpr_dst = saves / f"{target}.xpr"
     cat_dst = saves / f"{target}.cat"
@@ -198,26 +199,26 @@ def write_costume_pair(saves: Path, target: str, xpr: bytes, cat: bytes) -> None
         _replace(xpr_tmp, xpr_dst)
         _replace(cat_tmp, cat_dst)
     except BaseException:
-        _cleanup_stale_temps(saves)
+        _undo_half_pair(saves, target, hashlib.sha256(xpr).hexdigest())
         raise
     xpr_bak.unlink(missing_ok=True)
 
 
-def _cleanup_stale_temps(saves: Path) -> None:
-    """Undo a pair left half renamed, then delete the temporary files."""
-    for cat_tmp in saves.glob("*.cat.tmp"):
-        stem = cat_tmp.name.removesuffix(".cat.tmp")
-        if not _TEMP_FILE.fullmatch(cat_tmp.name) or (saves / f"{stem}.xpr.tmp").exists():
-            continue  # the .xpr was not renamed yet
-        backup, xpr = saves / f"{stem}.xpr.bak.tmp", saves / f"{stem}.xpr"
-        if backup.is_file():
-            _replace(backup, xpr)
-        elif not (saves / f"{stem}.cat").exists():
-            xpr.unlink(missing_ok=True)
-    # In name order, a .cat.tmp goes before its .xpr.tmp: alone it would mean a renamed .xpr.
-    for entry in sorted(saves.glob("*.tmp")):
-        if _TEMP_FILE.fullmatch(entry.name):
-            entry.unlink(missing_ok=True)
+def _undo_half_pair(saves: Path, target: str, written: str) -> None:
+    """Undo a pair left half renamed, then delete its temporary files.
+
+    ``written`` is the new .xpr's hash: any other .xpr there is the old one or the player's.
+    """
+    xpr = saves / f"{target}.xpr"
+    xpr_tmp, cat_tmp, xpr_bak = (saves / f"{target}.{part}.tmp" for part in ("xpr", "cat", "xpr.bak"))
+    if cat_tmp.is_file() and not xpr_tmp.exists() and xpr.is_file() and sha256(xpr) == written:
+        if xpr_bak.is_file():
+            _replace(xpr_bak, xpr)
+        elif not (saves / f"{target}.cat").exists():
+            xpr.unlink()
+    # The .cat.tmp goes before the .xpr.tmp: alone it would mean a renamed .xpr.
+    for temp in (cat_tmp, xpr_tmp, xpr_bak):
+        temp.unlink(missing_ok=True)
 
 
 # ---- Install and remove --------------------------------------------------------
