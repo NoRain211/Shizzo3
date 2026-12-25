@@ -223,6 +223,7 @@ converter knows these two by the size of the base costume's eyes.
 |---|---|
 | 127 objects | `CostumeError` |
 | 16 joints | `CostumeError` |
+| 256 textures | `CostumeError` |
 | 65,536 vertices in an object | `CostumeError` |
 | 3 textures in a material | a texture blended over itself is dropped, then `CostumeError` |
 | bones, joints or lists DOA3 lacks | `CostumeError` |

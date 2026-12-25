@@ -34,6 +34,8 @@ HEADER_ALIGN = 0x800
 MAX_OBJECTS = 127
 #: DOA3's joint table holds 16 records a fighter (FUN_0004f4b9).
 MAX_JOINTS = 16
+#: Textures the port gives a save costume (COSTUME_MAX_TEXTURES).
+MAX_TEXTURES = 256
 #: Texture stages a DOA3 material may name: the game clears the one after the
 #: last (FUN_00157700), and the device has four.
 MAX_STAGES = 3
@@ -398,6 +400,8 @@ def _write_bank(meshes: list[_Mesh], textures: list[bytes], texels: bytes) -> by
     """
     used = [(u32(command, stage), u32(command, stage + 8))
             for mesh in meshes for command, _, _ in mesh.ranges for stage in texture_stages(command)]
+    if len(textures) > MAX_TEXTURES:
+        raise CostumeError(f"{len(textures)} textures, more than DOA3's {MAX_TEXTURES}")
     named = {texture for texture, _ in used} - {NO_TEXTURE}
     if named and max(named) >= len(textures):
         raise CostumeError(f"a material names texture {max(named)} of {len(textures)}")

@@ -442,6 +442,8 @@ class MaterialTest(CostumeCase):
         with self.assertRaisesRegex(CostumeError, "names texture 1 of 1"):
             self.convert([mesh(TRIANGLE, [command(1)])], build_doa2u_cat([(1, 0, 0)]),
                          textures=[b"a" * 0x80])
+        with self.assertRaisesRegex(CostumeError, "257 textures"):
+            self.convert([mesh(TRIANGLE)], build_doa2u_cat([(1, 0, 0)]), textures=[b""] * 257)
 
     def test_a_texture_blended_over_itself_makes_room_for_the_others(self):
         def layers(*stages):
