@@ -355,6 +355,44 @@ int recomp_kernel_file_save_test(void)
         passed &= close_file(handle, &passed);
     }
     {
+        /* A movie the build cut ends in the stream's end code; an online session cuts the whole ones too. */
+        static const struct { DWORD size; const char *session; uint32_t reported; } movies[] = {
+            {0x2000u, NULL, 0x2000u}, {0x3000u, NULL, 0x3000u}, {0x3000u, "netplay", 0x2000u}};
+        char movie[MAX_PATH];
+        snprintf(movie, sizeof movie, "%s\\mv_op.sfd", root);
+        for (unsigned i = 0u; i < 3u; ++i) {
+            HANDLE file = CreateFileA(movie, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            LARGE_INTEGER end = {.QuadPart = movies[i].size};
+            passed &= expect("create movie", file != INVALID_HANDLE_VALUE &&
+                SetFilePointerEx(file, end, NULL, FILE_BEGIN) && SetEndOfFile(file));
+            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+            recomp_save_session = movies[i].session;
+            status = open_existing("d:\\", GENERIC_READ, 3u, 0u, 1u, &passed);
+            handle = *recomp_memory_u32(TEST_HANDLE);
+            uint32_t list[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 0x100u, 1u, 0u, 0u};
+            passed &= expect("movie listed at its size", status == 0u && invoke(207u, list, 10u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_BUFFER + 0x28u) == movies[i].reported);
+            passed &= close_file(handle, &passed);
+            status = open_existing("d:\\mv_op.sfd", GENERIC_READ, 1u, 0u, 0u, &passed);
+            handle = *recomp_memory_u32(TEST_HANDLE);
+            recomp_save_session = NULL;
+            passed &= expect("movie reports its size", status == 0u &&
+                query_information(handle, 0x22u, 0x38u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_INFORMATION + 0x28u) == movies[i].reported);
+            uint32_t read[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 8u, TEST_INFORMATION + 0x80u};
+            *recomp_memory_u32(TEST_INFORMATION + 0x80u) = 0x17fcu;
+            *recomp_memory_u32(TEST_INFORMATION + 0x84u) = 0u;
+            const bool cut = movies[i].reported == 0x2000u;
+            passed &= expect("cut movie ends in the end code", invoke(219u, read, 8u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_BUFFER) == 0u && *recomp_memory_u32(TEST_BUFFER + 4u) == (cut ? 0xb9010000u : 0u));
+            *recomp_memory_u32(TEST_INFORMATION + 0x80u) = 0x1ffcu;
+            passed &= expect("cut movie stops at its size", invoke(219u, read, 8u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_IOSB + 4u) == (cut ? 4u : 8u));
+            passed &= close_file(handle, &passed);
+        }
+        DeleteFileA(movie);
+    }
+    {
         const uint32_t link_args[] = {TEST_INFORMATION, TEST_NAME};
         set_path("\\Device\\Harddisk0\\Partition5");
         memcpy(recomp_memory_i8(TEST_BUFFER), "Z:", 3u);

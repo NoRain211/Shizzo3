@@ -391,6 +391,29 @@ static void afs_slots_close(FileHandleEntry *entry)
     entry->afs_overlay = entry->afs_writer = 0;
 }
 
+/* A cut movie: a movie's first sectors, then the stream's end code in the last one, so the game's player ends it
+   at once. Without the code it waits for the rest, on a black screen, until START. The build cuts every movie to
+   this size without Movies (MOVIE_STUB in tools/build_game.py). An online session cuts them all: the game keeps
+   each file's size in guest RAM, so a player with movies and one without desynced. */
+enum { MOVIE_CUT_SIZE = 0x2000, MOVIE_CUT_END = 0x1800 };
+
+static bool movie_is_cut(const char *path, uint64_t size)
+{
+    const char *extension = strrchr(path, '.');
+    return extension != NULL && _stricmp(extension, ".sfd") == 0 &&
+        (size == MOVIE_CUT_SIZE || (size > MOVIE_CUT_SIZE && recomp_save_session != NULL));
+}
+
+/* The read filter of a cut movie's handle, which also marks it as one. */
+static void movie_cut_filter(uint64_t offset, uint8_t *bytes, uint32_t count)
+{
+    static const uint8_t end[4] = {0x00u, 0x00u, 0x01u, 0xb9u};
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint64_t at = offset + i;
+        if (at >= MOVIE_CUT_END) bytes[i] = at < MOVIE_CUT_END + sizeof end ? end[at - MOVIE_CUT_END] : 0xffu;
+    }
+}
+
 static uint32_t register_file_handle(
     HANDLE host_handle,
     FileHandleKind kind,
@@ -426,8 +449,13 @@ static uint32_t register_file_handle(
             file_handles[i].utility_root = 0;
             file_handles[i].read_filter = NULL;
             file_handles[i].afs_overlay = file_handles[i].afs_writer = 0;
-            if (kind == FILE_HANDLE_HOST_FILE)
+            if (kind == FILE_HANDLE_HOST_FILE) {
+                LARGE_INTEGER size;
                 afs_slots_open(&file_handles[i], host_handle, host_path, desired_access);
+                if (host_path != NULL && GetFileSizeEx(host_handle, &size) &&
+                    movie_is_cut(host_path, (uint64_t)size.QuadPart))
+                    file_handles[i].read_filter = movie_cut_filter;
+            }
             file_handles[i].save_owner = file_handles[i].save_owned ? current_save_owner() : 0u;
             file_handles[i].delete_owner = 0u;
             file_handles[i].host_handle = host_handle;
@@ -482,6 +510,7 @@ static uint32_t register_file_handle(
                         entry.change_time = entry.last_write_time;
                         size = (uint64_t)data.nFileSizeLow |
                             (uint64_t)data.nFileSizeHigh << 32u;
+                        if (movie_is_cut(data.cFileName, size)) size = MOVIE_CUT_SIZE;
                         entry.size = size;
                         entry.allocation_size = (size + 4095u) & ~4095ull;
                         entry.attributes = guest_file_attributes(data.dwFileAttributes);
@@ -1705,7 +1734,8 @@ static void bridge_nt_query_information_file(void)
 
         /* CRI bounds every seek by the size it reads here: at the host file's,
            the slots past it would play as silence. */
-        file_size = entry->afs_overlay ? recomp_afs_slots_size() : (uint64_t)size.QuadPart;
+        file_size = entry->afs_overlay ? recomp_afs_slots_size() :
+            entry->read_filter == movie_cut_filter ? MOVIE_CUT_SIZE : (uint64_t)size.QuadPart;
         policy = profile_metadata ? "host-profile-file-information" : "host-file-information";
         const uint32_t attributes = profile_metadata
             ? guest_file_attributes(host.FileAttributes) : FILE_ATTRIBUTE_NORMAL;
@@ -2315,9 +2345,14 @@ static void bridge_nt_read_file(void)
             : (void *)recomp_memory(buffer, length);
         DWORD host_bytes_read = 0u;
         uint32_t slot_bytes_read = 0u;
+        uint32_t wanted = length;
+        if (file_handles[i].read_filter == movie_cut_filter) {
+            const uint64_t left = read_offset < MOVIE_CUT_SIZE ? MOVIE_CUT_SIZE - read_offset : 0u;
+            if (wanted > left) wanted = (uint32_t)left;
+        }
         const BOOL host_read_ok = file_handles[i].afs_overlay
             ? recomp_afs_slots_read(read_offset, host_buffer, length, &slot_bytes_read)
-            : ReadFile(file_handles[i].host_handle, host_buffer, length, &host_bytes_read, NULL);
+            : ReadFile(file_handles[i].host_handle, host_buffer, wanted, &host_bytes_read, NULL);
         if (file_handles[i].afs_overlay) host_bytes_read = slot_bytes_read;
         if (!host_read_ok) {
             status = RECOMP_STATUS_UNSUCCESSFUL;
