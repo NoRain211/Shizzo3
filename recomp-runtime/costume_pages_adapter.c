@@ -5,12 +5,27 @@
    USA 3.0 passes arguments on the stack; Japan 3.1, built by a newer
    compiler, passes most in registers, so each has its own entry code. */
 #include "costume_pages_adapter.h"
+#include "costume_check.h"
 #include "costume_pages.h"
+#include "d3d_frame_adapter.h"
+#include "game_state.h"
 #include "kernel_abi.h"
+#include "xbox_memory_layout.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static CostumeTables tables;
+static RecompLoadedCostume loaded_costumes[4];
+static bool rewinds;
+
+void recomp_costume_pages_install(bool frames_rewind)
+{
+    rewinds = frames_rewind;
+    /* costume_check.c draws only the frames it saves. */
+    if (recomp_costume_check_enabled()) recomp_d3d_frame_adapter_set_suppressed(true, true);
+}
 
 typedef struct {
     uint32_t ebx, esi, edi, ebp;
@@ -153,7 +168,7 @@ static void costume_scan(void)
             guest_string(find_data + 0x2c, name, sizeof name);
             for (char *c = name; *c; ++c)
                 if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
-            costume_tables_add(&tables, prefix, name);
+            costume_tables_add(&tables, prefix, name, u32(find_data + 0x20));
         } while (call(FIND_NEXT, (const uint32_t[]){handle, find_data}, 2) != 0);
         call(FIND_CLOSE, &handle, 1);
         set_u8(COUNTS + prefix, (uint8_t)costume_tables_count(&tables, prefix));
@@ -187,25 +202,80 @@ static void decrement_pending(void)
     if (*pending != 0) --*pending;
 }
 
-/* The two file IDs costume_model_load hands the loader: a disc archive entry,
-   or a save costume's names lent to the name table. */
-static void costume_files(unsigned select, unsigned id, uint32_t player, uint32_t *xpr, uint32_t *cat)
+/* What costume_model_load hands the loader: a disc archive entry, or a save
+   costume's names lent to the name table, and where each file goes. */
+typedef struct {
+    uint32_t xpr, cat, xpr_at, cat_at;
+    const CostumeFile *save; /* a save costume's .xpr; NULL for the disc's */
+} CostumeLoad;
+
+static CostumeLoad costume_load(unsigned select, unsigned id, uint32_t player)
 {
-    *xpr = *cat = 0;
+    const uint32_t buffer = u32(MODEL_BUFFERS + player * 0x1c);
+    CostumeLoad load = {.xpr_at = buffer, .cat_at = buffer + COSTUME_BUFFER_CAT_OFFSET};
     if (id < 0x40) {
         uint32_t entry = DISC_COSTUMES + (id * 25 + select) * 10;
-        *xpr = u16(entry + 2);
-        *cat = u16(entry);
-        return;
+        load.xpr = u16(entry + 2);
+        load.cat = u16(entry);
+        return load;
     }
-    const char *xpr_name, *cat_name;
+    const CostumeFile *xpr, *cat;
     unsigned slot = LOANED_NAMES + (player & 3) * 2;
-    if (costume_tables_get(&tables, u8(SELECT_TO_PREFIX + select), id - 0x40, &xpr_name, &cat_name)) {
-        loan_name(slot, xpr_name);
-        loan_name(slot + 1, cat_name);
-        *xpr = 0x8000u | slot;
-        *cat = 0x8000u | (slot + 1);
+    if (!costume_tables_get(&tables, u8(SELECT_TO_PREFIX + select), id - 0x40, &xpr, &cat)) return load;
+    if (xpr->size > COSTUME_BLOCK_XPR || cat->size > COSTUME_BLOCK_CAT) {
+        fprintf(stderr, "recomp costumes: %s is over 12 MiB, or its .cat over 4 MiB; showing the disc's\n", xpr->name);
+        return costume_load(select, 0, player);
     }
+    if ((xpr->size > COSTUME_BUFFER_XPR || cat->size > COSTUME_BUFFER_CAT) && rewinds) {
+        fprintf(stderr, "recomp costumes: %s needs memory a rewind does not restore; showing the disc's\n", xpr->name);
+        return costume_load(select, 0, player);
+    }
+    loan_name(slot, xpr->name);
+    loan_name(slot + 1, cat->name);
+    load.xpr = 0x8000u | slot;
+    load.cat = 0x8000u | (slot + 1);
+    load.save = xpr;
+    const uint32_t block = RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE + (player & 3) * COSTUME_BLOCK_SIZE;
+    if (xpr->size > COSTUME_BUFFER_XPR) load.xpr_at = block;
+    if (cat->size > COSTUME_BUFFER_CAT) load.cat_at = block + COSTUME_BLOCK_XPR;
+    return load;
+}
+
+static void register_model(uint32_t player, uint32_t file);
+static void relocate_info(uint32_t player);
+
+/* The body of costume_model_load. The game's pointer to the .xpr buffer stays,
+   because movies and pictures borrow that memory; only this load reads a
+   model through it. Every reader of the .cat goes through its pointer. */
+static void load_model(unsigned select, unsigned id, uint32_t player)
+{
+    CostumeLoad load = costume_load(select, id, player);
+    call(u32(LOADER), (const uint32_t[]){load.xpr, load.xpr_at}, 2);
+    if (load.save != NULL) {
+        const char *problem = costume_xpr_problem(recomp_memory(load.xpr_at, load.save->size), load.save->size);
+        if (problem != NULL) {
+            fprintf(stderr, "recomp costumes: %s %s; showing the disc's\n", load.save->name, problem);
+            load = costume_load(select, 0, player);
+            call(u32(LOADER), (const uint32_t[]){load.xpr, load.xpr_at}, 2);
+        }
+    }
+    decrement_pending();
+    RecompLoadedCostume *loaded = &loaded_costumes[player & 3];
+    *loaded = (RecompLoadedCostume){load.xpr_at, u32(load.xpr_at + 8), u32(load.xpr_at + 4), ""};
+    if (load.save != NULL) memcpy(loaded->name, load.save->name, sizeof loaded->name);
+    if (recomp_costume_check_enabled())
+        fprintf(stderr, "recomp costumes: player %u loads character %u costume 0x%02x at 0x%08x, .cat at 0x%08x\n",
+            (unsigned)player, select, id, (unsigned)load.xpr_at, (unsigned)load.cat_at);
+    register_model(player, load.xpr_at);
+    if (load.xpr_at >= RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE) {
+        const uint32_t header_size = u32(load.xpr_at + 8);
+        costume_xpr_raise(recomp_memory(load.xpr_at, header_size), header_size, XBOX_MOD_RAM_BASE);
+    }
+    decrement_pending();
+    set_u32(MODEL_BUFFERS + player * 0x1c + 8, load.cat_at);
+    call(u32(LOADER), (const uint32_t[]){load.cat, load.cat_at}, 2);
+    relocate_info(player);
+    decrement_pending();
 }
 
 /* A player's costume list state keeps the active selection in +0x16 and each
@@ -241,23 +311,23 @@ static void costume_menu_total(void)
     kernel_return_caller_cleanup((eax & ~0xffu) | menu_rows(eax & 0xffu));
 }
 
+static void register_model(uint32_t player, uint32_t file)
+{
+    recomp_runtime.registers.eax = file;
+    call(MODEL_REGISTER, (const uint32_t[]){player, 0}, 2);
+}
+
+static void relocate_info(uint32_t player)
+{
+    recomp_runtime.registers.eax = player;
+    call(MODEL_RELOCATE, NULL, 0);
+}
+
 /* costume_model_load (0x86060): id in AL, select in CL, player on the stack. */
 static void costume_model_load(void)
 {
     SavedRegisters saved = save_registers();
-    uint32_t player = kernel_arg(1) & 0xffu;
-    uint32_t buffers = MODEL_BUFFERS + player * 0x1c, xpr, cat;
-    costume_files(recomp_runtime.registers.ecx & 0xffu, recomp_runtime.registers.eax & 0xffu,
-                  player, &xpr, &cat);
-    call(u32(LOADER), (const uint32_t[]){xpr, u32(buffers)}, 2);
-    decrement_pending();
-    recomp_runtime.registers.eax = u32(buffers);
-    call(MODEL_REGISTER, (const uint32_t[]){player, 0}, 2);
-    decrement_pending();
-    call(u32(LOADER), (const uint32_t[]){cat, u32(buffers + 8)}, 2);
-    recomp_runtime.registers.eax = player;
-    call(MODEL_RELOCATE, NULL, 0);
-    decrement_pending();
+    load_model(recomp_runtime.registers.ecx & 0xffu, recomp_runtime.registers.eax & 0xffu, kernel_arg(1) & 0xffu);
     restore_registers(saved);
     kernel_return_caller_cleanup(recomp_runtime.registers.eax);
 }
@@ -417,20 +487,21 @@ static void costume_menu_total(void)
     kernel_return_caller_cleanup((eax & ~0xffu) | menu_rows(kernel_arg(1) & 0xffu));
 }
 
+static void register_model(uint32_t player, uint32_t file)
+{
+    call(MODEL_REGISTER, (const uint32_t[]){player, file}, 2);
+}
+
+static void relocate_info(uint32_t player)
+{
+    call(MODEL_RELOCATE, &player, 1);
+}
+
 /* costume_model_load (0x7e9c0): cdecl (select, id, player). */
 static void costume_model_load(void)
 {
     SavedRegisters saved = save_registers();
-    uint32_t player = kernel_arg(3) & 0xffu;
-    uint32_t buffers = MODEL_BUFFERS + player * 0x1c, xpr, cat;
-    costume_files(kernel_arg(1) & 0xffu, kernel_arg(2) & 0xffu, player, &xpr, &cat);
-    call(u32(LOADER), (const uint32_t[]){xpr, u32(buffers)}, 2);
-    decrement_pending();
-    call(MODEL_REGISTER, (const uint32_t[]){player, u32(buffers)}, 2);
-    decrement_pending();
-    call(u32(LOADER), (const uint32_t[]){cat, u32(buffers + 8)}, 2);
-    call(MODEL_RELOCATE, &player, 1);
-    decrement_pending();
+    load_model(kernel_arg(1) & 0xffu, kernel_arg(2) & 0xffu, kernel_arg(3) & 0xffu);
     restore_registers(saved);
     kernel_return_caller_cleanup(recomp_runtime.registers.eax);
 }
@@ -706,6 +777,80 @@ static void costume_menu_input(void)
     recomp_runtime.registers.esp = sp;
     restore_registers(saved);
     kernel_return_caller_cleanup(1);
+}
+
+bool recomp_costume_loaded(unsigned player, RecompLoadedCostume *out)
+{
+    if (player >= 4 || loaded_costumes[player].xpr == 0) return false;
+    *out = loaded_costumes[player];
+    return true;
+}
+
+/* "kas17" is a save costume by its file name, "kas@3" the disc's costume 3. */
+static bool find_costume(const char *text, size_t length, uint8_t *select, uint8_t *id)
+{
+    if (length < 5) return false;
+    unsigned prefix = 0;
+    for (; prefix < COSTUME_PREFIXES; ++prefix) {
+        char name[4];
+        guest_string(u32(PREFIXES + 4 * prefix), name, sizeof name);
+        if (strncmp(name, text, 3) == 0) break;
+    }
+    unsigned pick = 0;
+    while (pick <= 0x18 && u8(SELECT_TO_PREFIX + pick) != prefix) ++pick;
+    if (prefix == COSTUME_PREFIXES || pick > 0x18) return false;
+    *select = (uint8_t)pick;
+    if (text[3] == '@') {
+        *id = (uint8_t)strtoul(text + 4, NULL, 10);
+        return *id < 0x40;
+    }
+    const CostumeFile *xpr, *cat;
+    for (unsigned i = 0; costume_tables_get(&tables, prefix, i, &xpr, &cat); ++i) {
+        const char *dot = strchr(xpr->name, '.');
+        if ((size_t)(dot - xpr->name) != length) continue;
+        size_t at = 0;
+        /* The scan lowercased the names. */
+        while (at < length && (text[at] >= 'A' && text[at] <= 'Z' ? text[at] + 32 : text[at]) == xpr->name[at]) ++at;
+        if (at < length) continue;
+        *id = (uint8_t)(0x40 + i);
+        return true;
+    }
+    return false;
+}
+
+void recomp_costume_force_picks(uint32_t picks, uint32_t costumes, uint32_t fighter, uint32_t side_record)
+{
+    const char *text = getenv("RECOMP_FORCE_COSTUME");
+    if (recomp_game_attract_demo()) return;
+    if (recomp_costume_check_enabled()) {
+        for (unsigned skip = recomp_costume_check_battle(); skip > 0 && text != NULL; --skip) {
+            text = strchr(text, ';');
+            if (text != NULL) ++text;
+        }
+    }
+    /* Player 1, player 2, then their tag partners; an empty entry keeps the pick. */
+    for (unsigned i = 0; text != NULL && *text != '\0' && i < 4; ++i) {
+        const size_t length = strcspn(text, ",;");
+        const unsigned side = i & 1, member = side * 5 + (i >> 1);
+        uint8_t select, id;
+        if (length != 0) {
+            if (find_costume(text, length, &select, &id)) {
+                set_u8(picks + member, select);
+                set_u8(costumes + member, id);
+                if (i < 2) {
+                    set_u8(fighter + side * side_record, select);
+                    set_u8(fighter + side * side_record + 1, id);
+                }
+                fprintf(stderr, "recomp costumes: forced %.*s: character %u, costume 0x%02x\n",
+                    (int)length, text, select, id);
+            } else {
+                fprintf(stderr, "recomp costumes: cannot force %.*s\n", (int)length, text);
+            }
+        }
+        text += length;
+        if (*text != ',') break;
+        ++text;
+    }
 }
 
 /* Keyed by USA address; the Japan build maps its entry points to these. */

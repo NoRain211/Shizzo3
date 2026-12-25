@@ -4,6 +4,7 @@
 #include "d3d_frame_adapter.h"
 #include "d3d_texture_adapter.h"
 #include "d3d_vertex_shader_model.h"
+#include "costume_check.h"
 #include "costume_inject.h"
 #include "doa3_build.h"
 #include "scene_freeze_adapter.h"
@@ -3230,6 +3231,10 @@ static void doa3_draw_indexed_vertices(void)
         part_bone_log(stack_argument(esp, 0u), count, data, stride, stream_vertices(base, stride));
         costume_probe(count, data, stride, stream_vertices(base, stride), (const uint16_t *)indices);
 #endif
+        float world[16];
+        if (count != 0u && recomp_costume_check_enabled() && read_transform(device, D3D_TRANSFORM_WORLD, world))
+            recomp_costume_check_draw(recomp_d3d_frame_adapter_swap_counter(), count, data,
+                stream_vertices(base, stride), stride, (const uint16_t *)indices, world);
         submit_doa3_draw(stack_argument(esp, 0u), count,
             stream_vertices(base, stride), stride, (const uint16_t *)indices);
     }

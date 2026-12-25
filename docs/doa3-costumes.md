@@ -95,6 +95,57 @@ It hands both file IDs to the loader pointer (`0x4a10c8` / `0x5b2130`).
 ID in `AX`, buffer on the stack) opens `T:\<name table[id & 0x7fff]>` when bit
 15 is set, and otherwise the disc archive entry.
 
+## Size limits
+
+At boot the game gives each of its four model slots one block of `0x498000`
+bytes (USA `0x81c00`, Japan `0x8a9a0`), and keeps pointers into it from
+`0x4889b8` / `0x5a0cf0`, `0x1c` bytes per slot. Slots 0 and 2 are side 1's,
+1 and 3 side 2's: a single fighter's costumes take turns in its side's two
+slots, and a tag team uses both.
+
+| Pointer | Block offset | Room | Holds |
+|---|---|---|---|
+| `+0` | 0 | `0x200000` | the costume's `.xpr` |
+| `+4` | `0x200000` | `0x18000` | the character's package |
+| `+8` | `0x218000` | `0x80000` | the costume's `.cat` |
+| `0x488a28` / `0x5a0d60`, 4 bytes each | `0x298000` | `0x200000` | paired motions |
+
+Nothing checks a file against its room: a longer `.xpr` runs into the package
+and a longer `.cat` into the paired motions. The select preview and the fight
+use the same blocks, through `costume_model_load`.
+
+Registering the `.xpr` (USA `0x80f10` with `0x80d00`, Japan `0x86f90` with
+`0x87100`) fills per-slot tables, also unchecked:
+
+| Table | USA | Japan | Stride | Most |
+|---|---|---|---|---|
+| Objects (pointers, ended by 0) | `0x484360` | `0x59c670` | `0x200` | 127 |
+| Vertex buffers | `0x4a31a0` | `0x5b41c0` | `0x800` | 512 |
+| Index buffer headers, 12 bytes | `0x4a51a0` | `0x5b61c0` | `0x1800` | 512 |
+| Textures | `0x4a21a0` | `0x5b31c0` | `0x400` | 256 |
+| Texture slots, 16 bytes | `0x48a5f0` | `0x5a2920` | `0x1000` | 256 |
+
+A material may name up to 3 textures: after the last, the game clears the next
+stage, and the device has 4.
+
+`D3DResource_Register` (USA `0x1b4a30`, Japan `0x1e0900`) keeps 26 bits of a
+resource's address, so vertices and textures must sit in the first 64 MiB.
+
+The port keeps those tables and lifts the file sizes. Guest RAM is 128 MiB,
+of which the game's allocators see 64. The upper half is one 16 MiB block per
+slot: 12 MiB for an `.xpr` and 4 MiB for a `.cat`. The scan notes each
+file's size. The model loader reads a file that fits the game's room where the
+game does, and a larger one into the slot's block; then it adds back the
+address bit `D3DResource_Register` cut. The `.xpr` pointer stays, as movies
+and select pictures borrow that memory. The `.cat` pointer moves, because the
+game reads the `.cat` through it, and each load sets it again.
+
+A save costume that is over its block, damaged or over a table's limit is
+named in the log, and the character's first disc costume loads instead. So is
+one over the game's room in a netplay session, a replay or SyncTest: rollback
+rewinds the game's 64 MiB only. A session has no save costumes in any case,
+as its own save folder holds just the title save.
+
 ## The port's pages
 
 `costume_pages_adapter.c` replaces five functions, keyed by their USA
@@ -114,7 +165,8 @@ addresses (the Japan build maps its own to them in `program_forwards_jp.c`):
   update run as for Down.
 - **The model loader** copies a save costume's two names into name table
   slots `0xf8 + player × 2` and `+1`, and hands those IDs to the loader, so
-  `afs_load` is unchanged.
+  `afs_load` is unchanged. Large files go above the game's memory ("Size
+  limits").
 
 The cursor row stays an absolute signed byte, so the game's row-to-ID and
 confirm code is unchanged.

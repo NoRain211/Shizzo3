@@ -5,6 +5,7 @@
 #include "xapi_time_adapter.h"
 #include "afs_slots.h"
 #include "audio_output.h"
+#include "costume_check.h"
 #include "jukebox.h"
 #include "custom_music.h"
 #include "soundtrack_adapter.h"
@@ -1160,6 +1161,8 @@ std::vector<AnalogPulse> inputAnalogPulses;
                       << static_cast<unsigned>(inputAnalogPulses[i].value);
         }
         std::cerr << '\n';
+    } else if (recomp_costume_check_enabled()) {
+        inputSource = recomp_costume_check_pad;
     }
     if (inputReplayFile != nullptr) {
         inputSource = sampleInputReplay;
@@ -1168,7 +1171,7 @@ std::vector<AnalogPulse> inputAnalogPulses;
         inputSource = sampleInputRecord;
     }
     ramHashBase = ram;
-    ramHashSize = kRamSize;
+    ramHashSize = kGameRamSize;
     bootConfig = {std::move(parsed), ram, ramWriteWatch, inputSource, deterministic,
         inputStartPulseEnabled};
     bootGuest();

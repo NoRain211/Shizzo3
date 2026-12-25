@@ -470,6 +470,18 @@ class JointTest(CostumeCase):
             self.assertEqual((obj.vertex_size, obj.vertex_count), (0x20, 3))
             self.assertPoints([costume._turn(costume.DOA3_AXES[7], p) for p in points_of(xpr, 1)], knee)
 
+    def test_a_weighted_knee_moves_with_a_longer_thigh(self):
+        thigh = [(0.0, -0.5, 0.0), (0.0, -0.25, 0.0), (0.0625, 0.0, 0.0)]
+        knee = [(0.0, 0.0, 0.0), (0.0625, 0.0, 0.0), (0.0, -0.125, 0.0)]
+        xpr, out = self.convert(
+            [mesh(thigh), mesh(knee, weights=[0.0, 0.5, 1.0])], build_doa2u_cat([(1, 6, 0), (2, 8, 1)]),
+            base=build_base(SKELETON | {7: (0.0, -0.75, 0.0)}))
+        joint, = costume._read_joints(out, True)
+        # The thigh's end and the knee's edge still meet, at DOA3's length.
+        self.assertPoints([joint.runs[0][1]], [(0, -0.75, 0)])
+        self.assertPoints([costume._turn(costume.DOA3_AXES[6], p) for p in points_of(xpr, 0)],
+                          [(0, -0.75, 0), (0, -0.375, 0), (0.0625, 0, 0)])
+
     def test_the_wrist_uses_the_forearms_second_half(self):
         joints = [build_joint(1, 5, 24, [(16, (0.25, 0.0, 0.0), [0])], (0.25, 0.0, 0.0))]
         _, cat = self.convert([mesh(TRIANGLE)] * 2, build_doa2u_cat([(1, 5, 0)], joints=joints))
@@ -515,6 +527,25 @@ class MaterialTest(CostumeCase):
         with self.assertRaisesRegex(costume.CostumeError, "names texture 1 of 1"):
             self.convert([mesh(TRIANGLE, [command(1)])], build_doa2u_cat([(1, 0, 0)]),
                          textures=[b"a" * 0x80])
+
+    def test_a_texture_blended_over_itself_makes_room_for_the_others(self):
+        def layers(*stages):
+            single = command(0)
+            words = b"".join(struct.pack("<4I", texture, 0, mode, 0x400) for texture, mode in stages)
+            return (single[:4] + struct.pack("<I", 0x80 + len(words)) + single[8:0x64]
+                    + struct.pack("<I", len(stages)) + single[0x68:0x70] + words + single[0x80:])
+
+        def modes(*stages):
+            xpr, _ = self.convert([mesh(TRIANGLE, [layers(*stages)])], build_doa2u_cat([(1, 0, 0)]),
+                                  textures=[b"a" * 0x80, b"b" * 0x80])
+            block = self.block(xpr)
+            return [struct.unpack_from("<3I", block, 0x6C + 16 * n)[::2] for n in range(u32(block, 0x68))]
+        none = costume.NO_TEXTURE
+        self.assertEqual(modes((0, 3), (0, 4), (1, 4), (none, 5)), [(0, 3), (1, 4), (none, 5)])
+        # With room for all of them, nothing changes.
+        self.assertEqual(modes((0, 3), (0, 4), (none, 5)), [(0, 3), (0, 4), (none, 5)])
+        with self.assertRaisesRegex(costume.CostumeError, "a material has 4 textures"):
+            modes((0, 3), (1, 4), (1, 4), (none, 5))
 
     def test_the_cat_overrides_colours(self):
         parts = [mesh(TRIANGLE, [command(tag=5), command(tag=6), command(tag=6)]),

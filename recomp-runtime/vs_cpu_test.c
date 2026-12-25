@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vs_cpu.h"
+#include "costume_pages_adapter.h"
 #include "doa3_build.h"
 
 #include <stdio.h>
@@ -15,6 +16,11 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address + width > RECOMP_XBOX_RAM_SIZE) abort();
     return recomp_fast_ram + address;
+}
+/* costume_pages_adapter.c's diagnostic; off in play. */
+void recomp_costume_force_picks(uint32_t picks, uint32_t costumes, uint32_t fighter, uint32_t side_record)
+{
+    (void)picks; (void)costumes; (void)fighter; (void)side_record;
 }
 uint32_t *recomp_memory_u32_checked(uint32_t address)
 {

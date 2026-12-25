@@ -402,8 +402,8 @@ static void bridge_mm_get_physical_address(void)
 {
     uint32_t address = kernel_arg(1u);
 
-    if (address >= 0x80000000u && address < 0x84000000u) {
-        address -= 0x80000000u;
+    if (address >= RECOMP_XBOX_CACHED_ALIAS && address - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
+        address -= RECOMP_XBOX_CACHED_ALIAS;
     }
     kernel_return(1u, address);
 }
@@ -477,7 +477,7 @@ static void bridge_nt_allocate_virtual_memory(void)
     } else if (existing != NULL && existing->kind == ALLOCATION_VIRTUAL &&
                (uint64_t)base + size <= (uint64_t)existing->base + existing->size) {
         /* Committing inside a tracked region keeps its contents. */
-    } else if (!guest_range_is_mapped(base, size) ||
+    } else if ((uint64_t)base + size > XBOX_MOD_RAM_BASE || !guest_range_is_mapped(base, size) ||
                track_allocation(
                    base, size, protect == 0u ? PAGE_READWRITE : protect,
                    ALLOCATION_VIRTUAL) == NULL) {

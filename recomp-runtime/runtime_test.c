@@ -586,17 +586,17 @@ static int run_usb0_ohci_initialization(void)
     return passed;
 }
 
-/* One contiguous 64MiB allocation mirrors what the full runner maps, and is
+/* One contiguous 128 MiB allocation mirrors what the full runner maps, and is
    the only shape that arms the direct RAM path. */
 static uint8_t *calloc_ram_fixture(void)
 {
-    uint8_t *ram = calloc(0x04000000u, 1u);
+    uint8_t *ram = calloc(RECOMP_XBOX_RAM_SIZE, 1u);
 
     if (ram == NULL) {
         fprintf(stderr, "direct RAM: fixture allocation failed\n");
         exit(EXIT_FAILURE);
     }
-    fill_object_window(ram, 0u, 0x04000000u);
+    fill_object_window(ram, 0u, RECOMP_XBOX_RAM_SIZE);
     return ram;
 }
 
@@ -604,7 +604,7 @@ static const RecompMemoryRegion full_ram_region(uint8_t *ram)
 {
     return (RecompMemoryRegion){
         .address = 0u,
-        .size = 0x04000000u,
+        .size = RECOMP_XBOX_RAM_SIZE,
         .data = ram,
     };
 }
@@ -658,7 +658,7 @@ static int run_direct_ram_windows(uint8_t *ram)
     }
     for (size_t w = 0; w < ARRAY_SIZE(widths); ++w) {
         size_t width = widths[w];
-        uint32_t offset = 0x04000000u - (uint32_t)width;
+        uint32_t offset = RECOMP_XBOX_RAM_SIZE - (uint32_t)width;
 
         for (size_t v = 0; v < ARRAY_SIZE(windows); ++v) {
             uint32_t address = windows[v].base + offset;
@@ -887,7 +887,7 @@ static int run_ram_overrun(void)
     RecompMemoryRegion region = full_ram_region(ram);
 
     recomp_runtime_init(&region, 1u, NULL, 0u, NULL, 0u);
-    (void)*recomp_memory_u32(0x83ffffffu);
+    (void)*recomp_memory_u32(RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE - 1u);
     return EXIT_SUCCESS;
 }
 

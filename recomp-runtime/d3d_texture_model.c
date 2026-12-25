@@ -1,4 +1,5 @@
 #include "d3d_texture_model.h"
+#include "runtime.h"
 
 #include <stddef.h>
 
@@ -133,8 +134,8 @@ bool recomp_d3d_texture_resolve_cpu_address(
     uint32_t *cpu_address)
 {
     enum {
-        XBOX_RAM_SIZE = 0x04000000u,
-        XBOX_CACHED_ALIAS = 0x80000000u,
+        XBOX_RAM_SIZE = RECOMP_XBOX_RAM_SIZE,
+        XBOX_CACHED_ALIAS = RECOMP_XBOX_CACHED_ALIAS,
     };
 
     if (cpu_address == NULL || locked_address == 0u) {
@@ -175,8 +176,9 @@ bool recomp_d3d_texture_describe(
     desc.bits_per_pixel = descriptor_byte & 0x3cu;
     desc.render_target = (descriptor_byte & 0x80u) != 0u;
     desc.depth = (descriptor_byte & 0x40u) != 0u;
-    /* Data is a 26-bit physical address (3925 D3DResource_Register, 0x001B4A30). */
-    desc.data = data & 0x03ffffffu;
+    /* Data is a physical address: 26 bits from 3925 D3DResource_Register
+       (0x001B4A30), 27 for a save costume above the game's RAM. */
+    desc.data = data & (RECOMP_XBOX_RAM_SIZE - 1u);
 
     if (size_dword != 0u) {
         desc.linear = true;
