@@ -393,6 +393,29 @@ int recomp_kernel_file_save_test(void)
         DeleteFileA(movie);
     }
     {
+        /* The disc's root lists the disc's files, not what the port or the host adds beside them. */
+        char music[MAX_PATH], files[2][MAX_PATH];
+        snprintf(music, sizeof music, "%s\\UserMusic", root);
+        snprintf(files[0], sizeof files[0], "%s\\.DS_Store", root);
+        snprintf(files[1], sizeof files[1], "%s\\voice.afs", root);
+        passed &= expect("create music folder", CreateDirectoryA(music, NULL) != 0);
+        for (unsigned i = 0u; i < 2u; ++i) {
+            HANDLE file = CreateFileA(files[i], GENERIC_WRITE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            passed &= expect("create disc root file", file != INVALID_HANDLE_VALUE);
+            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        }
+        status = open_existing("d:\\", GENERIC_READ, 3u, 0u, 1u, &passed);
+        handle = *recomp_memory_u32(TEST_HANDLE);
+        passed &= expect("open disc root", status == 0u);
+        uint32_t args[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 0x100u, 1u, 0u, 0u};
+        passed &= expect("disc root lists the disc's file", invoke(207u, args, 10u, &passed) == 0u &&
+            memcmp(recomp_memory_i8(TEST_BUFFER + 0x40u), "voice.afs", 9u) == 0);
+        passed &= expect("disc root lists nothing else", invoke(207u, args, 10u, &passed) == 0x80000006u);
+        passed &= close_file(handle, &passed);
+        for (unsigned i = 0u; i < 2u; ++i) DeleteFileA(files[i]);
+        RemoveDirectoryA(music);
+    }
+    {
         const uint32_t link_args[] = {TEST_INFORMATION, TEST_NAME};
         set_path("\\Device\\Harddisk0\\Partition5");
         memcpy(recomp_memory_i8(TEST_BUFFER), "Z:", 3u);

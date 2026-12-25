@@ -490,8 +490,11 @@ static uint32_t register_file_handle(
                             strcmp(data.cFileName, "..") == 0) {
                             continue;
                         }
+                        /* What the port or the host adds beside the disc's files stays hidden: the game opens
+                           every entry, and one that only one online player has moves the handles, a desync.
+                           The dot names are .recomp-storage and macOS's .DS_Store. */
                         if (_stricmp(host_path, disc_root) == 0 &&
-                            _stricmp(data.cFileName, ".recomp-storage") == 0) {
+                            (data.cFileName[0] == '.' || _stricmp(data.cFileName, "UserMusic") == 0)) {
                             continue;
                         }
                         if (strlen(data.cFileName) >= sizeof entry.name) {
