@@ -2,15 +2,12 @@
 """Readers for Dead or Alive 4 (Xbox 360) costume files: XPR2 container and CAT."""
 from dataclasses import dataclass
 import math
-from pathlib import Path
 import struct
 
 try:
     import numpy as np
 except ImportError:
     np = None
-
-from doa4_format import require_numpy
 
 
 def u32s(data, offset, count):
@@ -21,40 +18,31 @@ class Chunk:
     """8-byte tag, version, header size, size, count, count2, 0, offset table."""
 
     def __init__(self, data, offset):
-        self.d, self.o = data, offset
+        self.o = offset
         self.tag = data[offset:offset + 8].split(b"\0", 1)[0].decode("latin1")
-        self.ver, self.hsize, self.size, self.count, self.count2 = u32s(data, offset + 8, 5)
+        count, = u32s(data, offset + 0x14, 1)
         self.tab = u32s(data, offset + 0x20, 4)
-        self.offs = [offset + x for x in u32s(data, offset + self.tab[0], self.count)] if self.tab[0] else []
+        self.offs = [offset + x for x in u32s(data, offset + self.tab[0], count)] if self.tab[0] else []
 
 
 class Xpr2:
-    """Xbox 360 big-endian XPR2 container (read from a file path or raw bytes)."""
+    """Xbox 360 big-endian XPR2 container."""
 
-    def __init__(self, source, *, name=None):
-        if isinstance(source, (bytes, bytearray, memoryview)):
-            self.name = (name or "").lower()
-            data = bytes(source)
-        else:
-            path = Path(source)
-            self.name = (name or path.stem).lower()
-            data = path.read_bytes()
-        self.d = data
-        magic, self.hsize, self.dsize, count = struct.unpack_from(">4sIII", data, 0)
-        if magic != b"XPR2":
-            raise ValueError(f"not an XPR2 container: {magic!r}")
-        self.res = [struct.unpack_from(">4sIII", data, 16 + 16 * k) for k in range(count)]
-        self.data = 12 + self.hsize  # resource payload addresses are relative to here
-
-    @classmethod
-    def from_bytes(cls, name, data):
-        return cls(data, name=name)
+    def __init__(self, name, data):
+        self.name, self.d = name, data
+        if len(data) < 16 or data[:4] != b"XPR2":
+            raise ValueError(f"{name}.tpr is not an XPR2 container")
+        hsize, _dsize, count = u32s(data, 4, 3)
+        self.data = 12 + hsize  # resource payload addresses are relative to here
+        if 16 + 16 * count > self.data or self.data > len(data):
+            raise ValueError(f"{name}.tpr is truncated: {count} resources, {hsize:#x}-byte header, {len(data):#x} bytes")
+        self.res = [struct.unpack_from(">4sI", data, 16 + 16 * k) for k in range(count)]
 
     def of(self, tag):
-        return [(12 + o, s) for t, o, s, _ in self.res if t == tag]
+        return [12 + offset for t, offset in self.res if t == tag]
 
     def chunks(self):
-        return {c.tag: c for c in (Chunk(self.d, o) for o, _s in self.of(b"USER")[1:])}
+        return {c.tag: c for c in (Chunk(self.d, o) for o in self.of(b"USER")[1:])}
 
 
 USAGE = {0: "pos", 1: "weight", 2: "bones", 3: "nrm", 5: "uv", 6: "tan", 7: "bin", 10: "col"}
@@ -84,33 +72,33 @@ def decls(data, og):
 def buffers(xpr, tag):
     """(address in file, byte size) of each vertex or index buffer."""
     out = []
-    for o, _s in xpr.of(tag):
+    for o in xpr.of(tag):
         a, b = u32s(xpr.d, o + 12, 2)
         out.append((xpr.data + (a & ~3), b & ~3) if tag == b"VBUF" else (xpr.data + a, b))
+        if sum(out[-1]) > len(xpr.d):
+            raise ValueError(f"{xpr.name}.tpr is truncated: a {tag.decode()} ends past the file")
     return out
 
 
 def hierarchy(xpr):
-    """Per node: (4x4 local matrix as 16 floats, id, parent, children)."""
-    h = xpr.chunks()["Hie"]
-    out = []
-    for o in h.offs:
-        s = struct.unpack_from(">3h", xpr.d, o + 0x40)
-        out.append((struct.unpack_from(">16f", xpr.d, o), s[0], s[1], struct.unpack_from(f">{s[2]}h", xpr.d, o + 0x46)))
-    return out
+    """Per node: (4x4 local matrix as 16 floats, id, parent)."""
+    return [(struct.unpack_from(">16f", xpr.d, o), *struct.unpack_from(">2h", xpr.d, o + 0x40))
+            for o in xpr.chunks()["Hie"].offs]
 
 
 def world_matrices(xpr):
     """Parents index the Hie table. ObjGeo, ObjInfo and CAT use the node ID."""
-    require_numpy()
     nodes = hierarchy(xpr)
     out = {}
 
     def visit(k):
-        m, obj, parent, _ = nodes[k]
+        m, obj, parent = nodes[k]
         if obj not in out:
+            out[obj] = None
             local = np.reshape(m, (4, 4))
             out[obj] = local if parent < 0 else local @ visit(parent)
+        if out[obj] is None:
+            raise ValueError(f"node {obj} is its own ancestor")
         return out[obj]
 
     for k in range(len(nodes)):
@@ -209,13 +197,11 @@ class Material:
 class Mesh:
     vertices: object
     weights: object | None
-    palette: tuple
     materials: list
 
 
 def meshes(xpr):
     """Preserve declaration order, including vertices unused by any draw."""
-    require_numpy()
     d, chunks = xpr.d, xpr.chunks()
     vb, ib = buffers(xpr, b"VBUF"), buffers(xpr, b"IBUF")
     for obj, pos in enumerate(chunks["MdlGeo"].offs):
@@ -224,11 +210,10 @@ def meshes(xpr):
         ident, _, n = u32s(d, info + 0x34, 3)
         if ident != obj:
             raise ValueError(f"MdlInfo id mismatch {ident} != {obj}")
-        palette = struct.unpack_from(f">{n}h", d, info + 0x90)
         verts, weights, indices, starts = [], [], [], []
         base = 0
         for ii, ni, nv, b, stride, elements in decls(d, og):
-            if nv * stride > vb[b][1] or ni * 2 > ib[ii][1]:
+            if not stride or nv * stride > vb[b][1] or ni * 2 > ib[ii][1]:
                 raise ValueError(f"buffer overflow on OBJ {obj}")
             v = np.zeros((nv, 8), dtype=np.float32)
             for stream, off, typ, usage, ui in elements:
@@ -277,12 +262,11 @@ def meshes(xpr):
         w = np.vstack(weights) if weights else None
         if not ((not n and w is None) or (n and len(w) == base)):
             raise ValueError(f"weight count mismatch on OBJ {obj}")
-        yield Mesh(np.vstack(verts), w, palette, mats)
+        yield Mesh(np.vstack(verts), w, mats)
 
 
 def tiled_addresses(width, height, pitch, size):
     """Byte addresses for a raster of Xenos blocks (texels for ARGB)."""
-    require_numpy()
     y, x = np.indices((height, width))
     macro = ((x >> 5) + (y >> 5) * ((pitch + 31) >> 5)) * (128 * size)
     micro = ((x & 7) + ((y & 14) << 2)) * size
@@ -293,8 +277,7 @@ def tiled_addresses(width, height, pitch, size):
 
 def texture(xpr, number):
     """Base image in Xbox order. BC blocks stay linear; ARGB uses Morton order."""
-    require_numpy()
-    o, _ = xpr.of(b"TX2D")[number]
+    o = xpr.of(b"TX2D")[number]
     flags, loc, dims, swizzle = u32s(xpr.d, o + 16, 4)
     if flags >> 31 != 1:
         raise ValueError(f"unexpected TX2D flags {flags:#x}")

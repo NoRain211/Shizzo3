@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read files from Xbox / Xbox 360 disc images (XDVDFS) or extracted disc folders.
 
-Used by tools/import_soundtrack.py.
+Used by tools/import_soundtrack.py and tools/import_costumes.py.
 """
 import os
 import struct
@@ -179,3 +179,26 @@ def detect(source):
     if source.find("bgm.afs") and source.find("voice.afs") and not source.find("datahdd.afs"):
         return "doa3"
     return None
+
+
+def read_afs_index(source, afs_path: str) -> tuple[list[str], list[tuple[int, int]]]:
+    """Read an AFS archive's entry table and name table without loading entry payloads."""
+    head = source.read_at(afs_path, 0, 8)
+    if not head or len(head) < 8 or head[:3] != b"AFS":
+        raise ValueError(f"{afs_path} is not an AFS archive")
+    count = struct.unpack_from("<I", head, 4)[0]
+    table_bytes = source.read_at(afs_path, 8, 8 * (count + 1))
+    if not table_bytes or len(table_bytes) < 8 * (count + 1):
+        raise ValueError(f"{afs_path} has a truncated entry table")
+    entries = [struct.unpack_from("<II", table_bytes, 8 * i) for i in range(count)]
+    name_offset, name_size = struct.unpack_from("<II", table_bytes, 8 * count)
+    if name_size < 48 * count:
+        raise ValueError(f"{afs_path} has no name table")
+    name_bytes = source.read_at(afs_path, name_offset, 48 * count)
+    if not name_bytes or len(name_bytes) < 48 * count:
+        raise ValueError(f"{afs_path} has a truncated name table")
+    names = [
+        name_bytes[48 * i:48 * i + 32].split(b"\0", 1)[0].decode("latin-1")
+        for i in range(count)
+    ]
+    return names, entries

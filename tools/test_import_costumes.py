@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pickle
 import struct
 import sys
 import tempfile
@@ -20,6 +21,9 @@ if str(TOOLS_DIR) not in sys.path:
 import build_game
 import disc_source
 import doa2u_costume
+import doa4_costume
+import doa4_format
+import doa4_rig
 import import_costumes as ic
 
 
@@ -87,6 +91,18 @@ def make_doa2u_disc(root: Path, costumes: dict[str, tuple[bytes, bytes]]) -> Pat
     return root
 
 
+def make_doa4_disc(root: Path, stems: list[str]) -> Path:
+    """Create a synthetic extracted DOA4 disc folder; every body draws its own head."""
+    (root / "SOUND").mkdir(parents=True)
+    (root / "SOUND" / "bgm_stream.xwb").write_bytes(b"")
+    (root / "snd.afs").write_bytes(b"")
+    cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+    pairs = [(f"{stem}.{kind}", data) for stem in stems for kind, data in (("tpr", stem.encode()), ("cat", cat))]
+    for archive in doa4_costume.DOA4_ARCHIVES:
+        (root / archive).write_bytes(make_afs(pairs if archive == "chrone.afs" else [("dmy.bin", b"dummy")]))
+    return root
+
+
 def fake_base_loader(hosts):
     return {host: (f"base-xpr-{host}".encode(), f"base-cat-{host}".encode()) for host in hosts}
 
@@ -146,21 +162,23 @@ class MappingAndSourceTests(unittest.TestCase):
         self.assertIn("xyz", reason)
 
     def test_doa4_source_maps_fighters_and_names_the_ones_doa3_lacks(self):
-        import doa4_costume
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doa4_format, "require_numpy"):
+            doa4 = make_doa4_disc(Path(tmp) / "doa4", ["bra01", "cri00", "hak00", "hyt01", "kas06", "tng00"])
+            doa2u = make_doa2u_disc(Path(tmp) / "doa2u", {})
+            items = list(ic.iter_doa4_source(doa4, doa2u))
+            some = list(ic.iter_doa4_source(doa4, doa2u, only=["HYT01", "hak00"]))
+            with self.assertRaisesRegex(ValueError, "not found on the DOA2U disc"):
+                list(ic.iter_doa4_source(doa4, doa4))
+        self.assertEqual({item.name: item.host for item in items},
+                         {"bra01": "sui", "cri00": "gok", "hak00": None, "hyt01": "nin", "kas06": "kas", "tng00": None})
+        self.assertEqual([(item.name, item.notes) for item in some],
+                         [("hak00", "Kokoro has no DOA3 fighter"), ("hyt01", "")])
+        # The worker processes get the costume pickled.
+        self.assertEqual(pickle.loads(pickle.dumps(some[1])).load.args, (doa4, doa2u, "DOA2/datahdd2.afs", "hyt01"))
 
-        stems = ["bra01", "cri00", "hak00", "hyt01", "kas06"]
-        converted = [doa4_costume.Doa4Costume("hyt01", "hyt", "ein", b"x", b"c", ["fitted", "trimmed"])]
-        with mock.patch.object(doa4_costume, "list_doa4_costumes", return_value=stems), \
-                mock.patch.object(doa4_costume, "iter_doa4_costumes", return_value=iter(converted)) as convert:
-            planned = list(ic.iter_doa4_source(Path("doa4"), Path("doa2u"), load_bytes=False))
-            convert.assert_not_called()
-            loaded = list(ic.iter_doa4_source(Path("doa4"), Path("doa2u"), only=["HYT01", "hak00"]))
-        self.assertEqual({item.name: item.host for item in planned},
-                         {"bra01": "sui", "cri00": "gok", "hak00": None, "hyt01": "nin", "kas06": "kas"})
-        self.assertEqual([(item.name, item.host, item.xpr, item.notes) for item in loaded],
-                         [("hak00", None, b"", "Kokoro has no DOA3 fighter"),
-                          ("hyt01", "nin", b"x", "fitted; trimmed")])
-        self.assertEqual(convert.call_args.kwargs["only"], {"hyt01"})
+    def test_every_portable_doa4_fighter_has_a_rig(self):
+        for prefix in ic.DOA4_TO_DOA3:
+            self.assertIn(doa4_costume.RIG_OF.get(prefix, prefix), doa4_rig.MEASURED_EYES)
 
     def test_iter_doa2u_costumes_reads_pairs_and_skips_orphans(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -617,6 +635,71 @@ class CliTests(unittest.TestCase):
                 ])
             self.assertEqual(code_missing, 1)
             self.assertIn("not found on source disc", out_missing.getvalue())
+
+    def _run(self, *arguments) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ic.main([str(argument) for argument in arguments])
+        return code, out.getvalue()
+
+    def test_cli_doa4_beside_doa2u_and_a_players_costume(self):
+        broken = {"aya00": KeyError("Hie"), "bas00": IndexError("index out of range"), "hel00": struct.error("short"),
+                  "ein00": RecursionError("too deep"), "gen00": ValueError("bad mesh")}
+        converted = []
+
+        def convert(name, *_files_and_rig):
+            converted.append(name)
+            if name in broken:
+                raise broken[name]
+            return b"DOA4:" + name.encode(), b"cat"
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(doa4_format, "require_numpy"), \
+                mock.patch.object(ic, "load_doa3_bases", side_effect=lambda _d, hosts, jp=None: fake_base_loader(hosts)), \
+                mock.patch.object(ic, "convert_doa2u_pair", side_effect=fake_converter_v1), \
+                mock.patch.object(doa4_costume, "load_stock_rig", return_value=None), \
+                mock.patch.object(doa4_costume, "convert_doa4_costume", side_effect=convert):
+            root = Path(tmp)
+            saves = root / "saves"
+            target = ("--version", "USA 3.0", "--saves-dir", saves)
+            doa2u = ("--doa2u", make_doa2u_disc(root / "doa2u", {"kas00": (b"k0", b"kc0")}))
+            doa4 = (*doa2u, "--doa4", make_doa4_disc(root / "doa4", ["kas00", "kas01", "tng00", *broken]))
+
+            code, text = self._run(*doa4, *target, "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn("kas00 -> kas70 (install)", text)
+            self.assertIn("Tengu has no DOA3 fighter", text)
+            self.assertFalse(saves.exists())
+            self.assertEqual(converted, [], "--dry-run must not convert")
+
+            write_pair(saves, "kas05", xpr=b"player", cat=b"player")
+            self.assertEqual(self._run(*doa2u, *target, "--jobs", "1")[0], 0)
+            code, text = self._run(*doa4, *target, "--jobs", "1")
+            self.assertEqual(code, 1)
+            self.assertIn("Installed: 2", text)
+            self.assertIn("Failed: 5", text)
+            for line in ("- aya00: malformed costume: KeyError('Hie')", "- bas00: malformed costume: IndexError(",
+                         "- hel00: malformed costume: ", "- ein00: too deep", "- gen00: bad mesh"):
+                self.assertIn(line, text)
+            self.assertTrue((saves / "kas70.xpr").read_bytes().startswith(b"V1-XPR:DOA4:kas00"))
+
+            # What the player deleted is not converted again.
+            for kind in ("xpr", "cat"):
+                (saves / f"kas71.{kind}").unlink()
+            converted.clear()
+            self._run(*doa4, *target, "--jobs", "1", "--only", "kas00", "kas01")
+            self.assertEqual(converted, ["kas00"])
+
+            code, _text = self._run("--remove", "--only", "doa4:kas00", *target)
+            self.assertEqual(code, 0)
+            self.assertEqual(sorted(path.name for path in saves.glob("*.xpr")), ["kas05.xpr", "kas50.xpr"])
+            self.assertIn("doa2u:kas00", ic.load_record(saves / ic.RECORD_FILENAME))
+            self._run("--remove", "--only", "KAS00", *target)
+            self.assertEqual(sorted(path.name for path in saves.glob("*.xpr")), ["kas05.xpr"])
+
+            for disc in (doa2u, doa4[2:]):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    self._run("--remove", *disc, *target)
 
     def test_resolve_target_versions(self):
         with tempfile.TemporaryDirectory() as tmp:

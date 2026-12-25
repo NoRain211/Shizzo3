@@ -7,7 +7,7 @@ try:
 except ImportError:
     np = None
 
-from doa4_format import MAX_CHAIN_LINKS, grid_fits, remap_model_object, require_numpy
+from doa4_format import grid_fits, remap_model_object
 from doa4_rig import moved_points
 import doa4_x360 as x360
 
@@ -21,12 +21,12 @@ CAP_UV = ((2, 1), (0, 2), (0, 1))
 
 def vertex_indices(model, obj, refs):
     """Translate packed source declaration/byte offsets to concatenated XPR indices."""
-    require_numpy()
     source = getattr(model, "obj_source", None)
     if source is not None:
         which, mesh = source[int(obj)]
     else:
-        which, mesh = int(obj >= model.base), obj % model.base
+        which = int(obj >= model.base)
+        mesh = obj - which * model.base
     x = model.sources[which]
     decls = x360.decls(x.d, x360.Chunk(x.d, x.chunks()["MdlGeo"].offs[mesh]))
     sizes = np.array([d[2] for d in decls])
@@ -78,7 +78,7 @@ def low_maps(model):
         start, end = x360.u32s(cat, 8, 2)
         if not start:
             continue
-        data = cat[start:end]
+        data = cat[start:end or len(cat)]
         for p in range(0, len(data), 8):
             if data[p] == 255:
                 break
@@ -170,14 +170,12 @@ def node_rows(src, first, pins, seps):
 def _filter_physics_entries(model):
     entries = list(model.entries)
     for i, e in enumerate(entries):
-        kind, off, _obj, src, tag = e
+        _kind, off, _obj, src, tag = e
         if tag == 2 and not grid_fits(src[off + 6], src[off + 7], x360.u32s(src, off + 12, 1)[0]):
-            model.notes.append("dropped %dx%d grid" % (src[off + 6], src[off + 7]))
             entries[i] = None
         elif tag != 2 and tag != 3:
             first = x360.u32s(src, off + 0x50, 1)[0]
             if not (node_rows(src, first, 0, src[off])[:, 0] != 999).any():
-                model.notes.append("dropped empty chain")
                 entries[i] = None
     for i in range(1, len(entries)):
         if entries[i - 1] is None and entries[i] and entries[i][0] == 0xFE:
@@ -198,7 +196,6 @@ def _filter_physics_entries(model):
             while j < len(entries) and entries[j][0] == 0xFE:
                 drop.add(j)
                 j += 1
-        model.notes.append("dropped %d smallest chains" % extra)
         entries = [e for i, e in enumerate(entries) if i not in drop]
     return entries
 
@@ -265,14 +262,12 @@ def _pack_yaw_limit(model, bone, src, p54, axial_ref):
     return struct.pack("<I5f", ax, *f04) + b18 + struct.pack("<6f", *f1c)
 
 
-def physics_section(model):
-    """Build DOA2U Section-B physics bytes from a DOA4 Costume's entries."""
-    require_numpy()
+def physics_section(model, max_links):
+    """Build DOA2U Section-B physics bytes, chains cut to `max_links`, from a DOA4 Costume's entries."""
     entries = _filter_physics_entries(model)
     maps = list(low_maps(model))
     if len(maps) > MAX_COPIES:
         keep = sorted(sorted(range(len(maps)), key=lambda k: -len(maps[k][2]))[:MAX_COPIES])
-        model.notes.append("kept %d of %d low copies" % (MAX_COPIES, len(maps)))
         maps = [maps[k] for k in keep]
 
     count = len(entries) + len(maps)
@@ -315,10 +310,9 @@ def physics_section(model):
         if tag == 2 and len(nodes) == pins:
             point = np.array([[0, 0, 0, 0], [999, 0, 0, 0]], "<f4")
             nodes = np.vstack([nodes, np.tile(point, (seps, 1))])
-            model.notes.append("direct grid %dx%d" % (pins, src[off + 7]))
         pt_count = np.count_nonzero(nodes[pins:, 0] != 999)
         words_left = np.frombuffer(src, ">u4", offset=ix)
-        size = np.flatnonzero((words_left & 1) == 0)[pt_count - 1] + 1
+        size = np.flatnonzero((words_left & 1) == 0)[pt_count - 1] + 1 if pt_count else 0
         raw = words_left[:size]
         indices = vertex_indices(model, obj, raw & 0xFFFFFFFE)
         offsets = (indices * 32 + (raw & 1)).astype("<u4").tobytes()
@@ -363,16 +357,14 @@ def physics_section(model):
         elif pins:
             raw_root_mean = nodes[:pins, :3].mean(0)
             nodes[:pins, :3] = moved_points(model, src[off + 2], nodes[:pins, :3])
-        limit = getattr(model, "max_links", MAX_CHAIN_LINKS)
-        if tag != 2 and src[off] > limit:
+        if tag != 2 and src[off] > max_links:
             if row != src[off] + 1:
                 raise ValueError(f"chain row count mismatch on OBJ {obj}")
             step, = struct.unpack_from("<f", header, 4)
-            nodes, step = shorten(nodes, src[off], step, limit)
-            model.shortened.append("%d>%d" % (src[off], limit))
-            header[0] = limit
+            nodes, step = shorten(nodes, src[off], step, max_links)
+            header[0] = max_links
             struct.pack_into("<f", header, 4, step)
-            row = limit + 1
+            row = max_links + 1
         points = append(nodes.tobytes())
         refs = append(offsets)
         if tag != 2:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Convert costumes from a player-owned DOA2U disc and install them into DOA3.
+"""Convert costumes from a player-owned DOA2U or DOA4 disc and install them into DOA3.
 
 Reads encrypted DOA2U costume pairs from DOA2/datahdd2.afs (ISO or extracted
 disc folder), converts each portable costume into a DOA3 save-folder pair using
@@ -12,8 +12,10 @@ version's title save folder (``.recomp-storage/partition1/TDATA/<title>``).
     python tools/import_costumes.py --doa2u <ISO or disc folder> --version "Japan 3.1" --dry-run
     python tools/import_costumes.py --doa4 <ISO or disc folder> --doa2u <ISO or disc folder>
     python tools/import_costumes.py --remove --version "USA 3.0"
+    python tools/import_costumes.py --remove --only doa4:kas00
 
-DOA4 costumes are fitted to DOA2U's rigs first, so --doa4 needs both discs and numpy.
+DOA4 costumes become DOA2U ones first (``doa4_costume``), on DOA2U's rigs, so --doa4
+needs both discs and numpy.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from functools import partial
 import hashlib
 import json
 import os
@@ -33,7 +36,7 @@ import struct
 import sys
 
 import build_game
-from disc_source import open_source
+from disc_source import open_source, read_afs_index
 import doa2u_costume
 from import_soundtrack import worker_count
 import xbe_info
@@ -116,7 +119,7 @@ _AFS_ARCHIVE_CANDIDATES = ("DOA2/datahdd2.afs", "datahdd2.afs")
 
 @dataclass(frozen=True)
 class SourceCostume:
-    """One costume yielded by a game-specific source iterator (DOA2U now, DOA4 later)."""
+    """One costume yielded by a game-specific source iterator."""
 
     name: str
     fighter: str
@@ -124,6 +127,8 @@ class SourceCostume:
     xpr: bytes = b""
     cat: bytes = b""
     notes: str = ""
+    #: Reads the DOA2U-format (xpr, cat) in the worker instead, so only the ones being converted are in memory.
+    load: Callable[[], tuple[bytes, bytes]] | None = None
 
 
 @dataclass
@@ -163,29 +168,6 @@ def map_doa2u_fighter(fighter: str) -> tuple[str | None, str]:
     return None, f"unknown DOA2U fighter {fighter!r}"
 
 
-def _read_afs_index(source, afs_path: str) -> tuple[list[str], list[tuple[int, int]]]:
-    """Read an AFS archive's entry table and name table without loading entry payloads."""
-    head = source.read_at(afs_path, 0, 8)
-    if not head or len(head) < 8 or head[:3] != b"AFS":
-        raise ValueError(f"{afs_path} is not an AFS archive")
-    count = struct.unpack_from("<I", head, 4)[0]
-    table_bytes = source.read_at(afs_path, 8, 8 * (count + 1))
-    if not table_bytes or len(table_bytes) < 8 * (count + 1):
-        raise ValueError(f"{afs_path} has a truncated entry table")
-    entries = [struct.unpack_from("<II", table_bytes, 8 * i) for i in range(count)]
-    name_offset, name_size = struct.unpack_from("<II", table_bytes, 8 * count)
-    if name_size < 48 * count:
-        raise ValueError(f"{afs_path} has no name table")
-    name_bytes = source.read_at(afs_path, name_offset, 48 * count)
-    if not name_bytes or len(name_bytes) < 48 * count:
-        raise ValueError(f"{afs_path} has a truncated name table")
-    names = [
-        name_bytes[48 * i:48 * i + 32].split(b"\0", 1)[0].decode("latin-1")
-        for i in range(count)
-    ]
-    return names, entries
-
-
 def _find_doa2u_afs(source) -> str:
     for candidate in _AFS_ARCHIVE_CANDIDATES:
         if source.find(candidate) is not None:
@@ -205,7 +187,7 @@ def iter_doa2u_costumes(
     ``load_bytes`` is False (for ``--dry-run``), only the AFS directory is read.
     """
     afs_path = _find_doa2u_afs(source)
-    names, entries = _read_afs_index(source, afs_path)
+    names, entries = read_afs_index(source, afs_path)
     xpr_entries: dict[str, tuple[int, int]] = {}
     cat_entries: dict[str, tuple[int, int]] = {}
     for name, span in zip(names, entries):
@@ -243,14 +225,18 @@ def iter_doa2u_costumes(
         )
 
 
-def iter_doa4_source(
-    disc: Path, stock: Path, *, only: Iterable[str] | None = None, load_bytes: bool = True
-) -> Iterator[SourceCostume]:
-    """Yield every DOA4 costume as a SourceCostume; those DOA3 has no fighter for carry the reason."""
+def iter_doa4_source(disc: Path, stock: Path, *, only: Iterable[str] | None = None) -> Iterator[SourceCostume]:
+    """Yield every DOA4 costume, read and converted on ``load``; those DOA3 has no fighter for carry the reason."""
     import doa4_costume  # needs numpy, which a DOA2U-only import does not
+    from doa4_format import require_numpy
 
+    require_numpy()
+    rigs = open_source(str(stock))
+    try:
+        rig_archive = _find_doa2u_afs(rigs)
+    finally:
+        rigs.close()
     wanted = {item.lower() for item in only} if only is not None else None
-    portable = set()
     for name in doa4_costume.list_doa4_costumes(disc):
         if wanted is not None and name not in wanted:
             continue
@@ -258,14 +244,9 @@ def iter_doa4_source(
         if host is None:
             fighter = DOA4_ONLY.get(name[:3], name[:3])
             yield SourceCostume(name, name[:3], None, notes=f"{fighter} has no DOA3 fighter")
-        elif load_bytes:
-            portable.add(name)
         else:
-            yield SourceCostume(name, name[:3], host)
-    if portable:
-        for costume in doa4_costume.iter_doa4_costumes(disc, stock, only=portable):
-            yield SourceCostume(costume.name, costume.fighter, DOA4_TO_DOA3[costume.fighter],
-                                costume.xpr, costume.cat, "; ".join(costume.notes))
+            yield SourceCostume(name, name[:3], host,
+                                load=partial(doa4_costume.load_doa4_costume, disc, stock, rig_archive, name))
 
 
 # ---- DOA3 target resolution and base costumes ---------------------------------
@@ -685,12 +666,14 @@ def _init_worker(
 
 
 def _convert_worker(
-    job: tuple[str, str, str, bytes, bytes],
+    job: tuple[SourceCostume, str],
 ) -> tuple[str, str, bytes | None, bytes | None, str | None]:
-    source_name, target_name, host, xpr, cat = job
+    costume, target_name = job
+    source_name = costume.name
     fn = _WORKER_CONVERTER if _WORKER_CONVERTER is not None else convert_doa2u_pair
     try:
-        base_xpr, base_cat = _WORKER_BASES[host]
+        base_xpr, base_cat = _WORKER_BASES[costume.host]
+        xpr, cat = costume.load() if costume.load is not None else (costume.xpr, costume.cat)
         out_xpr, out_cat = fn(xpr, cat, base_xpr, base_cat)
         return source_name, target_name, out_xpr, out_cat, None
     except Exception as error:
@@ -708,7 +691,7 @@ def _can_pickle(obj: object) -> bool:
 
 
 def _run_conversions(
-    jobs: list[tuple[str, str, str, bytes, bytes]],
+    jobs: list[tuple[SourceCostume, str]],
     bases: dict[str, tuple[bytes, bytes]],
     *,
     converter: Callable[[bytes, bytes, bytes, bytes], tuple[bytes, bytes]] | None = None,
@@ -719,14 +702,8 @@ def _run_conversions(
         return
     workers = worker_count() if jobs_count is None else max(1, jobs_count)
     if workers <= 1 or len(jobs) <= 1 or not _can_pickle(converter):
-        fn = converter if converter is not None else convert_doa2u_pair
-        for source_name, target_name, host, xpr, cat in jobs:
-            try:
-                base_xpr, base_cat = bases[host]
-                out_xpr, out_cat = fn(xpr, cat, base_xpr, base_cat)
-                yield source_name, target_name, out_xpr, out_cat, None
-            except Exception as error:
-                yield source_name, target_name, None, None, str(error) or type(error).__name__
+        _init_worker(bases, converter)
+        yield from map(_convert_worker, jobs)
         return
 
     with ProcessPoolExecutor(
@@ -734,9 +711,9 @@ def _run_conversions(
         initializer=_init_worker,
         initargs=(bases, converter),
     ) as pool:
-        futures = {pool.submit(_convert_worker, job): (job[0], job[1]) for job in jobs}
+        futures = {pool.submit(_convert_worker, job): (job[0].name, job[1]) for job in jobs}
         for future in as_completed(futures):
-            source_name, target_name = futures[future]
+            source_name, target_name = futures.pop(future)  # a kept future keeps its result
             try:
                 yield future.result()
             except Exception as error:
@@ -861,18 +838,18 @@ def install_costume_source(
 
     # Prepare conversion jobs (updates + newly picked installs).
     planned: dict[tuple[str, str], tuple[SourceCostume, str, bool]] = {}
-    work_jobs: list[tuple[str, str, str, bytes, bytes]] = []
+    work_jobs: list[tuple[SourceCostume, str]] = []
     needed_hosts: set[str] = set()
     for costume, target, key in updates:
         assert costume.host is not None
         planned[(costume.name, target)] = (costume, key, True)
-        work_jobs.append((costume.name, target, costume.host, costume.xpr, costume.cat))
+        work_jobs.append((costume, target))
         needed_hosts.add(costume.host)
     for target, costume in picked:
         assert costume.host is not None
         key = f"{source_tag}:{costume.name.lower()}"
         planned[(costume.name, target)] = (costume, key, False)
-        work_jobs.append((costume.name, target, costume.host, costume.xpr, costume.cat))
+        work_jobs.append((costume, target))
         needed_hosts.add(costume.host)
 
     bases: dict[str, tuple[bytes, bytes]] = {}
@@ -933,7 +910,10 @@ def remove_installed_costumes(
     dry_run: bool = False,
     emit: Callable[[str], None] = print,
 ) -> RemoveSummary:
-    """Remove costumes recorded by this importer, leaving player-edited files untouched."""
+    """Remove costumes recorded by this importer, leaving player-edited files untouched.
+
+    ``only`` takes costume names, or record keys (``doa4:kas00``) for one game's.
+    """
     summary = RemoveSummary()
     rec_path = record_path if record_path is not None else saves / RECORD_FILENAME
     records = load_record(rec_path)
@@ -942,7 +922,7 @@ def remove_installed_costumes(
 
     for key, entry in sorted(records.items()):
         source_name = entry.get("name", key)
-        if wanted is not None and source_name.lower() not in wanted:
+        if wanted is not None and wanted.isdisjoint((source_name.lower(), key)):
             continue
         target = entry["target"]
         xpr_path = saves / f"{target}.xpr"
@@ -1045,7 +1025,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--doa2u", type=Path, help="DOA2U ISO image or extracted disc folder")
     parser.add_argument("--doa4", type=Path,
                         help="DOA4 ISO image or extracted disc folder: import its costumes instead, on --doa2u's rigs")
-    parser.add_argument("--only", nargs="+", metavar="COSTUME", help="import or remove only these costume names")
+    parser.add_argument("--only", nargs="+", metavar="COSTUME",
+                        help="import or remove only these costume names; to remove one game's kas00 and keep the "
+                             "other's, write doa4:kas00 or doa2u:kas00")
     parser.add_argument(
         "--version",
         metavar='"USA 3.0"|"Japan 3.1"|"DOA3++"',
@@ -1062,6 +1044,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.remove and (args.doa2u or args.doa4):
+        parser.error("--remove takes no disc; to remove one game's costumes, name them: --only doa4:kas00")
 
     try:
         target_info, play_dir, saves_dir = resolve_target(
@@ -1089,7 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.doa4 is not None:
-            costumes = list(iter_doa4_source(args.doa4, args.doa2u, only=args.only, load_bytes=not args.dry_run))
+            costumes = list(iter_doa4_source(args.doa4, args.doa2u, only=args.only))
         else:
             source = open_source(str(args.doa2u))
             try:
@@ -1099,6 +1083,10 @@ def main(argv: list[str] | None = None) -> int:
     except (ImportError, OSError, KeyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+
+    jobs = args.jobs
+    if jobs is None and args.doa4 is not None:
+        jobs = worker_count(4)  # each holds a whole DOA4 costume, about 300 MB
 
     def _load_bases(hosts: Iterable[str]) -> dict[str, tuple[bytes, bytes]]:
         return load_doa3_bases(play_dir, hosts, jp=bool(target_info["jp"]))
@@ -1110,7 +1098,7 @@ def main(argv: list[str] | None = None) -> int:
             source_tag="doa4" if args.doa4 is not None else "doa2u",
             base_loader=_load_bases,
             dry_run=args.dry_run,
-            jobs=args.jobs,
+            jobs=jobs,
             only=args.only,
         )
     except (OSError, ValueError, doa2u_costume.CostumeError) as error:

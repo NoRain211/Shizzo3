@@ -1,43 +1,41 @@
-# DOA4 costumes in DOA3 (reader and DOA2U-format front end)
+# DOA4 costumes in DOA3
 
-`tools/doa4_costume.py` is the front half of the Dead or Alive 4 to Dead or Alive 3
-costume pipeline. It reads Xbox 360 DOA4 costumes straight from the player's own
-DOA4 disc (ISO, extracted disc folder, or loose `.tpr`/`.cat` folder), fits each
-playable costume to its host DOA2U rig from the player's own DOA2U disc, and
-yields decrypted DOA2U-format `.xpr`/`.cat` pairs at full texture resolution.
-Those pairs feed directly into DOA3's DOA2U costume converter (`tools/doa2u_costume.py`).
+`tools/import_costumes.py --doa4` installs Dead or Alive 4 (Xbox 360) costumes
+in DOA3. It needs two discs of the player's own and numpy:
 
-Nothing from any game disc is stored in this repository.
-
-## Public interface
-
-```python
-from pathlib import Path
-from doa4_costume import Doa4Costume, iter_doa4_costumes
-
-for costume in iter_doa4_costumes(source=Path("doa4.iso"), stock=Path("doa2u-disc"), only={"kas06"}):
-    # costume.name:    "kas06"
-    # costume.fighter: "kas"   (DOA4 three-letter prefix)
-    # costume.host:    "kas"   (DOA2U fighter whose rig it was fitted to)
-    # costume.xpr:     bytes   (decrypted DOA2U XPR0, full-resolution textures)
-    # costume.cat:     bytes   (decrypted DOA2U CAT 0x20)
-    # costume.notes:   list[str]
-    ...
+```
+python tools/import_costumes.py --doa4 "<DOA4 ISO or folder>" --doa2u "<DOA2U ISO or folder>"
 ```
 
-- `source` is a DOA4 Xbox 360 ISO, an extracted DOA4 disc folder containing
-  `chrone.afs`, `chrtwo.afs`, and `chrthree.afs`, or a flat folder of
-  `.tpr`/`.cat` files.
-- `stock` is a DOA2U disc folder (or ISO) providing `DOA2/datahdd2.afs`, which
-  supplies the stock `<host>00.cat` / `<host>00.xpr` templates, joint offsets,
-  tag-5 shadow prisms, and Tengu's tag-0x10 wind effect pack.
-- `only` optionally restricts conversion to a set of costume stems (case-insensitive).
+A costume is converted twice: `tools/doa4_costume.py` fits it to a DOA2U
+skeleton and writes a decrypted DOA2U `.xpr`/`.cat` pair, then
+`tools/doa2u_costume.py` turns that into a DOA3 one
+([DOA2U costumes](doa2u-costumes.md)). Nothing from any game disc is stored in
+this repository.
+
+- Each disc is an ISO or the folder it was extracted to. Loose `.tpr`/`.cat`
+  files are not read.
+- DOA2U's `DOA2/datahdd2.afs` gives the rig: the `<host>00.cat` template, the
+  joint offsets and the shadow volumes.
+- 83 costumes of 17 DOA3 fighters convert. Hayate, Christie and Brad Wong are
+  not in DOA2U, so they use the rig nearest their own skeleton: Ein's (`ein`),
+  Hitomi's (`kor`) and Jann Lee's (`jan`). Tengu, Alpha-152, Eliot, Kokoro, La
+  Mariposa, the Spartan and the cutscene extras have no DOA3 fighter and are
+  left out.
+- The importer first plans from the file names. Four workers then each read,
+  convert and hand back one costume at a time; one takes about 300 MB. A costume
+  that cannot be read or converted is listed with the reason, and the others
+  install.
+- `--remove --only kas00` removes both games' `kas00`; `doa4:kas00` or
+  `doa2u:kas00` removes one.
+
+All 83 were run in a fight on USA 3.0 and looked at standing.
 
 ## Source formats (Xbox 360 DOA4)
 
 Costumes live as `<stem>.tpr` and `<stem>.cat` pairs inside three AFS archives
-(`chrone.afs`, `chrtwo.afs`, `chrthree.afs`), read through `tools/disc_source.py`
-and `tools/doa4_format.py` (`AfsReader`):
+(`chrone.afs`, `chrtwo.afs`, `chrthree.afs`), read through
+`tools/disc_source.py`:
 
 - **`.tpr` (big-endian `XPR2`, read by `tools/doa4_x360.py`)**: resource directory
   holding `USER` chunks (`MdlGeo`, `MdlInfo`, `Hie`), `VBUF`/`IBUF` geometry
@@ -68,11 +66,9 @@ and `tools/doa4_format.py` (`AfsReader`):
    referenced by any draw list, joint, physics entry, morph target, or cloth
    write so high-object costumes (such as `tin03`) stay within the 128-object
    fighter slot table.
-3. **Adapt skeleton** (`tools/doa4_rig.py`): measure the target DOA2U host's
-   14 joint offsets from `DOA2/datahdd2.afs`, stretch DOA4 limbs to match within
-   0.1 mm, and shift head/eye origins to the host's measured eye pivots. Hayate
-   (`hyt`) targets Ein (`ein`). DOA2U has no Christie or Brad Wong, so `cri` is
-   fitted to Hitomi's rig (`kor`) and `bra` to Jann Lee's (`jan`).
+3. **Adapt skeleton** (`tools/doa4_rig.py`): measure the DOA2U host's 14 joint
+   offsets from its own costumes, stretch DOA4 limbs to match within 0.1 mm, and
+   shift head/eye origins to the host's measured eye pivots.
 4. **Replace shadow meshes** (`replace_shadow_prisms`): swap DOA4's 3D shadow
    meshes in tag 5 for the host's 15 stock DOA2U shadow prisms.
 5. **Convert materials, joints, morphs, and physics**:
@@ -96,10 +92,13 @@ and `tools/doa4_format.py` (`AfsReader`):
 
 ## Module layout
 
-- `tools/doa4_costume.py`: `Doa4Costume`, `iter_doa4_costumes`, mesh/material/joint/morph/XPR/CAT builder and verifier.
+- `tools/doa4_costume.py`: reads one costume from the disc
+  (`load_doa4_costume`), loads the stock rig, builds the DOA2U meshes, materials,
+  joints, morphs, XPR and CAT, and checks the result.
 - `tools/doa4_x360.py`: Xbox 360 `XPR2`, DOA4 `CAT`, material-override, and Xenos texture readers.
 - `tools/doa4_rig.py`: stock DOA2U joint offset measurement and DOA4 skeleton/eye adaptation.
 - `tools/doa4_physics.py`: DOA4 Section-B physics conversion.
-- `tools/doa4_format.py`: AFS streaming reader, DOA2U MT19937 decryption, XPR0/APV/APA/physics helpers.
-- `tools/disc_source.py` (existing): XDVDFS ISO and folder reader.
-- `tools/test_doa4_costume.py`: synthetic-data unit tests.
+- `tools/doa4_format.py`: DOA2U limits and the pose, morph and physics-limit helpers for its CAT.
+- `tools/doa2u_costume.py`: DOA2U decryption and the XPR, list and joint readers.
+- `tools/disc_source.py`: XDVDFS ISO, disc folder and AFS index readers.
+- `tools/test_doa4_costume.py`, `tools/test_import_costumes.py`: synthetic-data unit tests.
