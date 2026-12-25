@@ -1604,6 +1604,12 @@ partial class LauncherForm : Form
 
     // A form without controls would otherwise spend the arrow and Tab keys on focus moves.
     protected override bool ProcessDialogKey(Keys keyData) { return false; }
+    // A held key repeats (bit 30). Only moves may, or one long press would confirm its own prompt.
+    static readonly Keys[] once = { Keys.R, Keys.C, Keys.Return, Keys.Space, Keys.Escape, Keys.F5, Keys.F11 };
+    protected override bool ProcessCmdKey(ref Message m, Keys keyData)
+    {
+        return ((m.LParam.ToInt64() & 0x40000000) != 0 && once.Contains(keyData & Keys.KeyCode)) || base.ProcessCmdKey(ref m, keyData);
+    }
     protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode != Keys.Play) Press(e.KeyCode, e.Modifiers, false); }
 
     // A dropped DOAXBV disc (a folder with datahdd.afs, that file, or an ISO named for the game) becomes the

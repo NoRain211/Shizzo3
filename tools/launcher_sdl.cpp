@@ -2120,6 +2120,10 @@ int main(int argc, char **argv)
                 else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) launcher.switchPage(1);
                 break;
             case SDL_EVENT_KEY_DOWN: {
+                // A held key repeats. Only moves may, or one long press would confirm its own prompt.
+                const SDL_Keycode key = event.key.key;
+                if (event.key.repeat && (key == SDLK_R || key == SDLK_C || key == SDLK_RETURN || key == SDLK_SPACE ||
+                                         key == SDLK_ESCAPE || key == SDLK_F5 || key == SDLK_F11)) break;
                 launcher.gamepad_mode = false;
                 launcher.clearNotice();
                 const SDL_Keymod mods = event.key.mod;

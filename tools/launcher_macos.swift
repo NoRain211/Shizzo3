@@ -768,6 +768,9 @@ final class LauncherView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        // A held key repeats. Only moves may, or one long press would confirm its own prompt.
+        // C, R, Return, Space, Esc, Enter, F5, F11
+        if event.isARepeat && [8, 15, 36, 49, 53, 76, 96, 103].contains(event.keyCode) { return }
         gamepadMode = false
         clearTransient()
         let mods = event.modifierFlags
