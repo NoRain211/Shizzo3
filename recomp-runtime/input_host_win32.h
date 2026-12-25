@@ -154,10 +154,9 @@ bool recomp_input_host_key(RecompInputHostKey key);
    on outside the window), with the pointer's motion in pixels since the last
    call; zero on the call that starts a drag. */
 bool recomp_input_host_mouse_drag(float *dx, float *dy);
-/* The pointer in the game window's client area, that area's size and whether
-   the main button is down. False while the window does not have the keyboard
-   or the pointer is outside it. */
-bool recomp_input_host_pointer(float *x, float *y, float *width, float *height, bool *down);
+/* The pointer in the game window's client area and that area's size. False
+   while the window does not have the keyboard or the pointer is outside it. */
+bool recomp_input_host_pointer(float *x, float *y, float *width, float *height);
 
 #ifdef __cplusplus
 }

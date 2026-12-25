@@ -622,6 +622,8 @@ void pumpEvents(RecompD3dPresenter *presenter)
         } else if (event.type == SDL_EVENT_TEXT_INPUT) {
             for (const char *c = event.text.text; *c != '\0'; ++c)
                 recomp_input_keyboard_char(static_cast<unsigned char>(*c));
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            if (event.button.button == SDL_BUTTON_LEFT) recomp_input_keyboard_click();
         } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             recomp_input_keyboard_reset();
         } else if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||

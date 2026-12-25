@@ -20,6 +20,10 @@ void recomp_input_keyboard_sample(uint8_t keys[RECOMP_INPUT_KEY_COUNT]);
    Up to 64 wait; take moves them out. */
 void recomp_input_keyboard_char(uint32_t character);
 size_t recomp_input_keyboard_take_text(char *out, size_t capacity);
+/* The mouse's main button went down in the window. Take tells whether it did
+   since the last take, so a click shorter than a frame still counts. */
+void recomp_input_keyboard_click(void);
+bool recomp_input_keyboard_take_click(void);
 
 #ifdef __cplusplus
 }

@@ -13,6 +13,7 @@
 #include "game_state.h"
 #include "hud_text.h"
 #include "input_host_win32.h"
+#include "input_keyboard_win32.h"
 #include "input_pulse_source.h"
 #include "menu_settings.h"
 #include "netplay_menu.h"
@@ -82,7 +83,6 @@ struct {
     unsigned backWait[RECOMP_INPUT_PORT_COUNT] = {};
     unsigned repeat = 0u;
     float mouseX = -1.0f, mouseY = -1.0f;
-    bool mouseHeld = false;
     RecompSceneFreezeFrameHook freezeHook = nullptr;
 } menu;
 
@@ -282,11 +282,11 @@ void leavePage()
 /* The pointer in the page's space: the picture sits centered in the window
    at its own shape. The page's 720 units span the picture's 4:3 center, or
    its whole width with RECOMP_D3D_HUD_STRETCH. */
-bool pointer(float *x, float *y, bool *down)
+bool pointer(float *x, float *y)
 {
     float px, py, width, height;
     unsigned w = 4u, h = 3u;
-    if (!recomp_input_host_pointer(&px, &py, &width, &height, down)) return false;
+    if (!recomp_input_host_pointer(&px, &py, &width, &height)) return false;
     if (!recomp_widescreen(&w, &h)) { w = 4u; h = 3u; }
     const float aspect = static_cast<float>(w) / static_cast<float>(h);
     const float shownWidth = std::min(width, height * aspect), shownHeight = shownWidth / aspect;
@@ -299,11 +299,10 @@ bool pointer(float *x, float *y, bool *down)
 void mouse()
 {
     float x, y;
-    bool down;
-    if (!pointer(&x, &y, &down)) return;
+    const bool clicked = recomp_input_keyboard_take_click();
+    if (!pointer(&x, &y)) return;
     const bool first = menu.mouseX < 0.0f, moved = std::fabs(x - menu.mouseX) + std::fabs(y - menu.mouseY) > 1.0f;
-    const bool click = down && !menu.mouseHeld && !first;
-    menu.mouseHeld = down;
+    const bool click = clicked && !first; // one from before the page opened is not for it
     if (moved) { menu.mouseX = std::max(x, 0.0f); menu.mouseY = y; }
     if (first || !(moved || click)) return;
     const Layout &at = layout();

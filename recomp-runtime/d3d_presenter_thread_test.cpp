@@ -1,5 +1,6 @@
 #include "d3d_presenter.h"
 #include "d3d_draw_model.h"
+#include "input_keyboard_win32.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -251,6 +252,15 @@ static bool testDisplayModeWindowed()
         passed &= wait_for(true);
         PostMessageW(window, WM_KEYDOWN, VK_F11, 0);
         passed &= wait_for(false);
+        // A click released before the settings page looks still counts, once.
+        PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+        PostMessageW(window, WM_LBUTTONUP, 0, 0);
+        bool clicked = false;
+        for (int i = 0; i < 100 && !clicked; ++i) {
+            passed &= expect("tick", tick(presenter, swap++));
+            clicked = recomp_input_keyboard_take_click();
+        }
+        passed &= clicked && !recomp_input_keyboard_take_click();
     }
     passed &= destroy(presenter);
     _putenv_s("RECOMP_D3D_SCALE", "");
