@@ -62,7 +62,9 @@ and in input logs, where every run must pick alike
 
 ### PC Settings page
 
-F4, or Back held with Start, opens it in the game (`recomp-runtime/pc_settings_menu.cpp`).
+PC SETTINGS in Options, QUICK SETTINGS in the pause and Sparring menus, F4, or
+Back held with Start open it in the game (`recomp-runtime/pc_settings_menu.cpp`;
+the menu rows are in [the menus that open PC Settings](doa3-settings-menus.md)).
 Its settings are one table in `recomp-runtime/pc_settings.cpp`: a row's page,
 label, `private/launcher.json` key, variable and choices, whether online play
 hides it, and how it applies while the game runs. A new setting is one row
