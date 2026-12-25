@@ -11,6 +11,7 @@ extern "C" {
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
 #include "ko_replay.h"
+#include "costume_pages_adapter.h"
 #include "cpu_costume.h"
 #include "select_memory.h"
 #include "stage_select.h"
@@ -257,7 +258,7 @@ void bootGuest()
     recomp_d3d_frame_boundary_hook = nullptr;
     recomp_kernel_profile_mutation_hook = nullptr;
     if (recomp_synctest_enabled() || recomp_netplay_session_enabled()) {
-        recomp_synctest_set_guest_ram(bootConfig.ram, kRamSize, bootConfig.ramWriteWatch);
+        recomp_synctest_set_guest_ram(bootConfig.ram, kGameRamSize, bootConfig.ramWriteWatch);
         recomp_synctest_install_default_modules();
         if (!recomp_netplay_session_enabled()) {
             recomp_synctest_set_extra_state(sizeof(RunnerState), saveRunnerState, restoreRunnerState);
@@ -291,6 +292,7 @@ void bootGuest()
         bootConfig.deterministic;
     recomp_vs_cpu_install(fixedPicks);
     recomp_cpu_costume_install(fixedPicks);
+    recomp_costume_pages_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
     recomp_stage_select_install(fixedPicks);
     recomp_select_memory_install("private/last-picks.json", fixedPicks);
     recomp_hud_text_install();

@@ -15,7 +15,7 @@ static int hex_digit(char c)
     return -1;
 }
 
-void costume_tables_add(CostumeTables *tables, unsigned prefix, const char *name)
+void costume_tables_add(CostumeTables *tables, unsigned prefix, const char *name, uint32_t size)
 {
     if (prefix >= COSTUME_PREFIXES || strlen(name) < 5) return;
     int high = hex_digit(name[3]), low = hex_digit(name[4]);
@@ -37,12 +37,14 @@ void costume_tables_add(CostumeTables *tables, unsigned prefix, const char *name
         ++*count;
     }
     /* A second file for the same half (kas0Aold.xpr after kas0A.xpr) replaces
-       the first in its entry, so names never outnumber the slot halves the
+       the first in its entry, so files never outnumber the slot halves the
        table is sized for. */
     int16_t half = xpr ? slots[i].xpr : slots[i].cat;
-    unsigned index = half >= 0 ? (unsigned)half : tables->name_count++;
-    strncpy(tables->names[index], name, COSTUME_NAME_SIZE - 1);
-    tables->names[index][COSTUME_NAME_SIZE - 1] = '\0';
+    unsigned index = half >= 0 ? (unsigned)half : tables->file_count++;
+    CostumeFile *file = &tables->files[index];
+    strncpy(file->name, name, COSTUME_NAME_SIZE - 1);
+    file->name[COSTUME_NAME_SIZE - 1] = '\0';
+    file->size = size;
     if (xpr) slots[i].xpr = (int16_t)index; else slots[i].cat = (int16_t)index;
 }
 
@@ -58,19 +60,109 @@ unsigned costume_tables_count(const CostumeTables *tables, unsigned prefix)
 }
 
 bool costume_tables_get(const CostumeTables *tables, unsigned prefix, unsigned index,
-    const char **xpr, const char **cat)
+    const CostumeFile **xpr, const CostumeFile **cat)
 {
     if (prefix >= COSTUME_PREFIXES) return false;
     for (unsigned i = 0; i < tables->slot_count[prefix]; ++i) {
         const CostumeSlot *slot = &tables->slots[prefix][i];
         if (slot->xpr < 0 || slot->cat < 0) continue;
         if (index-- == 0) {
-            *xpr = tables->names[slot->xpr];
-            *cat = tables->names[slot->cat];
+            *xpr = &tables->files[slot->xpr];
+            *cat = &tables->files[slot->cat];
             return true;
         }
     }
     return false;
+}
+
+enum { VERTEX_BUFFER = 0x00000u, TEXTURE = 0x40000u };
+
+static uint32_t get32(const uint8_t *p)
+{
+    uint32_t value;
+    memcpy(&value, p, sizeof value);
+    return value;
+}
+
+/* The next resource record from *at, as the game's registration (USA
+   0x80f10, Japan 0x86f90) walks them: its offset, and its type; 0 past the
+   last. The model block (0x80000000) carries its own size and is skipped;
+   *model gets its offset. */
+static uint32_t next_resource(const uint8_t *bytes, uint32_t header_size, uint32_t *at,
+    uint32_t *type, uint32_t *model)
+{
+    while (*at + 8u <= header_size) {
+        const uint32_t record = *at, common = get32(bytes + record);
+        if (common == 0x80000000u) {
+            const uint32_t size = get32(bytes + record + 4u);
+            if (size > header_size - record - 8u) return 0u;
+            *model = record + 8u;
+            *at = record + 8u + size;
+            continue;
+        }
+        *type = common & 0x70000u;
+        const uint32_t size = *type == VERTEX_BUFFER ? 12u : *type == TEXTURE ? 20u : 0u;
+        if (size == 0u || size > header_size - record) return 0u;
+        *at = record + size;
+        return record;
+    }
+    return 0u;
+}
+
+const char *costume_xpr_problem(const uint8_t *bytes, uint32_t size)
+{
+    if (size < 0x28u || get32(bytes) != 0x30525058u) return "is not an XPR0 file";
+    const uint32_t total = get32(bytes + 4u), header_size = get32(bytes + 8u);
+    if (total > size || header_size > total || header_size < 0x28u) return "is cut short";
+    uint32_t at = 0xcu, type = 0u, model = 0u, record, buffers = 0u, textures = 0u;
+    while ((record = next_resource(bytes, header_size, &at, &type, &model)) != 0u) {
+        if (get32(bytes + record + 4u) >= total - header_size) return "has data past its end";
+        if (type == TEXTURE) ++textures; else ++buffers;
+    }
+    if (model == 0u) return "has no model";
+    if (textures > COSTUME_MAX_TEXTURES) return "has more than 256 textures";
+    if (buffers > COSTUME_MAX_VERTEX_BUFFERS) return "has more than 512 vertex buffers";
+    /* The model block: a tag, the object count at 4, and from 0x14 each
+       object's offset from 0x14 before the block. */
+    if (header_size - model < 0x14u) return "has no model";
+    const uint32_t objects = get32(bytes + model + 4u), base = model - 0x14u;
+    if (objects > COSTUME_MAX_OBJECTS) return "has more than 127 objects";
+    if (objects > (header_size - model - 0x14u) / 4u) return "is cut short";
+    uint32_t vertex_lists = 0u, index_lists = 0u;
+    for (uint32_t i = 0u; i < objects; ++i) {
+        const uint32_t offset = get32(bytes + model + 0x14u + 4u * i);
+        if (offset > header_size - base || header_size - base - offset < 0x60u) return "has an object past its header";
+        const uint8_t *object = bytes + base + offset;
+        for (uint32_t pair = 0u; pair < 4u; ++pair) {
+            vertex_lists += get32(object + 0x10u + 0x10u * pair) != 0u;
+            index_lists += get32(object + 0x18u + 0x10u * pair) != 0u;
+        }
+        /* Its material blocks: a marker with the top bit, the size in dwords,
+           and at 0x68 the texture stages. The game clears the stage after the
+           last, and the device has four. */
+        uint32_t block = base + offset + 0x60u;
+        while (header_size - block >= 0x74u && (get32(bytes + block) & 0x80000000u) != 0u) {
+            const uint32_t dwords = get32(bytes + block + 4u);
+            if (dwords < 0x1du || dwords > (header_size - block) / 4u) return "has a damaged material";
+            if (get32(bytes + block + 0x68u) > COSTUME_MAX_STAGES) return "has a material with more than 3 textures";
+            block += 4u * dwords;
+        }
+    }
+    if (vertex_lists > buffers) return "has fewer vertex buffers than its objects use";
+    if (index_lists > COSTUME_MAX_INDEX_BUFFERS) return "has more than 512 index lists";
+    return NULL;
+}
+
+unsigned costume_xpr_raise(uint8_t *bytes, uint32_t header_size, uint32_t offset)
+{
+    uint32_t at = 0xcu, type = 0u, model = 0u, record;
+    unsigned count = 0u;
+    while ((record = next_resource(bytes, header_size, &at, &type, &model)) != 0u) {
+        const uint32_t data = get32(bytes + record + 4u) + offset;
+        memcpy(bytes + record + 4u, &data, sizeof data);
+        ++count;
+    }
+    return count;
 }
 
 void costume_page_rows(unsigned rows, unsigned selected, unsigned *first, unsigned *count)

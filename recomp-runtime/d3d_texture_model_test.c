@@ -302,7 +302,8 @@ int recomp_d3d_texture_model_test(void)
         0x821bf000u, &resolved);
     passed &= expect_u32("cached lock address", resolved, 0x021bf000u);
     passed &= !recomp_d3d_texture_resolve_cpu_address(0u, &resolved);
-    passed &= !recomp_d3d_texture_resolve_cpu_address(0x84000000u, &resolved);
+    passed &= !recomp_d3d_texture_resolve_cpu_address(
+        RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE, &resolved);
     passed &= !recomp_d3d_texture_resolve_cpu_address(0x821bf000u, NULL);
 
     memset(static_memory, 0, sizeof static_memory);
