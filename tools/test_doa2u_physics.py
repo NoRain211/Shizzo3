@@ -112,7 +112,7 @@ class PhysicsCase(unittest.TestCase):
     def build(self):
         """The converted section, its ``(kind, offset)`` pairs and the dropped lines."""
         section, dropped = physics.build_physics_section(self.source.cat(), LAYOUT, MODEL)
-        return section, physics._effects(section), dropped
+        return section, physics.effects(section), dropped
 
     def assertNear(self, found, expected):
         self.assertEqual(len(found), len(expected))
