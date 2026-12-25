@@ -11,10 +11,12 @@
 extern "C" {
 #endif
 
-/* PC Settings, drawn by the runner over the game: F4, or Start with Back
-   held, opens it from any menu or fight. It works on
-   launcher.json's settings (pc_settings.h). While it is open the game reads
-   idle pads, and an offline fight's scene is frozen (scene_freeze_adapter.h). */
+/* PC Settings. Rows in the game's own menus open it (menu_settings.h), and
+   F4, or Start with Back held, from any menu or fight. It is drawn with the
+   game's plates and lettering, or by the runner's overlay online and where the
+   game draws no 2D. It works on launcher.json's settings (pc_settings.h).
+   While it is open the game reads idle pads, and an offline fight's scene is
+   frozen (scene_freeze_adapter.h). */
 
 typedef enum RecompPcSettingsMode {
     RECOMP_PC_SETTINGS_OFFLINE,

@@ -19,6 +19,7 @@
 #include "combo_hud.h"
 #include "hud_text.h"
 #include "menu_quit.h"
+#include "menu_settings.h"
 #include "cpu_costume.h"
 #include "select_memory.h"
 #include "stage_select.h"
@@ -390,3 +391,24 @@ uint32_t recomp_doa3_jp_usa_address(uint32_t guest_address)
     }
     return 0u;
 }
+
+/* The settings rows in the game's menus (menu_settings.c): Options' list
+   (0x000C9E40) and its update (0x000C0570), the pause menu's opening
+   (0x00089D80), frame (0x00089E00) and drawing (0x000574E0), Sparring's menu
+   frame (0x00189750) and drawing (0x00185790), and the help line (0x0005AC50). */
+extern void sub_000C9E40_gen(void);
+void sub_000C9E40(void) { recomp_menu_settings_options_list(sub_000C9E40_gen); }
+extern void sub_000C0570_gen(void);
+void sub_000C0570(void) { recomp_menu_settings_options_update(sub_000C0570_gen); }
+extern void sub_00089D80_gen(void);
+void sub_00089D80(void) { recomp_menu_settings_pause_begin(sub_00089D80_gen); }
+extern void sub_00089E00_gen(void);
+void sub_00089E00(void) { recomp_menu_settings_pause_frame(sub_00089E00_gen); }
+extern void sub_000574E0_gen(void);
+void sub_000574E0(void) { recomp_menu_settings_pause_draw(sub_000574E0_gen); }
+extern void sub_00189750_gen(void);
+void sub_00189750(void) { recomp_menu_settings_sparring_frame(sub_00189750_gen); }
+extern void sub_00185790_gen(void);
+void sub_00185790(void) { recomp_menu_settings_sparring_draw(sub_00185790_gen); }
+extern void sub_0005AC50_gen(void);
+void sub_0005AC50(void) { recomp_menu_settings_help(sub_0005AC50_gen); }

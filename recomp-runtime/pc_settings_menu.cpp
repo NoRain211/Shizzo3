@@ -11,8 +11,10 @@
 #include "frame_data_doa3.h"
 #include "free_camera_adapter.h"
 #include "game_state.h"
+#include "hud_text.h"
 #include "input_host_win32.h"
 #include "input_pulse_source.h"
+#include "menu_settings.h"
 #include "netplay_menu.h"
 #include "overlay.h"
 #include "quit_prompt.h"
@@ -39,27 +41,40 @@ namespace {
 
 // Where the launchers keep it; they start the runner beside private/.
 const char *const File = "private/launcher.json";
-const char *const PageNames[] = {"VIDEO", "SOUND", "GAMEPLAY", "HUD"};
+const char *const PageNames[] = {"DISPLAY", "GRAPHICS", "AUDIO", "GAMEPLAY", "HUD", "CONTROLLERS"};
+const char *const PageInfo[] = {"The window, the picture's shape and the renderer.", "Smoothing, sharpening and water.",
+    "The sound's volume.", "Costumes, cameras, replays and the select screens.",
+    "The life bars and the readouts of a fight.", "Who plays with what."};
 constexpr int Pages = static_cast<int>(RecompPcPage::Count);
 
-enum Key : std::uint16_t { Up = 1u, Down = 2u, Left = 4u, Right = 8u, Confirm = 0x10u, Close = 0x20u, Previous = 0x40u, Next = 0x80u };
+enum Key : std::uint16_t { Up = 1u, Down = 2u, Left = 4u, Right = 8u, Confirm = 0x10u, Close = 0x20u, Previous = 0x40u, Next = 0x80u,
+    Leave = 0x100u };
 constexpr std::uint16_t Start = 0x10u, Back = 0x20u; // the pad's own bits
-constexpr std::uint32_t White = 0xffffffffu, Gray = 0xffa8a8b0u, Dim = 0xff686870u, Red = 0xffd8283cu,
-    Yellow = 0xffffd040u, Backdrop = 0xe0000000u;
+constexpr std::uint32_t White = 0xffffffffu, Gray = 0xffa8a8b0u, Yellow = 0xffffd040u;
+constexpr std::uint32_t MoveSound = 0x23u, ConfirmSound = 0x24u, BackSound = 0x29u;
 
-// The page in the overlay's 640 x 480 space.
-constexpr float Edge = 40.0f, Wide = 560.0f, TabsY = 84.0f, TabStep = 140.0f, RowsY = 122.0f, RowStep = 26.0f,
-    ValueX = 330.0f, InfoY = 382.0f, FooterY = 444.0f;
+/* The page in the game's 720 x 480 menu space: the categories in a column on
+   the left, the chosen one's settings beside them. In Options the columns are
+   the game's own; elsewhere they are Sparring's menu. */
+struct Layout {
+    int listX, listWidth, labelX, labelWidth, valueX, valueWidth, top, step, height;
+};
+constexpr Layout OptionsLayout{84, 170, 266, 211, 480, 196, 0x5d, 26, 20};
+constexpr Layout MenuLayout{42, 160, 214, 232, 454, 224, 100, 30, 24};
+constexpr int NoteX = 42, NoteY = 402, InfoX = 174, InfoY = 437;
 
 struct {
     RecompPcSettingsMode mode = RECOMP_PC_SETTINGS_OFF;
     void (*samplePads)() = nullptr;
     bool open = false, froze = false, sampled = false;
+    bool options = false;        // opened from Options
+    unsigned sinceNative = 0u;   // presents since the game's own drawing last held the page
+    std::uint32_t sound = 0u;    // for the next native frame, which runs in the game
     bool usable = true; // launcher.json could be read
     std::string message;
     RecompPcValues saved, values;
     std::vector<int> running;  // the choice each setting has in the running game
-    int page = 0, row = 0;     // row -1 is the tabs
+    int page = 0, row = -1;    // row -1 is the category list
     std::uint16_t held[RECOMP_INPUT_PORT_COUNT] = {}, hostHeld = 0u, pressed = 0u;
     bool latched[RECOMP_INPUT_PORT_COUNT] = {}, startHeld[RECOMP_INPUT_PORT_COUNT] = {}, openKeyHeld = false;
     bool backHeld[RECOMP_INPUT_PORT_COUNT] = {};
@@ -173,12 +188,25 @@ bool apply(const RecompPcSetting &setting, int choice)
     return false;
 }
 
+const Layout &layout() { return menu.options ? OptionsLayout : MenuLayout; }
+
+void drawNative();
+
+/* Last among the frame's draws: the page drops what was queued before it. */
+void holdNative()
+{
+    recomp_hud_text_remove_draw(drawNative);
+    if (menu.open && menu.mode == RECOMP_PC_SETTINGS_OFFLINE) recomp_hud_text_add_draw(drawNative);
+}
+
 void change(int index, int step)
 {
     const RecompPcSetting &setting = recomp_pc_settings[index];
     int &choice = menu.values[index].choice;
     choice = choice < 0 ? (step > 0 ? 0 : setting.count - 1) : (choice + step + setting.count) % setting.count;
     if (apply(setting, choice)) menu.running[index] = choice;
+    menu.sound = MoveSound;
+    holdNative(); // an applied readout may have joined the frame's draws after the page
 }
 
 bool save()
@@ -195,9 +223,11 @@ void showPage(int step)
     const int at = static_cast<int>(std::find(pages.begin(), pages.end(), menu.page) - pages.begin());
     menu.page = pages[(at + step + count) % count];
     if (menu.row >= 0) menu.row = 0;
+    menu.sound = MoveSound;
 }
 
-void openPage()
+/* options is Options' own row; paused, a menu over a fight that already waits. */
+void openPage(bool options, bool paused)
 {
     menu.usable = recomp_pc_settings_load(File, &menu.saved);
     menu.values = menu.saved;
@@ -206,12 +236,17 @@ void openPage()
         for (const RecompPcValue &value : menu.saved) menu.running.push_back(value.choice);
     menu.message = menu.usable ? "" : "PRIVATE/LAUNCHER.JSON IS NOT VALID. NOTHING IS SAVED.";
     menu.open = true;
+    menu.options = options;
+    menu.sinceNative = 0u;
+    menu.sound = 0u;
     menu.pressed = 0u;
     menu.hostHeld = hostKeys();
     menu.mouseX = menu.mouseY = -1.0f;
     if (rowsOf(menu.page).empty()) menu.page = 0;
-    menu.row = 0;
-    menu.froze = menu.mode == RECOMP_PC_SETTINGS_OFFLINE && recomp_game_fight_shown() && !recomp_game_attract_demo();
+    menu.row = -1;
+    holdNative();
+    menu.froze = menu.mode == RECOMP_PC_SETTINGS_OFFLINE && !options && !paused && recomp_game_fight_shown() &&
+        !recomp_game_attract_demo();
     if (menu.froze) {
         takeFrozenFrames();
         recomp_scene_freeze_set(true);
@@ -221,6 +256,7 @@ void openPage()
 void closePage()
 {
     menu.open = false;
+    holdNative();
     std::fill(std::begin(menu.latched), std::end(menu.latched), true);
     if (menu.froze) {
         recomp_scene_freeze_set(false);
@@ -240,8 +276,8 @@ void leavePage()
     closePage();
 }
 
-/* The pointer in the overlay's space: the picture sits centered in the window
-   at its own shape. The overlay's 640 units span the picture's 4:3 center, or
+/* The pointer in the page's space: the picture sits centered in the window
+   at its own shape. The page's 720 units span the picture's 4:3 center, or
    its whole width with RECOMP_D3D_HUD_STRETCH. */
 bool pointer(float *x, float *y, bool *down)
 {
@@ -251,7 +287,7 @@ bool pointer(float *x, float *y, bool *down)
     if (!recomp_widescreen(&w, &h)) { w = 4u; h = 3u; }
     const float aspect = static_cast<float>(w) / static_cast<float>(h);
     const float shownWidth = std::min(width, height * aspect), shownHeight = shownWidth / aspect;
-    *x = 320.0f + (px - width * 0.5f) * 480.0f * recomp_overlay_display_aspect() / shownWidth;
+    *x = 360.0f + (px - width * 0.5f) * 540.0f * recomp_overlay_display_aspect() / shownWidth;
     *y = 240.0f + (py - height * 0.5f) * 480.0f / shownHeight;
     return true;
 }
@@ -266,16 +302,18 @@ void mouse()
     const bool click = down && !menu.mouseHeld && !first;
     menu.mouseHeld = down;
     if (moved) { menu.mouseX = std::max(x, 0.0f); menu.mouseY = y; }
-    if (first || !(moved || click) || x < Edge || x >= Edge + Wide) return;
+    if (first || !(moved || click)) return;
+    const Layout &at = layout();
     const std::vector<int> rows = rowsOf(menu.page), pages = shownPages();
-    const int row = static_cast<int>(std::floor((y - RowsY + 7.0f) / RowStep));
-    if (row >= 0 && row < static_cast<int>(rows.size())) {
-        menu.row = row;
-        if (click) change(rows[row], x >= ValueX && x < (ValueX + Edge + Wide) * 0.5f ? -1 : 1);
-    } else if (click && y >= TabsY - 8.0f && y < TabsY + 24.0f) {
-        const std::size_t tab = static_cast<std::size_t>((x - Edge) / TabStep);
-        if (tab < pages.size()) { menu.page = pages[tab]; menu.row = 0; }
-    } else if (click && y >= FooterY - 12.0f) {
+    const int line = static_cast<int>(std::floor((y - static_cast<float>(at.top)) / static_cast<float>(at.step)));
+    if (x >= at.labelX && x < at.valueX + at.valueWidth && line >= 0 && line < static_cast<int>(rows.size())) {
+        menu.row = line;
+        if (click) change(rows[line], x >= at.valueX && x < at.valueX + at.valueWidth / 2 ? -1 : 1);
+    } else if (click && x >= at.listX && x < at.listX + at.listWidth && line >= 0 && line < static_cast<int>(pages.size())) {
+        if (menu.page != pages[line]) menu.sound = MoveSound;
+        menu.page = pages[line];
+        menu.row = -1;
+    } else if (click && y >= NoteY - 12) {
         leavePage();
     }
 }
@@ -286,84 +324,131 @@ void update()
     for (const std::uint16_t held : menu.held) down |= held;
     std::uint16_t keys = menu.pressed;
     menu.pressed = 0u;
-    // A held direction repeats after 300 ms, then every 67 ms, as in the netplay menu.
+    // A held direction repeats as in the game's menus: after 30 frames, then every 5.
     const std::uint16_t directions = down & (Up | Down | Left | Right);
     if (directions == 0u || (keys & directions) != 0u) menu.repeat = 0u;
-    else if (++menu.repeat >= 18u && (menu.repeat - 18u) % 4u == 0u) keys |= directions;
-    if (keys & Close) {
+    else if (++menu.repeat >= 30u && menu.repeat % 5u == 0u) keys |= directions;
+    if ((keys & Leave) || ((keys & Close) && menu.row < 0)) {
+        menu.sound = BackSound;
         leavePage();
+        return;
+    }
+    if (keys & Close) {
+        menu.row = -1;
+        menu.sound = BackSound;
         return;
     }
     if (keys & Previous) showPage(-1);
     if (keys & Next) showPage(1);
     const std::vector<int> rows = rowsOf(menu.page);
-    const int lines = static_cast<int>(rows.size()) + 1; // the tabs are line 0
-    if (keys & Up) menu.row = (menu.row + 1 + lines - 1) % lines - 1;
-    if (keys & Down) menu.row = (menu.row + 1 + 1) % lines - 1;
-    if (keys & (Left | Right | Confirm)) {
-        const int step = (keys & Left) ? -1 : 1;
-        if (menu.row < 0) showPage(step);
-        else change(rows[menu.row], step);
+    if (menu.row < 0) { // in the categories
+        if (keys & (Up | Down)) showPage((keys & Up) ? -1 : 1);
+        else if (keys & (Right | Confirm)) {
+            menu.row = 0;
+            menu.sound = ConfirmSound;
+        }
+    } else {
+        const int count = static_cast<int>(rows.size());
+        if (keys & (Up | Down)) {
+            menu.row = (menu.row + ((keys & Up) ? count - 1 : 1)) % count;
+            menu.sound = MoveSound;
+        }
+        if (keys & (Left | Right | Confirm)) change(rows[menu.row], (keys & Left) ? -1 : 1);
     }
     mouse();
 }
 
 bool waits(int index) { return menu.values[index].choice != menu.running[index]; }
 
-void centered(float x, float y, float scale, std::uint32_t color, const char *text)
+/* One layout, two ways to draw it: the game's plates and lettering, or the
+   runner's overlay where the game draws no 2D pass (movies, loading) or its
+   memory must stay the peer's (online). */
+bool native;
+
+void plate(int x, int y, int width, bool selected)
 {
-    recomp_overlay_text(x - recomp_overlay_text_width(text, scale) * 0.5f, y, scale, color, text);
+    if (native) recomp_menu_page_plate(x, y, width, selected);
+    else recomp_overlay_rect(static_cast<float>(x) / 1.125f, static_cast<float>(y), static_cast<float>(width) / 1.125f,
+        static_cast<float>(layout().height), selected ? 0xf01c5cc8u : 0x90000000u);
+}
+
+// y is the middle of the line.
+void text(int x, int y, RecompHudTextAlign align, float scale, std::uint32_t color, const char *line)
+{
+    if (native) {
+        const RecompHudTextStyle style{scale, color, static_cast<std::uint8_t>(align), RECOMP_HUD_TEXT_MIDDLE};
+        recomp_hud_text_draw(line, x, y, &style);
+        return;
+    }
+    const float size = scale * 1.75f, width = recomp_overlay_text_width(line, size);
+    const float left = static_cast<float>(x) / 1.125f - width * 0.5f * static_cast<float>(align);
+    recomp_overlay_text(left, static_cast<float>(y) - 3.5f * size, size, color, line);
 }
 
 void draw()
 {
-    recomp_overlay_rect(-1000.0f, 0.0f, 2640.0f, 480.0f, Backdrop);
-    recomp_overlay_rect(Edge, 28.0f, 6.0f, 32.0f, Red);
-    recomp_overlay_text(Edge + 18.0f, 30.0f, 4.0f, White, "PC SETTINGS");
-
+    const Layout &at = layout();
     const std::vector<int> pages = shownPages(), rows = rowsOf(menu.page);
+    const int middle = at.height / 2 + 2; // the lettering's own rows sit high
+    const bool inList = menu.row < 0;
+    if (!menu.options) text(360, 63, RECOMP_HUD_TEXT_CENTRE, 1.3f, White, "PC SETTINGS");
     for (std::size_t i = 0u; i < pages.size(); ++i) {
-        const float x = Edge + TabStep * static_cast<float>(i);
+        const int y = at.top + at.step * static_cast<int>(i);
         const bool current = pages[i] == menu.page;
-        if (current) recomp_overlay_rect(x, TabsY - 8.0f, TabStep - 4.0f, 30.0f, menu.row < 0 ? Red : Dim);
-        centered(x + TabStep * 0.5f - 2.0f, TabsY, 2.0f, current ? White : Gray, PageNames[pages[i]]);
+        plate(at.listX, y, at.listWidth, current && inList);
+        text(at.listX + at.listWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, current ? White : Gray,
+            PageNames[pages[i]]);
     }
     for (std::size_t i = 0u; i < rows.size(); ++i) {
         const RecompPcSetting &setting = recomp_pc_settings[rows[i]];
         const RecompPcValue &value = menu.values[rows[i]];
         const bool current = static_cast<int>(i) == menu.row;
-        const float y = RowsY + RowStep * static_cast<float>(i);
-        if (current) recomp_overlay_rect(Edge, y - 7.0f, Wide, RowStep, Red);
-        recomp_overlay_text(Edge + 12.0f, y, 2.0f, current ? White : Gray, setting.label);
+        const int y = at.top + at.step * static_cast<int>(i);
         const std::string name = value.choice >= 0 ? setting.choices[value.choice].name : value.other.substr(0u, 14u);
-        centered((ValueX + Edge + Wide) * 0.5f, y, 2.0f, waits(rows[i]) ? Yellow : White, name.c_str());
+        plate(at.labelX, y, at.labelWidth, current);
+        plate(at.valueX, y, at.valueWidth, current);
+        text(at.labelX + at.labelWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, current ? White : Gray, setting.label);
+        text(at.valueX + at.valueWidth / 2, y + middle, RECOMP_HUD_TEXT_CENTRE, 0.85f,
+            waits(rows[i]) ? Yellow : current ? White : Gray, name.c_str());
         if (current) {
-            recomp_overlay_text(ValueX, y, 2.0f, White, "<");
-            recomp_overlay_text(Edge + Wide - 20.0f, y, 2.0f, White, ">");
+            text(at.valueX + 8, y + middle, RECOMP_HUD_TEXT_LEFT, 0.85f, White, "<");
+            text(at.valueX + at.valueWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, White, ">");
         }
     }
 
-    if (menu.row >= 0) {
-        const RecompPcSetting &setting = recomp_pc_settings[rows[menu.row]];
-        recomp_overlay_text(Edge, InfoY, 2.0f, White, setting.info);
-        const bool later = waits(rows[menu.row]) || setting.apply == RecompPcApply::NextStart;
-        recomp_overlay_text(Edge, InfoY + 22.0f, 2.0f, later ? Yellow : Gray,
-            later ? "APPLIES THE NEXT TIME THE GAME STARTS." : "APPLIES AT ONCE.");
-    }
-    if (!menu.message.empty()) recomp_overlay_text(Edge, 66.0f, 1.5f, Yellow, menu.message.c_str());
-    recomp_overlay_rect(Edge, FooterY - 14.0f, Wide, 2.0f, Dim);
+    const RecompPcSetting *const setting = inList ? nullptr : &recomp_pc_settings[rows[menu.row]];
+    text(InfoX, InfoY, RECOMP_HUD_TEXT_LEFT, 0.9f, White, setting != nullptr ? setting->info : PageInfo[menu.page]);
+    const bool later = setting != nullptr && (waits(rows[menu.row]) || setting->apply == RecompPcApply::NextStart);
+    if (!menu.message.empty()) text(NoteX, NoteY, RECOMP_HUD_TEXT_LEFT, 0.8f, Yellow, menu.message.c_str());
+    else if (later) text(NoteX, NoteY, RECOMP_HUD_TEXT_LEFT, 0.8f, Yellow, "Applies the next time the game starts");
+    if (menu.options && native) return; // Options draws its own prompts
     const RecompInputPromptMode prompts = recomp_input_host_prompt_mode();
-    recomp_overlay_text(Edge, FooterY, 2.0f, Gray,
-        prompts == RECOMP_INPUT_PROMPT_KEYBOARD ? "ARROWS CHANGE   PGUP/PGDN PAGE   ESC CLOSE"
-        : prompts == RECOMP_INPUT_PROMPT_PLAYSTATION ? "D-PAD CHANGE   L1/R1 PAGE   CIRCLE CLOSE"
-        : "D-PAD CHANGE   LB/RB PAGE   B CLOSE");
+    text(678, NoteY, RECOMP_HUD_TEXT_RIGHT, 0.8f, Gray,
+        prompts == RECOMP_INPUT_PROMPT_KEYBOARD ? "Enter: Select   Esc: Back"
+        : prompts == RECOMP_INPUT_PROMPT_PLAYSTATION ? "Cross: Select   Circle: Back"
+        : "A: Select   B: Back");
+}
+
+// Runs in the game, at the end of its frame's 2D drawing.
+void drawNative()
+{
+    if (!menu.open || !recomp_hud_text_ready() || !recomp_menu_page_begin(menu.options)) return;
+    native = true;
+    draw();
+    native = false;
+    recomp_menu_page_end();
+    menu.sinceNative = 0u;
+    if (menu.sound != 0u) recomp_menu_page_sound(menu.sound);
+    menu.sound = 0u;
 }
 
 void onOverlay(const RecompD3dPresenterTarget *target)
 {
     if (!menu.open) return;
     update();
-    if (!menu.open) return;
+    if (!menu.open || ++menu.sinceNative <= 3u) return;
+    menu.sound = 0u;
+    recomp_overlay_rect(-1000.0f, 0.0f, 2640.0f, 480.0f, 0xe0000000u);
     draw();
     recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }
@@ -374,6 +459,12 @@ bool canOpen()
 {
     return !recomp_quit_prompt_open() && !recomp_netplay_menu_open() &&
         !recomp_costume_inject_menu_open() && !recomp_free_camera_flying() && !recomp_scene_freeze_active();
+}
+
+// A confirm on the runner's row in one of the game's menus.
+void openFromMenu(bool options)
+{
+    if (!menu.open && canOpen()) openPage(options, true);
 }
 
 /* The game acts on Back at once (it resets training and skips cutscenes), so
@@ -408,6 +499,7 @@ void recomp_pc_settings_menu_install(RecompPcSettingsMode mode, void (*sample_pa
     }
     menu.mode = mode;
     menu.samplePads = sample_pads;
+    recomp_menu_settings_install(mode == RECOMP_PC_SETTINGS_OFFLINE, openFromMenu);
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PC_SETTINGS] = onOverlay;
 }
 
@@ -433,10 +525,10 @@ void recomp_pc_settings_menu_filter(std::uint32_t port, RecompInputGamepad *pad)
         }
     }
     if (menu.open) {
-        if (toggle) menu.pressed |= Close;
+        if (toggle) menu.pressed |= Leave;
         else menu.pressed |= keys & ~menu.held[port];
     } else if (toggle && canOpen()) {
-        openPage();
+        openPage(false, false);
     }
     menu.held[port] = keys;
     // A Back the page took, such as the one that closed it, never reaches the game late.

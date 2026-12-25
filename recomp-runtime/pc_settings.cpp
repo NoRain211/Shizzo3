@@ -41,34 +41,32 @@ using Apply = RecompPcApply;
 /* page, label, info (46 characters fit), key, variable, choices, fallback,
    text, launcher, offline, apply. */
 const RecompPcSetting recomp_pc_settings[] = {
-    {Page::Video, "Resolution", "480p opens in a window.", "height", "RECOMP_D3D_SCALE",
+    {Page::Display, "Resolution", "480p opens in a window.", "height", "RECOMP_D3D_SCALE",
         CHOICES(Heights), 0, false, true, false, Apply::NextStart},
-    {Page::Video, "MSAA", "Smooths polygon edges.", "msaa", "RECOMP_D3D_MSAA",
-        CHOICES(Samples), 0, false, true, false, Apply::NextStart},
-#ifdef _WIN32
-    {Page::Video, "SMAA", "Smooths every edge. Direct3D 11 only.", "smaa", "RECOMP_D3D_SMAA",
-        CHOICES(OffOn), 0, false, true, false, Apply::NextStart},
-#endif
-    {Page::Video, "Sharpening", "AMD FidelityFX CAS.", "sharpen", "RECOMP_D3D_SHARPEN",
-        CHOICES(Sharpness), 0, true, false, false, Apply::NextStart},
-    {Page::Video, "Screen", "Wider 3D view. The HUD row shapes the rest.", "screen", "RECOMP_D3D_WIDESCREEN",
+    {Page::Display, "Screen", "Wider 3D view. The HUD row shapes the rest.", "screen", "RECOMP_D3D_WIDESCREEN",
         CHOICES(Screens), 0, true, true, false, Apply::NextStart},
-    {Page::Video, "HUD", "Stretched fills a wide screen, as on the Xbox.", "stretch_hud", "RECOMP_D3D_HUD_STRETCH",
+    {Page::Display, "HUD", "Stretched fills a wide screen, as on the Xbox.", "stretch_hud", "RECOMP_D3D_HUD_STRETCH",
         CHOICES(HudShapes), 0, false, true, false, Apply::NextStart},
-    {Page::Video, "Display Mode", "F11 switches a window and fullscreen any time.", "display_mode", "RECOMP_D3D_DISPLAY_MODE",
+    {Page::Display, "Display Mode", "F11 switches a window and fullscreen any time.", "display_mode", "RECOMP_D3D_DISPLAY_MODE",
         CHOICES(DisplayModes), 0, true, true, false, Apply::DisplayMode},
-    {Page::Video, "Water", "Beach and forest. Original is the Xbox look.", "enhanced_water", "RECOMP_D3D_WATER",
-        CHOICES(Waters), 1, false, true, false, Apply::NextStart},
 #ifdef _WIN32
-    {Page::Video, "Renderer", "Vulkan may stutter less on some GPUs.", "vulkan", nullptr,
+    {Page::Display, "Renderer", "Vulkan may stutter less on some GPUs.", "vulkan", nullptr,
         CHOICES(Renderers), 0, false, true, false, Apply::NextStart},
-    {Page::Video, "Variable Refresh", "For VRR displays. Direct3D 11 only.", "vrr", "RECOMP_D3D_VRR",
+    {Page::Display, "Variable Refresh", "For VRR displays. Direct3D 11 only.", "vrr", "RECOMP_D3D_VRR",
         CHOICES(OffOn), 0, false, false, false, Apply::NextStart},
 #endif
-    {Page::Sound, "Volume", "The master volume.", "volume", "RECOMP_AUDIO_GAIN",
+    {Page::Graphics, "MSAA", "Smooths polygon edges.", "msaa", "RECOMP_D3D_MSAA",
+        CHOICES(Samples), 0, false, true, false, Apply::NextStart},
+#ifdef _WIN32
+    {Page::Graphics, "SMAA", "Smooths every edge. Direct3D 11 only.", "smaa", "RECOMP_D3D_SMAA",
+        CHOICES(OffOn), 0, false, true, false, Apply::NextStart},
+#endif
+    {Page::Graphics, "Sharpening", "AMD FidelityFX CAS.", "sharpen", "RECOMP_D3D_SHARPEN",
+        CHOICES(Sharpness), 0, true, false, false, Apply::NextStart},
+    {Page::Graphics, "Water", "Beach and forest. Original is the Xbox look.", "enhanced_water", "RECOMP_D3D_WATER",
+        CHOICES(Waters), 1, false, true, false, Apply::NextStart},
+    {Page::Audio, "Volume", "The master volume.", "volume", "RECOMP_AUDIO_GAIN",
         CHOICES(Volumes), 4, false, true, false, Apply::Volume},
-    {Page::Sound, "Keyboard Plays", "The player the keyboard controls.", "keyboardPort", "RECOMP_KEYBOARD_PORT",
-        CHOICES(Players), 0, false, false, true, Apply::KeyboardPort},
     {Page::Gameplay, "Free Camera", "In a fight, F1 or a right stick click.", "free_camera", "RECOMP_FREE_CAMERA",
         CHOICES(OffOn), 0, false, true, true, Apply::FreeCamera},
     {Page::Gameplay, "Swimsuits", "Needs a DOAXBV disc, chosen in the launcher.", "swimsuits", nullptr,
@@ -105,6 +103,8 @@ const RecompPcSetting recomp_pc_settings[] = {
     {Page::Hud, "Skill Info", "Sparring: the last move's kind and priority.", "skillInfo", "RECOMP_SKILL_INFO",
         CHOICES(OffOn), 0, false, false, true, Apply::FrameData},
 #endif
+    {Page::Controllers, "Keyboard Plays", "The player the keyboard controls.", "keyboardPort", "RECOMP_KEYBOARD_PORT",
+        CHOICES(Players), 0, false, false, true, Apply::KeyboardPort},
 };
 const std::size_t recomp_pc_setting_count = std::size(recomp_pc_settings);
 

@@ -768,6 +768,7 @@ if(RECOMP_PROGRAM_DIR)
         hud_text.c
         hud_text_doa3.c
         menu_quit.c
+        menu_settings.c
         menu_categories.c
         vs_cpu.c
         cpu_costume.c
@@ -1086,6 +1087,9 @@ add_executable(recomp_menu_quit_test menu_quit.c menu_categories.c quit_icon.c q
 if(NOT MSVC)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
 endif()
+add_executable(recomp_menu_settings_test menu_settings.c d3d_texture_model.c menu_settings_test.c)
+add_executable(recomp_menu_settings_jp_test menu_settings.c d3d_texture_model.c menu_settings_test.c)
+target_compile_definitions(recomp_menu_settings_jp_test PRIVATE RECOMP_DOA3_JP_BINDINGS)
 add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
 # The selects: Versus against the CPU, random CPU costumes (Japan and USA
 # calling conventions), Stage Select's Random default and remembered picks.
@@ -1163,6 +1167,8 @@ add_test(NAME recomp-runtime-free-camera-photo COMMAND recomp_free_camera_photo_
 add_test(NAME recomp-runtime-costume-teams COMMAND recomp_costume_teams_test)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
+add_test(NAME recomp-runtime-menu-settings COMMAND recomp_menu_settings_test)
+add_test(NAME recomp-runtime-menu-settings-jp COMMAND recomp_menu_settings_jp_test)
 add_executable(recomp_menu_categories_test menu_categories.c menu_categories_test.c)
 add_test(NAME recomp-runtime-menu-categories COMMAND recomp_menu_categories_test)
 add_test(NAME recomp-runtime-overlay-text COMMAND recomp_overlay_text_test)

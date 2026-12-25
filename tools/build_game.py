@@ -43,20 +43,20 @@ VERSIONS = {
     "469cb086048020d04fbc45b05fd5c470b479f06013d77d736c0ea11df5de85df": dict(
         name="Japan 3.1", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, suffix="-jp",
         movies=19,
-        program="8483d12fea25510bbfb9a4b0175c2fa01e39a89a451994fad71b6efa401d82d2", ebp=0),
+        program="c000937f1517b460065762ab801555f4ea912dac2da6170d598c60188db66d9a", ebp=0),
     "e523dd15d0765899a43a1824c023e0219d129e9a8b41e8213e4e645755d2bfa3": dict(
         name="USA 3.0", recipe="doa3", forwards="program_forwards.c", jp=False, eur=False, suffix="",
         movies=18,
-        program="17cfedf80ca1ec8a82e94ebc28d11d09cbb7b4c8eebdcc518f4cfb34d54c367c", ebp=0),
+        program="a97e8149c45c0e94991c3b16278b0a00f1adc3ecc4403cd7a828f1ed2ad9eaba", ebp=0),
     "2d1b63b072fdefcd97174afeb28a111ce9443633f3f2a12122a8dea3fca037ab": dict(
         name="Europe 3.2", recipe="doa3-eur", forwards="program_forwards_eur.c", jp=True, eur=True,
         suffix="-eur", movies=19,
-        program="e31e67b9b4fd39b928f059d7700a852806a2d254b7eedee28edcc341ac85457a", ebp=0),
+        program="969dabb195e839e1c908e73dd00fa459ea93202149b264fe37e16ef243a2b32d", ebp=0),
     # DOA3++ is a mod of the Japan XBE with the same layout, saving under its own title ID.
     "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60": dict(
         name="DOA3++ 1.49", recipe="doa3-jp", forwards="program_forwards_jp.c", jp=True, eur=False, pp=True,
         suffix="-pp", title="54430000", movies=19,
-        program="bfd922ceb70c45f59493a659dec4279f55cb3e79c7783adda572b2606ca8ff8f", ebp=0),
+        program="abc4d2b5a83c02796d2a595edaa686afd5852f3296a675605e37193730dee3d2", ebp=0),
 }
 # Core files every full DOA3 disc holds beside its .sfd movies and .aix audio.
 REQUIRED_DISC_FILES = ("loadfile.afs", "bgm.afs", "voice.afs", "dsstdfx.bin")

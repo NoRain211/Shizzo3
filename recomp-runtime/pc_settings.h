@@ -11,7 +11,7 @@
 
    To add a setting, add a line to the table in pc_settings.cpp. */
 
-enum class RecompPcPage { Video, Sound, Gameplay, Hud, Count };
+enum class RecompPcPage { Display, Graphics, Audio, Gameplay, Hud, Controllers, Count };
 
 /* How a change takes effect in the running game; NextStart when it cannot. */
 enum class RecompPcApply {
