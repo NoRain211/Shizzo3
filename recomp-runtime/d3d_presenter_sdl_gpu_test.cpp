@@ -645,6 +645,8 @@ static bool testClose()
     SDL_Event event{};
     event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 12.0f;
+    event.button.y = 34.0f;
     SDL_PushEvent(&event);
     event.type = SDL_EVENT_MOUSE_BUTTON_UP;
     SDL_PushEvent(&event);
@@ -654,8 +656,10 @@ static bool testClose()
 
     RecompD3dPresenterError error = tick(presenter, 1);
     bool passed = expect("close status", error, RECOMP_D3D_PRESENTER_CLOSED);
-    if (!recomp_input_keyboard_take_click() || recomp_input_keyboard_take_click()) {
-        std::fprintf(stderr, "FAIL: a short click must count once\n");
+    float x = 0.0f, y = 0.0f;
+    if (!recomp_input_keyboard_take_click(&x, &y) || x != 12.0f || y != 34.0f ||
+        recomp_input_keyboard_take_click(&x, &y)) {
+        std::fprintf(stderr, "FAIL: a short click must count once, where it was pressed\n");
         passed = false;
     }
 

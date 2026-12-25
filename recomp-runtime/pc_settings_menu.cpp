@@ -281,12 +281,15 @@ void leavePage()
 
 /* The pointer in the page's space: the picture sits centered in the window
    at its own shape. The page's 720 units span the picture's 4:3 center, or
-   its whole width with RECOMP_D3D_HUD_STRETCH. */
-bool pointer(float *x, float *y)
+   its whole width with RECOMP_D3D_HUD_STRETCH. A click counts where it was
+   pressed; the pointer may have moved on since. */
+bool pointer(float *x, float *y, bool *clicked)
 {
-    float px, py, width, height;
+    float px, py, width, height, clickX, clickY;
+    *clicked = recomp_input_keyboard_take_click(&clickX, &clickY);
     unsigned w = 4u, h = 3u;
     if (!recomp_input_host_pointer(&px, &py, &width, &height)) return false;
+    if (*clicked) { px = clickX; py = clickY; }
     if (!recomp_widescreen(&w, &h)) { w = 4u; h = 3u; }
     const float aspect = static_cast<float>(w) / static_cast<float>(h);
     const float shownWidth = std::min(width, height * aspect), shownHeight = shownWidth / aspect;
@@ -299,8 +302,8 @@ bool pointer(float *x, float *y)
 void mouse()
 {
     float x, y;
-    const bool clicked = recomp_input_keyboard_take_click();
-    if (!pointer(&x, &y)) return;
+    bool clicked;
+    if (!pointer(&x, &y, &clicked)) return;
     const bool first = menu.mouseX < 0.0f, moved = std::fabs(x - menu.mouseX) + std::fabs(y - menu.mouseY) > 1.0f;
     const bool click = clicked && !first; // one from before the page opened is not for it
     if (moved) { menu.mouseX = std::max(x, 0.0f); menu.mouseY = y; }

@@ -18,6 +18,7 @@ static uint8_t held[RECOMP_INPUT_KEY_COUNT], pending[RECOMP_INPUT_KEY_COUNT];
 static char text[64];
 static size_t text_size;
 static bool clicked;
+static float click_x, click_y;
 
 void recomp_input_keyboard_event(uint32_t key, bool down)
 {
@@ -65,17 +66,21 @@ size_t recomp_input_keyboard_take_text(char *out, size_t capacity)
     return size;
 }
 
-void recomp_input_keyboard_click(void)
+void recomp_input_keyboard_click(float x, float y)
 {
     AcquireSRWLockExclusive(&lock);
     clicked = true;
+    click_x = x;
+    click_y = y;
     ReleaseSRWLockExclusive(&lock);
 }
 
-bool recomp_input_keyboard_take_click(void)
+bool recomp_input_keyboard_take_click(float *x, float *y)
 {
     AcquireSRWLockExclusive(&lock);
     const bool click = clicked;
+    *x = click_x;
+    *y = click_y;
     clicked = false;
     ReleaseSRWLockExclusive(&lock);
     return click;
