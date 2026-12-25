@@ -141,6 +141,16 @@ sectors (`partition0` and `partition*.raw`) in its own
 `.recomp-storage/netplay` folder, which is wiped when the session starts,
 so both sides format alike. The cached archives stay shared.
 
+## The disc's files
+
+The game opens every entry of the disc's root at boot and keeps each file's
+size in guest RAM. Two things made those differ, and both desynced at frame
+30: Windows keeps a `UserMusic` folder beside the disc's files and Linux and
+macOS do not, and a build without Movies holds shorter movies than one with
+them. The listing now hides that folder and names that start with a dot, and
+a session cuts every movie to the size a build without Movies uses
+(`movie_is_cut` in `kernel_file.c`).
+
 ## Screen shape
 
 `RECOMP_D3D_WIDESCREEN` reaches the guest: it sets the video flags the

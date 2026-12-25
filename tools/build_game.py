@@ -60,8 +60,8 @@ VERSIONS = {
 }
 # Core files every full DOA3 disc holds beside its .sfd movies and .aix audio.
 REQUIRED_DISC_FILES = ("loadfile.afs", "bgm.afs", "voice.afs", "dsstdfx.bin")
-# A movie cut to its stream and audio header sectors holds no picture, so the
-# game's player ends it at once. A missing movie file stalls the game instead.
+# A movie cut to this size holds no picture. The runtime ends the stream there
+# (kernel_file.c), so the game skips it. A missing movie file stalls the game instead.
 MOVIE_STUB = 0x2000
 # Mod costume packs, fetched from their authors' MediaFire links at build time;
 # the repository ships none, since each costume is the game's own model edited.
