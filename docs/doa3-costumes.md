@@ -148,7 +148,7 @@ as its own save folder holds just the title save.
 
 ## The port's pages
 
-`costume_pages_adapter.c` replaces five functions, keyed by their USA
+`costume_pages_adapter.c` replaces six functions, keyed by their USA
 addresses (the Japan build maps its own to them in `program_forwards_jp.c`):
 
 - **The scan** stores up to 64 complete costumes per character in host
@@ -167,6 +167,7 @@ addresses (the Japan build maps its own to them in `program_forwards_jp.c`):
   slots `0xf8 + player × 2` and `+1`, and hands those IDs to the loader, so
   `afs_load` is unchanged. Large files go above the game's memory ("Size
   limits").
+- **The row lock** decides which rows a mirror match closes (below).
 
 The cursor row stays an absolute signed byte, so the game's row-to-ID and
 confirm code is unchanged.

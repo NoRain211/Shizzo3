@@ -64,6 +64,8 @@ bool costume_tables_get(const CostumeTables *tables, unsigned prefix, unsigned i
 /* NULL when the game's tables can hold the model a costume's .xpr describes,
    or what is wrong with it. bytes holds the file as read, unregistered. */
 const char *costume_xpr_problem(const uint8_t *bytes, uint32_t size);
+/* The same for its .cat: the game follows the four section offsets unchecked. */
+const char *costume_cat_problem(const uint8_t *bytes, uint32_t size);
 /* The game's D3DResource_Register keeps 26 bits of a resource's address. For
    a registered .xpr held above the game's 64 MiB, adds the offset it cut from
    every vertex buffer and texture, and returns how many there are. */

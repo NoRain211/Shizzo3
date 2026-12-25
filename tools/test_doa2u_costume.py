@@ -482,6 +482,12 @@ class JointTest(CostumeCase):
         self.assertPoints([costume._turn(costume.DOA3_AXES[6], p) for p in points_of(xpr, 0)],
                           [(0, -0.75, 0), (0, -0.375, 0), (0.0625, 0, 0)])
 
+    def test_a_joint_may_not_share_its_bone_with_an_object_listed_first(self):
+        joint = build_joint(1, 7, 6, [(16, (0.0, -0.5, 0.0), [0])], SKELETON[7])
+        cat = build_doa2u_cat([(1, 7, 0), (1, 7, 1)], joints=[joint])
+        with self.assertRaisesRegex(costume.CostumeError, "shares its bone"):
+            self.convert([mesh(TRIANGLE)] * 2, cat)
+
     def test_the_wrist_uses_the_forearms_second_half(self):
         joints = [build_joint(1, 5, 24, [(16, (0.25, 0.0, 0.0), [0])], (0.25, 0.0, 0.0))]
         _, cat = self.convert([mesh(TRIANGLE)] * 2, build_doa2u_cat([(1, 5, 0)], joints=joints))

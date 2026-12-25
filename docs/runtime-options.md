@@ -147,22 +147,8 @@ from a new place; finds a task that waits forever).
 `RECOMP_MUSIC_SHUFFLE` belong to DOAXBV's custom soundtrack, which DOA3
 does not have.
 
-`RECOMP_PART_BONE_LOG=1` logs the object/bone pairing at the per-part draw
-(`docs/doa2u-costumes.md`); `RECOMP_PART_BONE_START=<swap>` starts it at that
-present. The DOA2U port has the log option.
-
-`RECOMP_COSTUME_PROBE=1` checks every fighter-part draw (USA only): it logs the
-index and vertex addresses, the index range, how many named vertices hold
-garbage, the first eight indices, the world translation, and the address of any
-index of 8192 or more, which was overwritten after load. It also logs every
-draw that reads the costume-select buffer (`in-bank=1`), where the fight reads
-that costume too, and parts whose matrix matches no bone when their vertices
-are character-local. Each distinct draw is logged once per 600 presents. Pair
-an address with `RECOMP_WATCH` (a physical address: drop the `0x8`
-cached-alias bit) to name the writer (`docs/doa2u-costumes.md`).
-
 `RECOMP_FORCE_COSTUME=<P1>[,<P2>[,<P1's partner>[,<P2's partner>]]]` puts
-those costumes on at every offline battle start, whatever was picked. `kas17` is a
+those costumes on at every offline battle start, whatever was picked (USA and Japan). `kas17` is a
 save costume by its file name and `kas@3` the disc's costume 3; an empty
 entry keeps the pick. The character changes with the costume.
 

@@ -54,7 +54,7 @@ static struct {
     uint32_t show_until;    /* fought count; frames past it are not sent to the GPU */
     uint16_t life;
     float standing;         /* bone height span while standing */
-    uint32_t draws, fight_draws, present_draws, empty_presents;
+    uint32_t fight_draws, present_draws, empty_presents;
     uint32_t bad_index, foreign_vertices, unknown_part, garbage, far_vertices, dropped, faults;
     float farthest;
     uint32_t farthest_part;
@@ -253,7 +253,7 @@ void recomp_costume_check_draw(uint32_t swap, uint32_t count, uint32_t index_dat
         next_present(&costume);
         check.started = true;
     }
-    if (!check.last_fighting) return;
+    if (check.done || !check.last_fighting) return;
 
     const uint32_t base = physical(costume.xpr), index_at = physical(index_data) - base;
     const uint32_t vertex_at = physical(vertex_data) - base;
@@ -282,7 +282,7 @@ void recomp_costume_check_draw(uint32_t swap, uint32_t count, uint32_t index_dat
         if (vertices == 0u || buffer == 0u) continue;
         if (physical(*recomp_memory_u32(buffer + 4u)) - base == vertex_at) limit = vertices;
     }
-    if (limit == 0u || vertex_at >= costume.total_size) {
+    if (limit == 0u || vertex_at >= costume.total_size || limit > (costume.total_size - vertex_at) / stride) {
         ++check.foreign_vertices;
         fault("foreign-vertices", part, index_data, vertex_data, count, 0u, limit, nowhere, 0.0f);
         return;

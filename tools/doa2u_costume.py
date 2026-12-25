@@ -1191,7 +1191,7 @@ def convert_costume(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) ->
         if is_doa3_cat(cat):
             raise CostumeError("the costume is already a DOA3 one")
         return _convert(decrypt_xpr(xpr), cat, bytes(base_xpr), _plain_doa3_cat(base_cat))
-    except (struct.error, LookupError, ValueError) as error:
+    except (struct.error, LookupError, ValueError, ArithmeticError) as error:
         raise CostumeError(f"malformed costume: {error}") from error
 
 
@@ -1303,6 +1303,9 @@ def _convert(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) -> tuple[
     kept = {obj for lead in leads for obj in lead.values()}
     for obj in {obj for lead in kept for obj in pieces[lead]} - kept:
         pieces[obj] = []
+
+    if any(not pieces[obj] for obj in joint_positions):
+        raise CostumeError("a joint's object shares its bone with another one")
 
     colours = _colours(objects, lists,
                        _base_skin(base_cat, base_objects, base_lists.get(0xFE, [0, 0])[1]))

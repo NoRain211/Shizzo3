@@ -169,10 +169,6 @@
   ],
   "byte_literal_exceptions": [
     {
-      "sha256": "bc37fdac71226f5691f387f3b098a3cc9269f7e125396baf78267d4f9e7b1066",
-      "reason": "The four-byte LNK block tag that tools/doa2u_costume.py checks, written into a synthetic cat by test_doa2u_costume.py's face-animation test."
-    },
-    {
       "sha256": "3f3cf4397ee73087e6acbff0799e127fc2a50e34a86653a4791ad717776190a6",
       "reason": "Synthetic ADX header (encoding 3, 18-byte frames, 4 bits, stereo, cutoff 500 Hz, 40 samples, the public (c)CRI signature) in adx_decoder_test.c, copied from DOA2U's public source; field layout from public ADX documentation, not retail bytes."
     },

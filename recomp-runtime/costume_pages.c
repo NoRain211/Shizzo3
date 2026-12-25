@@ -153,6 +153,21 @@ const char *costume_xpr_problem(const uint8_t *bytes, uint32_t size)
     return NULL;
 }
 
+const char *costume_cat_problem(const uint8_t *bytes, uint32_t size)
+{
+    enum { HEADER = 0x14 };
+    if (size < HEADER) return "has a .cat that is cut short";
+    /* The offsets as the game decodes them (USA 0x46b40): a disc file hides
+       them with a key from word 0. All but the first may be 0, for none. */
+    uint32_t key = get32(bytes + 4u) == HEADER ? 0u : get32(bytes) >> 5;
+    for (uint32_t i = 0u; i < 4u; ++i, key = key * 5u / 7u) {
+        const uint32_t offset = get32(bytes + 4u + 4u * i) ^ key;
+        if (i == 0u ? offset != HEADER : offset != 0u && (offset < HEADER || offset >= size))
+            return "has a .cat that is damaged or another game's";
+    }
+    return NULL;
+}
+
 unsigned costume_xpr_raise(uint8_t *bytes, uint32_t header_size, uint32_t offset)
 {
     uint32_t at = 0xcu, type = 0u, model = 0u, record;

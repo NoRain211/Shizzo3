@@ -99,6 +99,24 @@ static void check_models(void)
     put(0u, 0u);
     check(problem_is(size, "is not an XPR0 file"), "another file is refused");
 
+    make_xpr(2u, 1u, &resources);
+    check(problem_is(0u, "is not an XPR0 file"), "an empty file is refused");
+    put(8u, 0x20u);
+    check(problem_is(get(4u), "is cut short"), "a header without a model block is refused");
+
+    uint8_t cat[0x40] = {1};
+    uint32_t offsets[4] = {0x14u, 0x20u, 0u, 0x30u};
+    memcpy(cat + 4, offsets, sizeof offsets);
+    check(costume_cat_problem(cat, sizeof cat) == NULL, "a .cat with plain offsets loads, one of them absent");
+    check(costume_cat_problem(cat, 0x30u) != NULL && costume_cat_problem(cat, 0u) != NULL, "a cut .cat is refused");
+    const uint32_t word = 0x00012340u;
+    memcpy(cat, &word, sizeof word);
+    for (uint32_t i = 0u, key = word >> 5; i < 4u; ++i, key = key * 5u / 7u) offsets[i] ^= key;
+    memcpy(cat + 4, offsets, sizeof offsets);
+    check(costume_cat_problem(cat, sizeof cat) == NULL, "a .cat with hidden offsets loads");
+    cat[4] ^= 1u;
+    check(costume_cat_problem(cat, sizeof cat) != NULL, "a .cat whose offsets make no sense is refused");
+
     /* What the game's registration leaves of a block at 0x85000000: the low
        26 bits. The raise puts bit 26 back on both buffers and the texture. */
     make_xpr(2u, 1u, &resources);

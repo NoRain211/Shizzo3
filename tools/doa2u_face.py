@@ -342,7 +342,7 @@ def build_face_section(cat, base_cat, layout) -> tuple[bytes, list[str]]:
                 raise FaceError("%s: a pose names a shape that is not there" % name)
             if table is not None and table < 2 and len(used) > FACE_SHAPES:
                 raise FaceError("%s: %d shapes, DOA3 mixes %d" % (name, len(used), FACE_SHAPES))
-            if not used:
+            if not used or not shapes.vertices:
                 continue
             move, turn = layout.move[bone], layout.turns[bone]
             entries[entry] = _entry(
@@ -378,5 +378,5 @@ def convert_face_section(cat, xpr, base_cat, base_xpr, layout) -> bytes:
     """
     section, missing = build_face_section(cat, base_cat, layout)
     for line in missing:
-        log.warning("face: %s", line)
+        log.info("face: %s", line)
     return section
