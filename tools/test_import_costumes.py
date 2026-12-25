@@ -191,7 +191,7 @@ class RecordTests(ImporterTest):
 
 class FailureTests(ImporterTest):
     def test_a_failed_write_leaves_no_half_costume(self):
-        write = mock.Mock(side_effect=[None, OSError("disk full")], wraps=ic._write_temp)
+        write = mock.Mock(side_effect=[mock.DEFAULT, OSError("disk full")], wraps=ic._write_temp)
         with mock.patch.object(ic, "_write_temp", write), self.assertRaises(OSError):
             ic.write_costume_pair(self.saves, "kas50", b"xpr", b"cat")
         self.assertEqual(contents(self.saves), {})
@@ -224,10 +224,10 @@ class FailureTests(ImporterTest):
         self.assertEqual(contents(self.saves), old)
 
     def test_a_brief_lock_does_not_stop_an_install(self):
-        replace = mock.Mock(side_effect=[PermissionError("scanned"), None, None])
+        replace = mock.Mock(side_effect=[PermissionError("scanned"), mock.DEFAULT, mock.DEFAULT], wraps=os.replace)
         with mock.patch.object(ic.os, "replace", replace), mock.patch.object(ic.time, "sleep"):
             ic.write_costume_pair(self.saves, "kas50", b"xpr", b"cat")
-        self.assertEqual(replace.call_count, 3)
+        self.assertEqual(contents(self.saves), {"kas50.xpr": b"xpr", "kas50.cat": b"cat"})
 
     def test_a_run_killed_between_the_renames_is_undone(self):
         # An update: the new .xpr is in place, the new .cat is not.
@@ -265,6 +265,38 @@ class FailureTests(ImporterTest):
             killed_install(killed)
             self.assertEqual(self.remove(), removed)
             self.assertEqual(contents(self.saves), {})
+
+    def test_an_edit_made_after_a_killed_run_is_left_alone(self):
+        write = ic.write_costume_pair
+
+        def before(*_costume):
+            raise KeyboardInterrupt
+
+        def after(*costume):
+            write(*costume)
+            raise KeyboardInterrupt
+
+        for killed, installed in ((before, True), (after, True), (after, False)):
+            with self.subTest(killed=killed.__name__, installed=installed):
+                if installed:
+                    self.install("kas00")
+                with mock.patch.object(ic, "write_costume_pair", killed), self.assertRaises(KeyboardInterrupt):
+                    self.install("kas00", version=b"v2")
+                (self.saves / "kas50.xpr").write_bytes(b"my edit")
+                self.assertEqual(self.install("kas00", version=b"v2"),
+                                 {"skipped": ["kas00 -> kas50, edited by the player"]})
+                self.assertEqual(self.remove(), {"left alone": ["kas00 -> kas50, edited by the player"]})
+                self.assertEqual((self.saves / "kas50.xpr").read_bytes(), b"my edit")
+                for kind in ("xpr", "cat"):
+                    (self.saves / f"kas50.{kind}").unlink()
+
+    def test_a_killed_update_goes_on_from_the_old_costume(self):
+        self.install("kas00")
+        with mock.patch.object(ic, "write_costume_pair", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.install("kas00", version=b"v2")
+        self.assertEqual(self.install("kas00", version=b"v2"), {"updated": ["kas00 -> kas50"]})
+        self.assertEqual((self.saves / "kas50.xpr").read_bytes(), b"v2: kas00 on base kas")
 
     def test_one_failing_costume_does_not_stop_the_rest(self):
         self.assertEqual(self.install("bas00", "kas00"),
