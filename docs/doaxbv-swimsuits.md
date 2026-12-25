@@ -25,9 +25,9 @@ _Dead or Alive Xtreme Beach Volleyball_ disc.
    _xtreme_, _doax_ or _beach_ in its name) or the extracted folder in
    DOA3's `private/` folder. A `doaxbv-re` checkout next to this one
    (`..\doaxbv-re`) is found too, with nothing to copy. Otherwise:
-   - **Windows:** drop the `.iso`, the folder or its `datahdd.afs` on the
-     launcher window, or open **Gameplay** > **DOAXBV Disc** and choose it;
-   - **macOS:** **Choose DOAXBV disc...** in the launcher;
+   - **Windows and Linux:** drop the `.iso`, the folder or its `datahdd.afs` on
+     the launcher window, or open **Gameplay** > **DOAXBV Disc** and choose it;
+   - **macOS:** open **Gameplay** > **DOAXBV Disc** and choose it;
    - **any platform:** write its path on the first line of
      `private/doaxbv-path.txt`, or set `RECOMP_DOAXBV_DISC`.
 

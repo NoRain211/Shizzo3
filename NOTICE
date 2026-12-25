@@ -38,3 +38,7 @@ runner. shaderc is licensed under the Apache License 2.0 (Copyright 2015 The
 Shaderc Authors; https://github.com/google/shaderc). LWJGL is licensed under
 the BSD 3-Clause License (Copyright (c) 2012-present Lightweight Java Game
 Library; https://www.lwjgl.org/license).
+
+Dear ImGui v1.91.9 (ocornut/imgui, MIT License, Copyright (c) 2014-2025 Omar
+Cornut) draws the runtime's overlays and the Linux launcher's interface. The
+build fetches it; its LICENSE.txt remains in the fetched source.

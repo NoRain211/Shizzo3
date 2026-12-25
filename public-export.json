@@ -215,8 +215,8 @@
     },
     {
       "path": "tools/launcher-background.png",
-      "sha256": "2df2429f1b9d3c7607dcf8d9ec1aefadf379f1baad06abd64d3eee8d8447b38b",
-      "reason": "The same backdrop at 640x400 for the SDL launcher, which loads PNG but not JPEG. Update the hash with the file."
+      "sha256": "7f697b5dfa341a679c83449071b0b8e4b9960b3f9ebf815d00a6116008840136",
+      "reason": "The same backdrop at 960x540 for the SDL launcher, which loads PNG but not JPEG. Update the hash with the file."
     }
   ]
 }

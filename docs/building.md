@@ -32,8 +32,9 @@ is never updated.
 ## Build from the launcher
 
 `./launcher.sh` opens on its Game page. Choose
-your disc with Disc ISO (an image) or Disc Folder (an extracted disc), or drop
-either on the window, set Movies, and choose Build. The page shows the build's
+your disc with **DOA3 Disc** (an `.iso` image, or `default.xbe` in an extracted
+disc), or drop an `.iso`, extracted folder, or `default.xbe` on the window, set
+Movies, and choose Build. The page shows the build's
 latest line and keeps the full output in `private/build.log`; leaving while it
 runs asks twice, then stops it. When it finishes, choose Start Game on the same
 page.
