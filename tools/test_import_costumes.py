@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import contextlib
+import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -221,7 +223,7 @@ class FailureTests(ImporterTest):
         # The undo fails as well: the next run finds what it needs to finish it.
         with self._fail_replace([False, True]), self.assertRaises(OSError):
             ic.write_costume_pair(self.saves, "kas50", b"new", b"new cat")
-        ic._cleanup_stale_temps(self.saves)
+        ic._undo_half_pair(self.saves, "kas50", hashlib.sha256(b"new").hexdigest())
         self.assertEqual(contents(self.saves), old)
 
     def test_a_brief_lock_does_not_stop_an_install(self):
@@ -230,74 +232,45 @@ class FailureTests(ImporterTest):
             ic.write_costume_pair(self.saves, "kas50", b"xpr", b"cat")
         self.assertEqual(contents(self.saves), {"kas50.xpr": b"xpr", "kas50.cat": b"cat"})
 
-    def test_a_run_killed_between_the_renames_is_undone(self):
-        # An update: the new .xpr is in place, the new .cat is not.
-        write_pair(self.saves, "kas50", xpr=b"new", cat=b"old cat")
-        (self.saves / "kas50.xpr.bak.tmp").write_bytes(b"old")
-        (self.saves / "kas50.cat.tmp").write_bytes(b"new cat")
-        # An install at the same point, and one that had renamed nothing.
-        (self.saves / "kas51.xpr").write_bytes(b"new")
-        (self.saves / "kas51.cat.tmp").write_bytes(b"new cat")
-        write_pair(self.saves, "kas52", xpr=b"old", cat=b"old cat")
-        for part in ("xpr", "xpr.bak", "cat"):
-            (self.saves / f"kas52.{part}.tmp").write_bytes(b"half")
-        ic._cleanup_stale_temps(self.saves)
-        self.assertEqual(contents(self.saves), {
-            "kas50.xpr": b"old", "kas50.cat": b"old cat", "kas52.xpr": b"old", "kas52.cat": b"old cat"})
+    def killed_install(self, rename: int) -> None:
+        """An install that ends just before one of its renames: the record, the .xpr, the .cat, the record."""
+        real, calls = os.replace, itertools.count(1)
 
-    def test_a_run_killed_while_it_writes_leaves_no_unknown_costume(self):
-        write = ic.write_costume_pair
-
-        def before(*_costume):
-            raise KeyboardInterrupt
-
-        def after(*costume):
-            write(*costume)
-            raise KeyboardInterrupt
-
-        def killed_install(killed):
-            with mock.patch.object(ic, "write_costume_pair", killed), self.assertRaises(KeyboardInterrupt):
-                self.install("kas00")
-
-        for killed, rerun, removed in ((before, "installed", {}), (after, "updated", {"removed": ["kas00 -> kas50"]})):
-            killed_install(killed)
-            self.assertEqual(self.install("kas00"), {rerun: ["kas00 -> kas50"]})
-            self.remove()
-            killed_install(killed)
-            self.assertEqual(self.remove(), removed)
-            self.assertEqual(contents(self.saves), {})
-
-    def test_an_edit_made_after_a_killed_run_is_left_alone(self):
-        write = ic.write_costume_pair
-
-        def before(*_costume):
-            raise KeyboardInterrupt
-
-        def after(*costume):
-            write(*costume)
-            raise KeyboardInterrupt
-
-        for killed, installed in ((before, True), (after, True), (after, False)):
-            with self.subTest(killed=killed.__name__, installed=installed):
-                if installed:
-                    self.install("kas00")
-                with mock.patch.object(ic, "write_costume_pair", killed), self.assertRaises(KeyboardInterrupt):
-                    self.install("kas00", version=b"v2")
-                (self.saves / "kas50.xpr").write_bytes(b"my edit")
-                self.assertEqual(self.install("kas00", version=b"v2"),
-                                 {"skipped": ["kas00 -> kas50, edited by the player"]})
-                self.assertEqual(self.remove(), {"left alone": ["kas00 -> kas50, edited by the player"]})
-                self.assertEqual((self.saves / "kas50.xpr").read_bytes(), b"my edit")
-                for kind in ("xpr", "cat"):
-                    (self.saves / f"kas50.{kind}").unlink()
-
-    def test_a_killed_update_goes_on_from_the_old_costume(self):
-        self.install("kas00")
-        with mock.patch.object(ic, "write_costume_pair", side_effect=KeyboardInterrupt), \
+        def replace(source, target):
+            if next(calls) == rename:
+                raise KeyboardInterrupt
+            return real(source, target)
+        with mock.patch.object(ic.os, "replace", replace), mock.patch.object(ic, "_undo_half_pair"), \
                 self.assertRaises(KeyboardInterrupt):
             self.install("kas00", version=b"v2")
-        self.assertEqual(self.install("kas00", version=b"v2"), {"updated": ["kas00 -> kas50"]})
-        self.assertEqual((self.saves / "kas50.xpr").read_bytes(), b"v2: kas00 on base kas")
+
+    def test_the_next_run_settles_a_killed_one_and_keeps_the_players_edit(self):
+        xpr, cat = self.saves / "kas50.xpr", self.saves / "kas50.cat"
+        for update, rename in itertools.product((False, True), range(1, 5)):
+            for edit, run in itertools.product((None, xpr, cat), ("install", "remove")):
+                with self.subTest(update=update, rename=rename, edit=edit and edit.suffix, run=run):
+                    for path in self.saves.iterdir():
+                        path.unlink()
+                    if update:
+                        self.install("kas00")
+                    self.killed_install(rename)
+                    if edit:
+                        if not edit.is_file():
+                            continue
+                        edit.write_bytes(b"my edit")
+                    outcomes = self.install("kas00", version=b"v2") if run == "install" else self.remove()
+                    if edit:
+                        self.assertEqual(outcomes, {"skipped" if run == "install" else "left alone":
+                                                    ["kas00 -> kas50, edited by the player"]})
+                        self.assertEqual(edit.read_bytes(), b"my edit")
+                    elif run == "install":
+                        written = update or rename == 4
+                        self.assertEqual(outcomes, {"updated" if written else "installed": ["kas00 -> kas50"]})
+                        self.assertEqual((xpr.read_bytes(), cat.read_bytes()),
+                                         (b"v2: kas00 on base kas", b"v2: cat of kas00"))
+                    else:
+                        self.assertFalse(xpr.exists() or cat.exists())
+                    self.assertEqual(list(self.saves.glob("kas50.*.tmp")), [])
 
     def test_one_failing_costume_does_not_stop_the_rest(self):
         self.assertEqual(self.install("bas00", "kas00"),
