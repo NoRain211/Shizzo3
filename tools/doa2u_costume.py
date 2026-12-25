@@ -37,8 +37,6 @@ OBJECT_TABLE = MDL_OFFSET + 0x14
 VERTEX_SIZE = 0x20
 BANK_TOTAL_WORD = 0x04
 BANK_HEADER_WORD = 0x08
-#: DOA3 reads a costume .xpr into a 2 MiB buffer.
-COSTUME_SELECT_LIMIT = 0x200000
 RESOURCE_KIND = 0x70000
 TEXTURE_KIND = 0x40000
 DATA_ALIGN = 0x80
@@ -48,6 +46,9 @@ HEADER_ALIGN = 0x800
 MAX_OBJECTS = 127
 #: DOA3's joint table holds 16 records a fighter (FUN_0004f4b9).
 MAX_JOINTS = 16
+#: Texture stages a DOA3 material may name: the game clears the one after the
+#: last (FUN_00157700), and the device has four.
+MAX_STAGES = 3
 #: Stage texture number for "no texture".
 NO_TEXTURE = 0x888
 
@@ -603,11 +604,11 @@ def _parent_weight(obj: Object, vertex: int) -> int:
     return min(16, max(0, math.floor(16 * (1 - own) + 0.5)))
 
 
-def _seam_offset(child: Object, parent: Object) -> Vec:
-    """A weighted object's offset when neither costume has that joint.
+def _seam_offset(child: Object, parent: Object) -> Vec | None:
+    """The offset of a weighted object, whose joint has no rows to give it.
 
     The object's vertices that follow only the parent lie on the parent mesh's
-    edge, so the most common difference between the two is the offset.
+    edge, so the difference that most of them share is the offset.
     """
     ring = [child.position(v) for v in range(child.vertex_count) if _parent_weight(child, v) == 16]
     mesh = {parent.position(v) for v in range(parent.vertex_count)}
@@ -616,9 +617,15 @@ def _seam_offset(child: Object, parent: Object) -> Vec:
         for other in mesh:
             gap = _add(other, point, -1)
             votes.setdefault(tuple(round(value * 2000) for value in gap), []).append(gap)
-    if not votes:
-        raise CostumeError(f"weighted object {child.index} has no edge on its parent bone")
-    return tuple(statistics.median(axis) for axis in zip(*max(votes.values(), key=len)))
+    best = max(votes.values(), key=len, default=[])
+    if 2 * len(best) <= len(ring):
+        return None
+    return tuple(statistics.median(axis) for axis in zip(*best))
+
+
+#: Joints this close are at one place: skeletons differ by 19 mm or more, and a
+#: costume's own rows can be off by 2 mm.
+SAME_JOINT = 0.005
 
 
 class _Skeleton:
@@ -634,12 +641,11 @@ class _Skeleton:
 
     def __init__(self, source: dict[int, Vec], target: dict[int, Vec]) -> None:
         self.source = dict(source)
-        #: Bone -> how far its origin moves in its parent's space.  The games
-        #: differ by 22 mm or more; a costume's own rows can be off by 2 mm.
+        #: Bone -> how far its origin moves in its parent's space.
         self.change = {}
         for bone in source.keys() & target.keys():
             change = _add(target[bone], source[bone], -1)
-            if math.hypot(*change) > 0.005:
+            if math.hypot(*change) > SAME_JOINT:
                 self.change[bone] = change
         for elbow, wrist in ((4, 5), (10, 11)):
             if elbow in self.change and wrist not in target:
@@ -733,9 +739,26 @@ def _doa2u_commands(obj: Object) -> list[tuple[bytes, int, int]]:
         _, first, triangles, _ = struct.unpack_from("<4I", material, geometry)
         if 2 * (first + triangles + 2) > len(obj.indices):
             raise CostumeError(f"object {obj.index} draws past its index list")
-        commands.append((material[cursor:cursor + size], first, triangles + 2))
+        commands.append((_fit_stages(material[cursor:cursor + size]), first, triangles + 2))
         cursor += size
     return commands
+
+
+def _fit_stages(command: bytes) -> bytes:
+    """A DOA2U command with no more texture stages than DOA3 draws.
+
+    Mode 3 shows a texture and mode 4 blends one over it by the texture's own
+    alpha, so a texture blended over itself changes nothing and can go.
+    """
+    stages = [struct.unpack_from("<4I", command, at) for at in _stages(command)]
+    if len(stages) <= MAX_STAGES:
+        return command
+    stages = [stage for number, stage in enumerate(stages)
+              if not (number and stages[number - 1] == (stage[0], stage[1], 3, stage[3]) and stage[2] == 4)]
+    if len(stages) > MAX_STAGES:
+        raise CostumeError(f"a material has {len(stages)} textures, more than DOA3's {MAX_STAGES}")
+    return command[:0x64] + struct.pack("<I", len(stages)) + command[0x68:0x70] + b"".join(
+        struct.pack("<4I", *stage) for stage in stages)
 
 
 #: DOA3's lighting word (+0x20) for DOA2U's lighting and specular bits:
@@ -1160,9 +1183,8 @@ def convert_costume(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) ->
     """Convert a DOA2U costume, encrypted or plain, to a DOA3 ``(xpr, cat)`` pair.
 
     ``base_xpr`` and ``base_cat`` are a DOA3 costume of the target character.
-    It gives the skeleton to fit and the skin's colours.  The result can be
-    larger than :data:`COSTUME_SELECT_LIMIT`; raises :class:`CostumeError` on
-    anything else that DOA3 cannot hold.
+    It gives the skeleton to fit and the skin's colours.  Raises
+    :class:`CostumeError` on anything DOA3 cannot hold.
     """
     try:
         cat = decrypt_cat(cat)
@@ -1187,6 +1209,18 @@ def _convert(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) -> tuple[
 
     source_offsets = _offsets(joints, objects, False)
     target_offsets = _offsets(_read_joints(base_cat, True), base_objects, True)
+    high_objects = {bone: obj for bone, obj in reversed(lists.high)}
+    joint_objects = {joint.obj for joint in joints}  # one stock costume lists them twice
+    weighted = [(obj, *WEIGHTED_BONES[number]) for number, obj in lists.weighted if obj not in joint_objects]
+    for obj, bone, parent in weighted:
+        if bone in source_offsets:
+            continue
+        seam = _seam_offset(objects[obj], objects[high_objects[parent]]) if parent in high_objects else None
+        target = target_offsets.get(bone)
+        if not (seam or target):
+            raise CostumeError(f"weighted object {obj} has no edge on its parent bone {parent}")
+        near = seam and target and math.dist(seam, target) <= SAME_JOINT
+        source_offsets[bone] = target if near or not seam else seam
     skeleton = _Skeleton(source_offsets, target_offsets)
     # DOA2U's 28 and 29 -> where their origin is on the forearm.
     wrists = {joint.parent: _add(ORIGIN, _joint_offset(joint, objects[joint.obj]) or ORIGIN, -1)
@@ -1212,16 +1246,8 @@ def _convert(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) -> tuple[
             raise CostumeError(f"joint {joint.bone}>{joint.parent} is not on DOA3's skeleton")
         joint.parent = BONES[joint.parent]
         fitted.append(_fit_joint(joint, objects[joint.obj], skeleton, offset))
-    high_objects = {bone: obj for bone, obj in reversed(lists.high)}
-    for number, obj in lists.weighted:
-        bone, parent = WEIGHTED_BONES[number]
-        if any(joint.obj == obj for joint in joints):  # one stock costume lists them twice
-            continue
-        offset = source_offsets.get(bone) or target_offsets.get(bone)
-        if not offset:
-            if parent not in high_objects:
-                raise CostumeError(f"weighted object {obj} has no mesh on its parent bone {parent}")
-            offset = _seam_offset(objects[obj], objects[high_objects[parent]])
+    for obj, bone, parent in weighted:
+        offset = source_offsets[bone]
         joint = _weighted_joint(objects[obj], bone, parent, offset)
         fitted.append(_fit_joint(joint, objects[obj], skeleton, offset))
     joint_positions = {joint.obj: (joint.bone, positions) for joint, positions in fitted}
@@ -1392,8 +1418,7 @@ def main(argv: list[str] | None = None) -> int:
     name = args.as_name or args.name
     (args.out / f"{name}.xpr").write_bytes(xpr)
     (args.out / f"{name}.cat").write_bytes(cat)
-    over = " (over the costume-select buffer)" if len(xpr) > COSTUME_SELECT_LIMIT else ""
-    print(f"{name}: .xpr {len(xpr)} bytes{over}, .cat {len(cat)} bytes")
+    print(f"{name}: .xpr {len(xpr)} bytes, .cat {len(cat)} bytes")
     return 0
 
 

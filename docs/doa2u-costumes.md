@@ -211,8 +211,11 @@ Their upper arms are stretched and their forearms shortened to fit. When the
 base costume has no wrist joint, the forearm gives back what the upper arm
 gained.
 
-A joint that neither costume has is measured from the seam: a weighted object's
-fully parent-bound vertices lie on the parent's mesh.
+A weighted object has no rows to measure, so its bone length comes from the
+seam: its fully parent-bound vertices lie on the parent's mesh. When that is
+over 5 mm from the base costume's joint, the thigh or hips stretch to meet it.
+DOA4's Christie and Hayate need this, as they come through Hitomi's and Ein's
+skeletons.
 
 The eyes' bones are in the executables. They agree except for Kasumi's and
 Leifang's, whose eyes are moved by the difference (`EYE_SHIFTS`). The
@@ -225,6 +228,7 @@ converter knows these two by the size of the base costume's eyes.
 | 127 objects | `CostumeError` |
 | 16 joints | `CostumeError` |
 | 65,536 vertices in an object | `CostumeError` |
+| 3 textures in a material | a texture blended over itself is dropped, then `CostumeError` |
 | bones, joints or lists DOA3 lacks | `CostumeError` |
 | the game's 2 MiB for an `.xpr` | **not** refused; the port has [more room](doa3-costumes.md#size-limits) |
 
