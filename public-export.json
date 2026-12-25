@@ -85,6 +85,8 @@
     "tools/disc_source.py",
     "tools/xact.py",
     "tools/test_xact.py",
+    "tools/import_costumes.py",
+    "tools/test_import_costumes.py",
     "tools/import_soundtrack.py",
     "tools/test_import_soundtrack.py",
     "tools/jukebox_editor.cs",
