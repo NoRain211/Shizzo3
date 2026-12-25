@@ -573,6 +573,15 @@ class HookTest(CostumeCase):
         xpr, _ = self.convert(self.OBJECTS, build_doa2u_cat([(1, 2, 0)]))
         self.assertPoints(points_of(xpr, 1), [costume._turn(turn, p) for p in TRIANGLE])
 
+    def test_a_strand_names_an_object_only_with_its_offset(self):
+        for offset, expected in ((0, []), (0x20, [(7, 4, True)])):
+            record = bytearray(0x50)
+            record[1:3] = bytes((4, 7))
+            struct.pack_into("<I", record, 0x44, offset)
+            physics = struct.pack("<3I", 1, 12, 0xFF) + record
+            cat = build_doa2u_cat([(1, 0, 0)], physics=physics)
+            self.assertEqual(list(costume._physics_bones(cat)), expected)
+
     def test_a_converters_error_is_a_costume_error(self):
         def physics(*_):
             raise ValueError("no such strand")

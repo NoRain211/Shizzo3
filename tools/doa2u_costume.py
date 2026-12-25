@@ -1097,7 +1097,8 @@ def _physics_bones(cat: bytes) -> Iterator[tuple[int, int, bool]]:
         if at + 0x50 > len(section):
             continue
         if kind == 1:
-            yield section[at + 2], section[at + 1], True
+            if _u32(section, at + 0x44):  # without it the strand names no object, and the byte is 0
+                yield section[at + 2], section[at + 1], True
             binding = _u32(section, at + 0x4C)
             if binding and binding + 4 <= len(section):
                 tag, obj = struct.unpack_from("<2H", section, binding)
