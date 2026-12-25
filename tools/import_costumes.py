@@ -105,6 +105,9 @@ _XBE_TABLES = {
     True: {"prefixes": 0x00302C58, "select_to_prefix": 0x002FF868, "disc_costumes": 0x00301640},
 }
 
+# The disc costume each conversion is fitted to, 0 unless listed: kor00 has no face data.
+BASE_COSTUME = {"kor": 1}
+
 _SOURCE_STEM = re.compile(r"^[a-z]{3}[0-9a-f]{2}$")
 _HEX_COSTUME = re.compile(r"^[a-z]{3}[0-9a-f]{2}$")
 _TEMP_FILE = re.compile(r"^[a-z]{3}[0-9a-fA-F]{2}\.(?:xpr|cat|xpr\.bak)\.tmp$")
@@ -441,9 +444,10 @@ def load_doa3_bases(
             select_index = prefix_to_select.get(host)
             if select_index is None:
                 raise ValueError(f"DOA3 fighter {host!r} was not found in {xbe_path.name}")
+            entry = BASE_COSTUME.get(host, 0) * 25 + select_index
             cat_id, xpr_id = struct.unpack(
                 "<HH",
-                xbe_info.read(xbe_bytes, sections, addrs["disc_costumes"] + select_index * 10, 4),
+                xbe_info.read(xbe_bytes, sections, addrs["disc_costumes"] + entry * 10, 4),
             )
             if cat_id >= len(table) or xpr_id >= len(table):
                 raise ValueError(f"DOA3 base costume index out of range for {host!r}")

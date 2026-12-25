@@ -1,254 +1,259 @@
-# DOA2U costume physics
+# DOA2U costume physics, faces and hands
 
 How a Dead or Alive 2 Ultimate costume stores the motion of hair, cloth,
-ribbons and props, how Dead or Alive 3 reads the same kind of data, and what
-`tools/doa2u_physics.py` converts. Every address below was read in the
-retail executables: `DOA2.xbe` for DOA2U and `default.xbe` (USA) for DOA3.
+ribbons, faces and fingers, how Dead or Alive 3 reads the same things, and what
+the converters do:
+
+- `tools/doa2u_physics.py` writes section 1 of the DOA3 `.cat` (soft bodies).
+- `tools/doa2u_face.py` writes section 2 (face, chest and hand shapes).
+
+`tools/doa2u_costume.py` converts the model and calls both. Addresses are from
+the retail executables: `DOA2.xbe` for DOA2U and the USA `default.xbe` for DOA3.
+
+**Status.** The converted data was checked offline (see
+[How this was checked](#how-this-was-checked)). Nothing here says how it looks
+in a fight; that needs a run of the game.
 
 ## Where the data is
 
-A costume is an AFS pair `<chr><NN>.xpr` / `.cat`. The swinging parts live in
-section 1 of the `.cat`, not in section 2 and not in the `.xpr`:
+A costume is a pair of files, `.xpr` (model) and `.cat`. Header word 0 of the
+`.cat` is `0x20` for DOA2U and 1 for DOA3; words 1 to 4 are the offsets of four
+sections. DOA2U encrypts the file (`0x289de0`); DOA3 hides the offsets with a
+key made from word 0. `doa2u_costume` undoes both.
 
-| Section | Tag | Holds |
-|---|--|--|
-| 0 | (dword stream) | object, material and bone setup; DOA2U also has an `apa\0` block in it |
-| 1 | none | **the soft-body table** |
-| 2 | `apv\0` (DOA2U), `LNK\0` `0100` (DOA3) | morph sets; DOA3's block was not decoded |
-| 3 | none | bind matrices and their offset table |
-
-Section 2 is not physics. In DOA2U it carries the morph sets: the tag and the
-header shape (a set count, then one offset a set) match the body-morph section
-described for DOAXBV in doaxbv-re `docs/body-morph.md`, and the costume set
-hands it to `0x60360` (`FUN_00060360`), not to any of the code below. The
-`apa\0` block sits inside section 0 and is reached from section 0's own
-`(offset, tag)` stream as tag 5 (`FUN_0005b9f0`, `0x5b9f0`).
-
-### The header and the decrypt
-
-`DOA2.xbe` `0x289de0` decrypts a costume `.cat` in place. The seed is the
-version word XOR `0x20`; the version word becomes `0x20`; the byte count is the
-first nonzero of header words 4, 3, 2, 1 read in that order (which is the
-fourth section offset); and each following 32-bit word is XORed with
-`mt19937_next() + 0x31415926`. The stream reaches 20 bytes into the last
-section, which is why its first five words look random in the raw file.
-
-Header word 0 is `0x20` for DOA2U and `1` for DOA3; words 1 to 4 are the four
-section offsets, relative to the file start. `FUN_0005c240` (`0x5c240`) turns
-them into pointers and hands section 1 to `FUN_0005a710` → `FUN_0005a250`
-(`0x5a250`), which relocates it.
-
-## Section 1
-
-```
-0x00  entry 0   u8 kind, 3 pad, u32 offset       (offset relative to this section)
-...   entry n
-      terminator: u8 0xff, 3 pad, u32 0
-      data
-```
-
-`FUN_0005a250` walks the table until the kind byte is `0xff`, adds the section
-base to every stored pointer that is smaller than the section pointer, and
-calls `FUN_00057370` (`0x57370`) to relocate inside the record by kind.
-
-The table offset points at a **0x64-byte descriptor**. Immediately before each
-descriptor sits a 0x14-byte *second draw pass* header: five section-relative
-pointers `{id list, positions, indices, x, y}`. For every record after the
-first that header is simply the tail of the record before it, so the table
-offsets step by exactly 0x78 and the first record gets a header of its own
-0x14 bytes before it. The descriptor's `+0x60` points at the header; the loader
-relocates it as five pointers, and the draw pass then runs a second time with
-them swapped into the id list, positions and indices slots.
-
-Kind values, and the builder each game calls for it:
-
-| kind | DOA2U builder | runtime size | DOA3 builder | runtime size |
-|--:|--|--|--|--|
-| 0 | `0x4db40` | 0x80 | `0x3bb60` | 0x70 |
-| 1 | `0x4bed0` | 0x68 | `0x3a0f0` | 0x68 |
-| 2 | `0x4cad0` | 0x7c | `0x3adf0` | 0x280 |
-| 3 | `0x4e0f0` | 8 | `0x3ce40` | 8 |
-| 4 | `0x56a40` | 0x58 | `0x42d20` | 0x47d4 |
-| 5 | `0x4e200` | 0x0c | `0x3ceb0` | 0x0c |
-| -2 | (second draw pass for the entry above) | | | |
-| -5, -6 | `0x4ec90` (-5), `0x4e750` (-6) relocate them | | | |
-
-The per-frame task walks the same arrays: DOA2U `fighter_render_task`
-`0x5a740`, DOA3 `FUN_00043a60` (`0x43a60`). The table walk itself is
-`FUN_000587f0` (`0x587f0`) in DOA2U and `FUN_00043570` (`0x43570`) in DOA3.
-
-### Kind 1: a strand (hair, tail, cord)
-
-Fields of the descriptor, as `FUN_0004bed0` (`0x4bed0`) and `FUN_0003a0f0`
-(`0x3a0f0`) read them into the 0x68-byte run-time record:
-
-| offset | type | meaning |
+| Section | DOA2U | DOA3 |
 |--:|--|--|
-| `+0x00` | u8 | segments in the chain (0 skips it) |
-| `+0x01` | u8 | bone matrix slot; `0x80` and up select the shared matrix table |
-| `+0x02` | u8 | copied to run-time `+0x03` |
-| `+0x03` | u8 | drawing pass kind, copied to run-time `+0x02` |
-| `+0x04` | f32 | length every segment is scaled to |
-| `+0x08` | f32 | gravity taken off the vertical step |
-| `+0x0c` | f32 | how far the rest pose bends the chain |
-| `+0x10` | f32 | scale of the running displacement |
-| `+0x14` | f32[3] | root position in the bone's frame |
-| `+0x20` | f32 | not read (the run-time record holds 1.0 here) |
-| `+0x24` | f32[3] | rest direction of the chain |
-| `+0x34` | f32 | shrink applied to the axis per segment |
-| `+0x38` | f32 | pull of a segment towards the axis |
-| `+0x3c` | f32 | scale of this frame's world offset |
-| `+0x40` | f32 | longest a segment may get |
-| `+0x44` | u32 | byte offset of the root vertex, 0 = none |
-| `+0x48` | ptr | attachment chain walked by `0x4bfe0` |
-| `+0x4c` | ptr | `{int16 root id; int16 object slot; ...}`, drives the draw pass |
-| `+0x50` | ptr | one vec4 a segment, `999.0f` ends the list |
-| `+0x54` | ptr | vertex indices the skinning pass walks |
-| `+0x58` | ptr | copied to run-time `+0x5c`, not read per frame |
-| `+0x5c` | ptr | optional second chain descriptor, five pointers |
-| `+0x60` | ptr | this record's second draw pass header |
+| 0 | object and bone lists, and `apa\0`: which pose uses which shape | object lists |
+| 1 | soft bodies | soft bodies |
+| 2 | `apv\0`: the shapes | `LNK\0` `0100`: the shapes and the poses |
+| 3 | joints | joints |
 
-The simulation is `FighterStrand` in doa2u-re `recomp-runtime/game_fighter_mesh.c`
-(DOA2U `0x591a0`); DOA3's is `FUN_00042540` (`0x42540`), same 0x68-byte record
-and the same fields.
+## Section 1: soft bodies
 
-### Kind 2: a cloth sheet (skirt, sleeve, cape)
+A table of `u8 kind, 3 pad, u32 offset` entries, ended by kind `0xff`, then the
+records. Offsets count from the start of the section.
 
-`FUN_0004cad0` (`0x4cad0`) and `FUN_0003adf0` (`0x3adf0`) read the same
-descriptor but expand it into differently sized run-time records, and their
-formulas read two parameters one float apart:
+- Kind -2 is another record for the entry before it, which the game can switch
+  to in some scenes. Offset `0xffffffff` there means "no change".
+- DOA3 adds the section's address to every pointer each time an entry names a
+  record (`0x42240`, `0x3f060`). Two entries must therefore never share a
+  record, a normal chain or a second-pass header. DOA2U files do share them.
 
-| offset | meaning |
+| Kind | What it is | DOA2U builder | DOA3 builder | DOA3 holds |
+|--:|--|--|--|--:|
+| 0 | emitter that follows a bone | `0x4db40` | `0x3bb60` | 3 |
+| 1 | strand: hair, tail, cord | `0x4bed0` | `0x3a0f0` | 40 |
+| 2 | cloth sheet: skirt, sleeve, cape | `0x4cad0` | `0x3adf0` | 8 |
+| 3 | attachment node: an object at a fixed place on a bone | `0x4e0f0` | `0x3ce40` | 2 |
+| 5 | points that swing about a rest place | `0x4e200` | `0x3ceb0` | 16 |
+| -5 | normals recomputed for a moving object | `0x4ec90` | | 4 |
+| -6 | vertices copied from one object to another | `0x4e750` | | 8 |
+
+DOA2U holds 80 strands and 16 nodes. Neither game checks these limits. DOA3 has
+four more:
+
+- One pool of 800 matrices for each fighter. A strand takes one for each link, a
+  sheet `columns * (rows + 1)`, a kind 5 record one for each point.
+- 16 links in a strand; 16 columns and 24 rows in a sheet.
+- 400 points in a normal chain.
+- 4 entries with variants for each fighter, with up to 3 variants each.
+
+A vertex reference is a byte offset into the object's 32-byte vertices. In most
+lists bit 0 means that another reference follows for the same node, and
+`0xffffffff` means none.
+
+### Strand (kind 1)
+
+| Offset | Type | Meaning |
+|--:|--|--|
+| `+0x00` | u8 | links |
+| `+0x01` | u8 | bone |
+| `+0x02` | u8 | object of the vertex at `+0x44` |
+| `+0x03` | u8 | draw pass; 0 and 4 only draw, with angles in degrees at `+0x24` |
+| `+0x04` | f32 | length of a link |
+| `+0x08` | f32 | gravity |
+| `+0x10` | f32 | how much of the last movement stays |
+| `+0x14` | f32[3] | root, in the bone's space |
+| `+0x24` | f32[3] | a small steady push |
+| `+0x34` | f32[4] | stiffness and the longest a link may get |
+| `+0x44` | u32 | vertex the root follows, 0 for none |
+| `+0x48` | ptr | colliders |
+| `+0x4c` | ptr | what it draws |
+| `+0x50` | ptr | nodes: a list of vec4 for each link, each ended by 999.0 |
+| `+0x54` | ptr | one vertex reference list for each node |
+| `+0x5c` | ptr | normal chain |
+| `+0x60` | ptr | a second pass: five pointers that replace `+0x4c` to `+0x5c` |
+
+The list at `+0x4c` starts with a tag. -2: the strand moves vertices of the
+object that follows. -1: it draws that object at its root too. Otherwise it is
+one or more object numbers for each link.
+
+Nodes are in the link's own axes. Y runs back along the link and the bone's X
+axis settles the twist, so the twist changes when the bone's axes do.
+
+DOA3 adds `+0x44` to the address of the object's *record*, not of its vertices
+(`0x425be`). No retail DOA3 costume uses the field.
+
+### Cloth sheet (kind 2)
+
+Both games use the same offsets.
+
+| Offset | Type | Meaning |
+|--:|--|--|
+| `+0x00` | u8 | 0 for a ring, 1 for an open strip |
+| `+0x01` | u8 | axis the ring goes round |
+| `+0x02` | u8 | bone |
+| `+0x03` | u8 | whether it draws the object itself |
+| `+0x04` | u8 | object |
+| `+0x05`, `+0x06` | u8 | columns, rows |
+| `+0x07` | u8 | middle column, `0xff` for the default |
+| `+0x08` | u32 | flags, below |
+| `+0x34`, `+0x38`, `+0x3c` | ptr | values for each row, for each column, and the columns' angles |
+| `+0x40` | ptr | roots: a vec4 for each column |
+| `+0x44` | ptr | vertex references for each cell |
+| `+0x48` | ptr | colliders |
+| `+0x4c` | ptr | normal chain |
+| `+0x50` | ptr | vertices the roots follow (flag 8) |
+| `+0x54` | ptr | how the sheet bends with a joint |
+| `+0x58` | ptr | nodes for each cell (flag `0x80`) |
+
+Flags: 2 slit, 4 the edges collide too, 8 the roots follow vertices, `0x10`
+rigid distances, `0x40` one more row of references at the bottom, `0x80` nodes.
+Only DOA2U has `0x100`: nodes in the axes of the cloth, which turn with it.
+
+The record at `+0x54` names joints. DOA2U numbers four of them differently (18,
+22, `0x20`, `0x21` are DOA3's 17, 18, 15, 16), and DOA3 only bends along Z.
+
+### Colliders
+
+Rows of 28 bytes: bone, shape, six floats; shape `0xff` ends them. Shapes 0 to 7
+mean the same in both games. DOA2U also names bones `0x82` to `0x89`: its limb
+bones, already in DOA3's axes.
+
+## The soft-body conversion
+
+`build_physics_section(cat, layout, xpr)` writes every record again and returns
+the section and one line for each thing it left out.
+`convert_physics_section(cat, base_cat, layout, xpr)` logs those lines and
+returns the section. The base costume's own records are not used.
+
+- Object numbers, vertices and bones go through the converter's `CostumeLayout`.
+  A vertex outside the converted object raises `PhysicsError`, so no record can
+  write to another object.
+- Positions, directions, nodes, colliders, angles and the normal chain's fixed
+  normals turn into the DOA3 bone's axes.
+- `link_object_turns` tells the model converter how to turn objects that a
+  strand draws one for each link.
+- Attachment nodes past the second become strands that only draw.
+- A sheet wider than 16 columns becomes overlapping open strips. Each vertex is
+  written by one strip only.
+
+When something does not fit, records that draw nothing of their own go first,
+then those with the fewest vertices.
+
+### What is lost
+
+- Kinds 7, 8, 9, `0xc` and `0xe`. DOA3 has no reader for them, or (9) one that
+  was not compared with DOA2U's.
+- Strands past 40, variant sets past 4, normals of chains over 400 points and
+  bends that are not along Z.
+- A strand or sheet edge that follows a vertex stays where the vertex was
+  modelled. It needs `xpr`; without it such a strand is dropped.
+- Nodes in the cloth's axes keep the angle they were modelled at.
+- DOA2U's glow (node mode 4) is drawn once, not as several faded copies.
+
+## Section 2: faces, chest and hands
+
+Both games move a mesh's vertices from a rest pose to modelled shapes.
+
+### DOA2U
+
+`apv\0`, a count and one offset for each set: right hand, left hand, eyes,
+mouth, chest. Offsets count from the tag.
+
+A set is seven words: shapes, object, positions, normals, then the offsets of
+the shape table, the position references and the normal references. Bit 31 of the
+object means that X is mirrored (the left hand). The shape table holds two
+offsets for each shape, to its positions and its normals, as floats. Shape 0 is
+the rest pose. Positions are absolute.
+
+`apa\0` is the block of kind 6 in section 0. It holds a count and offsets of
+three tables: hands, eyes, mouth. Offsets count from `0x14` in the file. A table
+is a count, an offset to `(pose, shape)` byte pairs, and lists of in-between
+shapes to show on the way to a shape.
+
+### DOA3
+
+`LNK\0`, `0100`, the words 2, `0x10`, then the offsets of two blocks. Each block
+is a count and offsets from the block's start; -1 switches an entry off.
+`0x4b920` reads them.
+
+The nine entries are shapes:
+
+| Entry | Shapes |
 |--:|--|
-| `+0x00` | subtype (0 or 1) |
-| `+0x01` | axis mode for the initial spread: 0 = x, 1 = y, else z |
-| `+0x04` | byte copied to the record |
-| `+0x05` | rows, strands across the sheet (DOA2U clamps 0x1c, DOA3 0x10) |
-| `+0x06` | links per row (both clamp 0x18) |
-| `+0x07` | start angle, 0xff = rows/2 |
-| `+0x08` | a float in DOA2U (run-time `+0x0c`), a byte in DOA3 |
-| `+0x0c` | default value of a row |
-| `+0x0c..+0x30` | floats: gravity, follow, damping, spread, stiffness |
-| `+0x34`, `+0x38`, `+0x3c` | pointers to per-row value, angle and scale arrays |
-| `+0x40..+0x58` | pointers, relocated by both games |
+| 0 | eyes |
+| 2 | mouth |
+| 3 | chest: up, down |
+| 5, 6 | left hand, right hand: positions |
+| 7, 8 | left hand, right hand: normals |
 
-DOA2U builds the spread from `+0x20` (radius) and `+0x24` (axis); DOA3 from
-`+0x1c` and `+0x20`. The descriptor is copied unchanged, so a ported cloth
-keeps the DOA2U numbers but is stepped by DOA3's formula.
+An entry is a shape count and offsets of its chunks. Chunk 0 groups the vertices
+that move alike: `u16 length, vertices...`, ended by 0. Chunk 1 is the rest pose
+and the others are differences from it, one `i16[3]` for each group. Positions
+are divided by 32768 and normals by 32767.
 
-### Kind 3, 5, 0
+The five tables are poses:
 
-- Kind 3: an attachment node. Byte `+0x02` picks a matrix slot, `+0x00` names a
-  node, `+0x04..+0x0c` is a translation (three floats) and `+0x14/+0x16/+0x18`
-  are x/y/z rotations in 16-bit turns (`FUN_0003eba0`, `0x3eba0`).
-- Kind 5: a simulated point list. `+0x1c` points at vec4s that end at `999.0f`;
-  the update is `FUN_00042a90` (`0x42a90`).
-- Kind 0: an emitter that follows a bone through a small state machine
-  (`FUN_0003dcb0`, `0x3dcb0`); `+0x04..+0x24` are offsets and
-  `+0x2c/+0x2e/+0x30` are three ids.
+| Table | Content |
+|--:|--|
+| 0, 1 | eyes, mouth: a shape count, 24, then the shape for each pose; -1 for none |
+| 2, 3 | right hand, left hand: a shape count, 28, then for each pose a count and offset of its frames (up to 6) |
+| 4 | four floats: how the chest bounces |
 
-## The conversion
+A pose without a shape shows the rest pose.
 
-The two games read kinds 0, 1, 2, 3, 5, -2, -5 and -6 out of the same bytes, so
-a DOA2U section carries over as it is. `tools/doa2u_physics.py`:
+### The conversion
 
-1. decrypts the `.cat` if it is still ciphertext, and slices out section 1;
-2. reads the `(kind, offset)` table;
-3. keeps the portable kinds, drops the rest, and drops a `-2` pass whose
-   anchor record was dropped;
-4. applies DOA3's per-fighter array sizes as caps, because DOA3 holds fewer
-   records than DOA2U in two arrays (see below);
-5. rewrites the table in place, zero-fills the rest of the old table area, and
-   leaves every byte after it untouched;
-6. optionally rewrites the bone matrix slot (`+0x01`) of kind 1 through a
-   caller-supplied map.
+`build_face_section(cat, base_cat, layout)` returns the section and a line for
+each pose that stays at rest although the base costume has it.
+`convert_face_section(cat, xpr, base_cat, base_xpr, layout)` logs the lines. A
+vertex outside the object that the bone draws raises `FaceError`.
 
-Leaving the data region untouched is what makes the conversion safe: every
-pointer in the section is relative to the section start, so as long as the
-caller copies the section as one block and points header word 1 at it, no
-pointer inside it has to be recomputed.
+The games number their poses differently. The pairs below come from comparing
+how the shapes move the same faces and hands in both games:
 
-```python
-result = doa2u_physics.convert_physics(cat, bone_map={2: 3})
-new_cat = base + result.section            # header word 1 = its offset
-print(result.kind_counts, result.dropped)  # what survived, what did not
-```
+| Table | DOA3 pose from DOA2U pose |
+|--|--|
+| Eyes | 1 from 1 |
+| Mouth | 2 from 2, 3 from 3, 4 from 6, 5 from 4, 6 from 5, 7 from 7 |
+| Hands | 1, 3, 6, 14, 16 from the same; 4 from 6; 7 from 7 or 8; 8 from 8 or 9; 9 from 9 or 8; 10 from the 10 with in-betweens; 11 from 13 or 11; 13 from 13, 16 or 11; 27 from the first frame of 6 |
 
-What the model conversion must keep, because the physics points into it:
+Face poses 8 and 9 are the fighter's own expressions and have no fixed number in
+DOA2U. The converter takes the DOA2U shape that moves the face most like the
+base costume's, if the two are alike enough (a cosine of 0.75). A base costume
+without an `LNK` block has nothing to compare, so 8 and 9 stay at rest.
 
-- the object slot numbers the id lists and the `-5`/`-6` records name (indexes
-  into the fighter's object table, `0x80b7a4` in DOA2U, `0x3c8404` in DOA3);
-- the vertex buffer byte offsets in `+0x44`, `+0x50` and `+0x54`;
-- the bone numbering behind the kind-1 `+0x01` slot, unless `bone_map` says
-  otherwise.
-
-### Per-fighter array sizes
-
-| kind | DOA2U base (block `0xf994`) | DOA2U holds | DOA3 base (block `0x215a0`) | DOA3 holds |
-|--:|--|--:|--|--:|
-| 1 | `0x80b7b8` | 80 | `0x3c8414` | 40 |
-| 2 | `0x80d838` | 8 | `0x3c9454` | 8 |
-| 0 | `0x80dc18` | 3 | `0x3ca854` | 3 |
-| 4 | `0x80df80` | 4 | `0x3cb10c` | 4 |
-| 3 | `0x80df00` | 16 | `0x3cb0fc` | 2 |
-| 5 | `0x80e0e0` | 16 | `0x3dd05c` | 16 |
-| -6 / -5 | slots | 8 / 4 | slots | 8 / 4 |
-
-Neither game bounds-checks these writes, so the caps matter: DOA2U's Bass
-costume 03 has 51 strands (DOA3 holds 40) and Zack's costume 01 uses 10
-attachment nodes (DOA3 holds 2).
-
-## What is lossy
-
-- **Kinds DOA2U added.** 4 is read through a different record in DOA3; 7, 8, 9,
-  `0x0c`, `0x0e`, `0x0f` and `0x10` have no DOA3 reader at all. Across the
-  retail DOA2U character costumes the dropped kinds are 7 (3 files), 8 (13),
-  9 (2), `0x0c` (1) and `0x0e` (1). Those garments stop moving with the newer
-  simulation; their mesh stays with the model.
-- **Capped records.** Strands beyond 40 and attachment nodes beyond 2 are
-  dropped (1 file for strands, 5 files for nodes).
-- **Cloth formula.** Kind 2 keeps the DOA2U parameters but DOA3 steps them with
-  its own spread offsets and smaller row limit, so a skirt may hang or swing a
-  little differently.
-
-## What the port does not do
-
-A converted costume's physics section is the DOA2U section byte for byte, and
-two kinds of reference in it still name DOA2U values:
-
-- **Object slots.** A strand's id list — the pointer at `descriptor + 0x4c`,
-  which DOA3's `FUN_0003a0f0` copies to run-time `+0x50`, and the second pass's
-  list in the header at `descriptor - 0x14` — is a run of `(id, object slot)`
-  pairs. In `kas00` the first ones read `(-2, 1), (-2, 0)`. The slot indexes the
-  fighter's object table: DOA2U's costume has 74 objects, DOA3's 69, and
-  `doa2u_costume` puts object `k` into the DOA3 slot whose bone it follows, so
-  every slot in the list has to go through that object-to-slot map. It does not,
-  so a ported strand drives whichever object sits at the DOA2U index, and the
-  `-5`/`-6` vertex copies move vertices between the wrong parts.
-- **Vertex offsets.** `descriptor + 0x44` is a byte offset into the named
-  object's vertex buffer (its index lists at `+0x54` are vertex numbers in the
-  same space). An object that keeps its vertex order converts in place, so the
-  offset stays valid — unless the DOA2U object stored explicit weights, whose
-  vertices shrink from `32 + 4 * weights` to 32 bytes and need
-  `offset / old_stride * 32`. They are not rescaled.
-
-Both are why this prototype ships `--drop-physics`: the converted costume keeps
-the reference cat's soft-body table emptied (and says so) instead of driving the
-wrong objects. Doing it right needs the model conversion to hand
-`convert_physics` its object-to-slot map and each object's old stride, and a
-fight to check the result in.
+The chest uses the spring that every retail DOA3 costume has.
 
 ## How this was checked
 
-- Every costume `.cat` in the reference DOA3 save makes the converter reproduce
-  section 1 byte for byte (all except `samA0.cat`, which uses kind `0x0b` and is
-  reported as dropped).
-- Every DOA2U character costume in `datahdd2.afs` converts, and the region after
-  the table stays byte-identical to the source.
-- `tools/test_doa2u_physics.py` covers the decrypt, the table, the drop and cap
-  rules, the bone map and the layout preservation with synthetic bytes.
+The unit tests use synthetic data. The rest was run on the owner's own discs,
+with every stock DOA2U costume except Tengu's (164) and 80 costumes made from
+Dead or Alive 4's:
 
-Not verified: a converted costume played in the port. The hair and cloth
-descriptors name the DOA2U model's object slots and vertex offsets (see
-[What the port does not do](#what-the-port-does-not-do)), so that check needs
-those references remapped first.
+- All convert. A separate reader followed every record and found each offset,
+  count and vertex reference in bounds and inside the costume's own objects, no
+  record relocated twice, and no DOA3 limit exceeded. The same held with object
+  numbers and vertices shuffled at random.
+- The rest position that DOA3's formulas give for each soft-body vertex was
+  compared with the model. The median error is 0; 99% are within 5.3 mm. Most
+  of the larger ones are in the DOA2U data as well.
+- Every face and hand shape equals a DOA2U shape, and the face's rest pose is
+  within 0.5 mm of the converted mesh.
+- 60 DOA3 costumes were converted to DOA2U with the sister project's tool and
+  back. The table and most fields return the same. The differences come from
+  DOA3's own kinds and fields that DOA2U lacks, from skeletons of other lengths,
+  and from shapes that the first tool replaces.
+
+Not checked: any of it in the game.
