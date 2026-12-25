@@ -420,7 +420,7 @@ class CapacityTest(PhysicsCase):
 class InputTest(PhysicsCase):
     def test_what_is_dropped_is_logged(self):
         self.source.entry(8, TABLE)
-        with self.assertLogs("doa2u_physics", "WARNING") as logs:
+        with self.assertLogs("doa2u_physics", "INFO") as logs:
             section = physics.convert_physics_section(self.source.cat(), b"", LAYOUT)
         self.assertEqual((section, len(logs.output)), (struct.pack("<b3xI", -1, 0), 1))
 
