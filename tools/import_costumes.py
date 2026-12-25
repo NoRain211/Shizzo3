@@ -138,12 +138,14 @@ def open_record(saves: Path, dry_run: bool) -> dict[str, dict[str, str]]:
         _cleanup_stale_temps(saves)
     records = load_record(saves)
     for key, entry in list(records.items()):
-        if entry.pop("status", None) == "writing":
-            files = {kind: saves / f"{entry['target']}.{kind}" for kind in ("xpr", "cat")}
-            if all(path.is_file() for path in files.values()):
-                entry.update({f"{kind}_sha256": sha256(path) for kind, path in files.items()})
-            else:
-                del records[key]
+        previous = entry.pop("previous", None)
+        if previous is None or player_change(saves, entry) is None:
+            continue  # not interrupted, or only after both files were written
+        # Never take the hashes of what is there: it can be the player's edit.
+        if previous:
+            entry.update(previous)
+        elif not any((saves / f"{entry['target']}.{kind}").is_file() for kind in ("xpr", "cat")):
+            del records[key]
     return records
 
 
@@ -293,14 +295,16 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
             try:
                 xpr, cat = future.result()
                 # The record goes first, so that a killed run leaves no costume that --remove does not know.
+                # Until the files are written it also keeps the hashes of the ones they replace.
+                previous = {field: value for field, value in records.get(key, {}).items() if field != "target"}
                 records[key] = {"target": target, "xpr_sha256": hashlib.sha256(xpr).hexdigest(),
-                                "cat_sha256": hashlib.sha256(cat).hexdigest(), "status": "writing"}
+                                "cat_sha256": hashlib.sha256(cat).hexdigest(), "previous": previous}
                 save_record(saves, records)
                 write_costume_pair(saves, target, xpr, cat)
             except Exception as error:
                 report.add("failed", f"{name}: {str(error) or type(error).__name__}")
                 continue
-            del records[key]["status"]
+            del records[key]["previous"]
             save_record(saves, records)
             report.add(outcome, f"{name} -> {target}")
     return report

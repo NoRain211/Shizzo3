@@ -445,6 +445,16 @@ class MaterialTest(CostumeCase):
         with self.assertRaisesRegex(CostumeError, "257 textures"):
             self.convert([mesh(TRIANGLE)], build_doa2u_cat([(1, 0, 0)]), textures=[b""] * 257)
 
+    def test_files_larger_than_the_port_loads_are_refused(self):
+        source = [mesh(TRIANGLE)], build_doa2u_cat([(1, 0, 0)])
+        xpr, cat = self.convert(*source)
+        for limit, size in (("MAX_XPR", len(xpr)), ("MAX_CAT", len(cat))):
+            with mock.patch.object(costume, limit, size):
+                self.convert(*source)
+            with mock.patch.object(costume, limit, size - 1), \
+                    self.assertRaisesRegex(CostumeError, "more than the port loads"):
+                self.convert(*source)
+
     def test_a_texture_blended_over_itself_makes_room_for_the_others(self):
         def layers(*stages):
             single = command(0)
