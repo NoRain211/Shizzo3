@@ -1,27 +1,27 @@
 """Convert a Dead or Alive Ultimate costume to the Dead or Alive 3 costume format.
 
-This is a prototype.  It reads the player's own DOA2U disc, takes one costume's
-geometry, and lays it into a DOA3 costume file that keeps the DOA3 costume's
-skeleton, materials and draw plan.  See ``docs/doa2u-costumes.md`` for the field
-map and for what does not convert.
-
 Both games keep a costume in two files:
 
 * ``<name>.xpr``: an ``XPR0`` bank holding an ``MDL`` model (objects, vertex and
   index data, materials) and the textures it names.
-* ``<name>.cat``: the companion script (bone table, draw plan, cloth data).
+* ``<name>.cat``: the companion script, four sections: the object lists, the
+  soft bodies, the face shapes and the joints.
 
-The DOA2U versions are the newer generation of both formats, so their XPR is
-converted and their CAT is not.
+:func:`convert_costume` rewrites a DOA2U pair as a DOA3 one.  The two cats name
+the same bones, so every object keeps its bone; a DOA3 costume of the same
+character supplies the skeleton to fit and what DOA2U keeps in its executable.
+See ``docs/doa2u-costumes.md`` for both formats.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
+import importlib
 import math
+import statistics
 import struct
 import sys
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,23 +32,26 @@ MT_ADD = 0x31415926
 MDL_OFFSET = 0x14
 OBJECT_TAG = b"OBJ\0"
 MODEL_TAG = b"MDL\0"
-DOA3_VERTEX_STRIDE = 0x20
-OBJECT_TABLE = MDL_OFFSET + 24
-DOA2U_LAYOUT_BLOCKS = 0x30
-DOA3_MATERIALS = 0x20
-VERTEX_TABLE_TAG = 0x00800001
+#: File offset of the model's object list; a cat numbers objects from here.
+OBJECT_TABLE = MDL_OFFSET + 0x14
+VERTEX_SIZE = 0x20
 BANK_TOTAL_WORD = 0x04
 BANK_HEADER_WORD = 0x08
-BANK_TABLE_WORD = 0x10
-# DOA3's costume select reads a costume .xpr into a 2 MiB buffer at 0x824d8000.
+#: DOA3 reads a costume .xpr into a 2 MiB buffer.
 COSTUME_SELECT_LIMIT = 0x200000
 RESOURCE_KIND = 0x70000
 TEXTURE_KIND = 0x40000
-TEXTURE_ALIGN = 0x80
-# Retail banks keep their header (records and resource table) 2 KiB aligned.
+DATA_ALIGN = 0x80
+#: Retail banks keep their header (records and resource table) 2 KiB aligned.
 HEADER_ALIGN = 0x800
-# A DOA2U record keeps its material commands after its vertex-layout blocks.
-DOA2U_COMMANDS = 0xA0
+#: DOA3's object table holds 128 pointers a fighter; the last one is kept free.
+MAX_OBJECTS = 127
+#: DOA3's joint table holds 16 records a fighter (FUN_0004f4b9).
+MAX_JOINTS = 16
+#: Stage texture number for "no texture".
+NO_TEXTURE = 0x888
+
+Vec = tuple[float, float, float]
 
 
 class CostumeError(Exception):
@@ -223,523 +226,13 @@ class Afs:
         return self.data[offset:offset + size]
 
 
-@dataclass
-class Object:
-    """One mesh object, as either game stores it."""
-
-    index: int = 0
-    weights: int = 0
-    vertex_count: int = 0
-    vertex_offset: int = 0
-    index_count: int = 0
-    index_offset: int = 0
-    split: tuple[int, int] = (0, 0)
-    record_start: int = 0
-    record_end: int = 0
-    material: bytes = b""
-    vertices: bytes = b""
-    indices: bytes = b""
-
-
-@dataclass
-class Model:
-    """The MDL part of an XPR bank."""
-
-    object_count: int
-    word8: int
-    word12: int
-    header_end: int
-    objects: list[Object] = field(default_factory=list)
-
-
-def _read_objects(data: bytes, starts: list[int], kind: str) -> list[Object]:
-    objects = []
-    for index, start in enumerate(starts):
-        if not start:
-            continue
-        if data[start:start + 4] != OBJECT_TAG:
-            raise CostumeError(f"object {index} at {start:#x} has no OBJ tag")
-        if kind == "doa2u":
-            weights = _u32(data, start + 4)
-            index_count = _u32(data, start + 0x28)
-            index_offset = _u32(data, start + 0x2C)
-            stride = DOA3_VERTEX_STRIDE + 4 * weights
-            vertex_count = _u32(data, start + 0x20)
-            vertex_offset = _u32(data, start + 0x24)
-            material = data[start + DOA2U_LAYOUT_BLOCKS:index_offset]
-        else:
-            weights = 0
-            index_count = _u32(data, start + 0x18)
-            index_offset = _u32(data, start + 0x1C)
-            vertex_count = _u32(data, start + 0x10)
-            vertex_offset = _u32(data, start + 0x14)
-            stride = DOA3_VERTEX_STRIDE
-            material = data[start + DOA3_MATERIALS:index_offset]
-        if vertex_count and vertex_offset + vertex_count * stride > len(data):
-            raise CostumeError(f"object {index} vertex data runs past the file")
-        if index_count and index_offset + 2 * index_count > len(data):
-            raise CostumeError(f"object {index} index data runs past the file")
-        split_word = _u32(data, start + 0x0C)
-        split = (0, 0) if kind == "doa2u" else (split_word >> 16, split_word & 0xFFFF)
-        objects.append(
-            Object(
-                index=index,
-                weights=weights,
-                vertex_count=vertex_count,
-                vertex_offset=vertex_offset,
-                index_count=index_count,
-                index_offset=index_offset,
-                split=split,
-                record_start=start,
-                record_end=index_offset,
-                material=material,
-                vertices=data[vertex_offset:vertex_offset + vertex_count * stride],
-                indices=data[index_offset:index_offset + 2 * index_count],
-            )
-        )
-    return objects
-
-
-def _read_model(data: bytes, kind: str) -> Model:
-    if len(data) < MDL_OFFSET + 24 or data[MDL_OFFSET:MDL_OFFSET + 4] != MODEL_TAG:
-        raise CostumeError("no MDL resource at 0x14")
-    model = Model(
-        object_count=_u32(data, MDL_OFFSET + 4),
-        word8=_u32(data, MDL_OFFSET + 8),
-        word12=_u32(data, MDL_OFFSET + 12),
-        header_end=MDL_OFFSET + _u32(data, MDL_OFFSET + 20),
-    )
-    starts = [_u32(data, OBJECT_TABLE + 4 * i) for i in range(model.object_count)]
-    model.objects = _read_objects(data, starts, kind)
-    return model
-
-
-def parse_doa2u(data: bytes) -> Model:
-    """Read a DOA2U generation model (the newer ``OBJ`` record).
-
-    ====== ========================================================
-    0      ``OBJ\\0``
-    4      explicit float weight count, zero through three
-    8      vertex-layout block count, four here
-    0xc    index count
-    0x10   unused word
-    0x14   bounding box, three floats
-    0x20   vertex count
-    0x24   vertex data offset
-    0x28   index count
-    0x2c   index data offset
-    0x30   four 32-byte vertex-layout blocks, then materials
-    ====== ========================================================
-
-    Vertices are ``32 + 4 * weight_count`` bytes: position, explicit weights,
-    normal, UV.  Indices are unsigned 16-bit.  Offsets are file offsets.
-    """
-    return _read_model(data, "doa2u")
-
-
-def parse_doa3(data: bytes) -> Model:
-    """Read a DOA3 generation model (the older ``OBJ`` record).
-
-    ====== ========================================================
-    0      ``OBJ\\0``
-    0xc    vertex count split, two unsigned 16-bit halves
-    0x10   vertex count, the sum of the halves
-    0x14   vertex data offset, 32-byte vertices
-    0x18   index count, unsigned 16-bit
-    0x1c   index data offset
-    0x20   reserved words, then the material blocks
-    ====== ========================================================
-
-    Vertices are position, normal and UV with no explicit weights.  The object's
-    record and its index list are contiguous; the next object starts where the
-    list ends.
-    """
-    return _read_model(data, "doa3")
-
-
-def _slot_room(model: Model, length: int, attribute: str) -> dict[int, int]:
-    """Bytes free at every data slot, bounded by the next record or slot.
-
-    A slot must not grow into a neighbouring object's record: the base costume
-    interleaves records with their index lists, so a slot's end is the nearest
-    boundary above its offset, not the next slot of the same kind.
-    """
-    boundaries = {length}
-    for obj in model.objects:
-        boundaries.add(obj.record_start)
-        if obj.vertex_offset:
-            boundaries.add(obj.vertex_offset)
-        if obj.index_offset:
-            boundaries.add(obj.index_offset)
-    ordered = sorted(boundaries)
-    room = {}
-    for obj in model.objects:
-        offset = getattr(obj, attribute)
-        if not offset:
-            continue
-        above = [boundary for boundary in ordered if boundary > offset]
-        room[offset] = (above[0] if above else length) - offset
-    return room
-
-
-def _repack_vertices(vertices: bytes, weight_count: int) -> bytes:
-    """Drop explicit weights: a DOA3 vertex is position, normal and UV."""
-    stride = DOA3_VERTEX_STRIDE + 4 * weight_count
-    if weight_count == 0:
-        return vertices
-    if len(vertices) % stride:
-        raise CostumeError("vertex data is not a whole number of vertices")
-    packed = bytearray()
-    for start in range(0, len(vertices), stride):
-        packed += vertices[start:start + 12]
-        packed += vertices[start + 12 + 4 * weight_count:start + stride]
-    return bytes(packed)
-
-
-def _convert_geometry_only(source: Model, base: Model, base_xpr: bytes) -> tuple[bytes, dict]:
-    """Write DOA2U vertices over the reference objects of the same index."""
-    by_index = {obj.index: obj for obj in source.objects}
-    buffer = bytearray(base_xpr)
-    written = 0
-    used = set()
-    for slot in base.objects:
-        origin = by_index.get(slot.index)
-        if origin is None or not slot.vertex_count or not slot.vertex_offset:
-            continue
-        vertices = _repack_vertices(origin.vertices, origin.weights)
-        available = slot.vertex_count * DOA3_VERTEX_STRIDE
-        take = min(len(vertices), available) // DOA3_VERTEX_STRIDE * DOA3_VERTEX_STRIDE
-        if not take:
-            continue
-        buffer[slot.vertex_offset:slot.vertex_offset + take] = vertices[:take]
-        written += take // DOA3_VERTEX_STRIDE
-        used.add(slot.index)
-    report = {
-        "objects": len(source.objects),
-        "placed": len(used),
-        "slots": len(base.objects),
-        "vertices": written,
-        "missing": [obj.index for obj in source.objects if obj.vertex_count and obj.index not in used],
-    }
-    return bytes(buffer), report
-
-
-def convert(doa2u_xpr: bytes, base_xpr: bytes, geometry_only: bool = False,
-            tables: BoneTables | None = None, grow: bool = False) -> tuple[bytes, dict]:
-    """Lay DOA2U geometry into the DOA3 reference costume.
-
-    With ``tables`` each DOA2U object goes into a reference slot bound to the
-    same bone (see :func:`convert_by_bone`).  Without them the objects are
-    placed by size: each one's vertices and indices go into a free reference
-    slot large enough to hold them, the largest objects first.
-
-    The reference costume keeps what DOA2U cannot supply in DOA3's format: the
-    material blocks, the vertex-buffer table and the textures.  With ``tables``
-    and ``grow`` the DOA2U materials and textures replace them instead.
-
-    With ``geometry_only`` no object is reslotted and no count changes: each
-    DOA2U object's vertices are written over the reference object of the same
-    index, and the reference keeps its own counts and index lists.  That isolates
-    the vertex data from every other difference between the two formats.
-    """
-    if tables is not None and not geometry_only:
-        return convert_by_bone(doa2u_xpr, base_xpr, tables, grow=grow)
-    source = parse_doa2u(doa2u_xpr)
-    base = parse_doa3(base_xpr)
-    if geometry_only:
-        return _convert_geometry_only(source, base, base_xpr)
-    vertex_room = _slot_room(base, len(base_xpr), "vertex_offset")
-    index_room = _slot_room(base, len(base_xpr), "index_offset")
-    slots = [obj for obj in base.objects if obj.vertex_offset and obj.index_offset]
-
-    taken: set[int] = set()
-    placement: list[tuple[Object, Object, bytes]] = []
-    for source_object in sorted(source.objects, key=lambda o: o.vertex_count, reverse=True):
-        vertices = _repack_vertices(source_object.vertices, source_object.weights)
-        if not vertices:
-            continue
-        best = None
-        for slot in slots:
-            if slot.index in taken:
-                continue
-            room = vertex_room[slot.vertex_offset]
-            if room < len(vertices) or index_room[slot.index_offset] < 6:
-                continue
-            if best is None or room < vertex_room[best.vertex_offset]:
-                best = slot
-        if best is None:
-            continue
-        taken.add(best.index)
-        placement.append((source_object, best, vertices))
-
-    buffer = bytearray(base_xpr)
-    placed: list[tuple[Object, Object, int]] = []
-    for source_object, slot, vertices in placement:
-        count = len(vertices) // DOA3_VERTEX_STRIDE
-        index_room_here = index_room[slot.index_offset]
-        indices = [value for value in struct.unpack_from(
-            f"<{len(source_object.indices) // 2}H", source_object.indices) if value < count]
-        index_data = struct.pack(f"<{len(indices)}H", *indices)[:index_room_here & ~3]
-        if len(index_data) < 6:
-            continue
-        buffer[slot.vertex_offset:slot.vertex_offset + len(vertices)] = vertices
-        buffer[slot.index_offset:slot.index_offset + len(index_data)] = index_data
-        struct.pack_into("<I", buffer, slot.record_start + 0x0C, count << 16)
-        struct.pack_into("<I", buffer, slot.record_start + 0x10, count)
-        struct.pack_into("<I", buffer, slot.record_start + 0x14, slot.vertex_offset)
-        struct.pack_into("<I", buffer, slot.record_start + 0x18, len(index_data) // 2)
-        struct.pack_into("<I", buffer, slot.record_start + 0x1C, slot.index_offset)
-        placed.append((source_object, slot, count))
-
-    used = {source.index for source, _, _ in placed}
-    report = {
-        "objects": len(source.objects),
-        "placed": len(placed),
-        "slots": len(slots),
-        "vertices": sum(count for _, _, count in placed),
-        "missing": [obj.index for obj in source.objects if obj.vertex_count and obj.index not in used],
-    }
-    return bytes(buffer), report
-
-
-@dataclass
-class BoneTables:
-    """Which bone each costume object is drawn with, and the map between them.
-
-    ``doa2u_objects`` and ``doa3_objects`` map an object index (the object
-    table's slot) to a bone index in that game's skeleton.  ``bones`` maps a
-    DOA2U bone to the DOA3 bone that moves the same body part.  The tables come
-    from the runtime's ``RECOMP_PART_BONE_LOG`` capture; see
-    ``docs/doa2u-costumes.md`` for the Kasumi tables and how they were read.
-    """
-
-    doa2u_objects: dict[int, int]
-    doa3_objects: dict[int, int]
-    bones: dict[int, int]
-    #: DOA3 slot -> the DOA2U objects it holds, bypassing the bone match.
-    pairs: dict[int, list[int]] = field(default_factory=dict)
-    #: DOA3 bone -> 3x3 rotation (rows) from the DOA2U bone's local axes to the
-    #: DOA3 bone's; a bone not listed shares its axes.
-    frames: dict[int, list[list[int]]] = field(default_factory=dict)
-    #: DOA3 slot -> (DOA2U object paired last into it, joint length): the
-    #: object's vertices on the parent's side are rewritten from the parent
-    #: every frame. See :func:`weld_joints`.
-    welds: dict[int, tuple[int, float]] = field(default_factory=dict)
-
-    def bone_for(self, object_index: int) -> int | None:
-        """The DOA3 bone a DOA2U object belongs to, or None if unmapped."""
-        bone = self.doa2u_objects.get(object_index)
-        return None if bone is None else self.bones.get(bone)
-
-    @classmethod
-    def load(cls, path: Path) -> "BoneTables":
-        """Read the three tables from a JSON object."""
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(
-            doa2u_objects={int(k): int(v) for k, v in data["doa2u_objects"].items()},
-            doa3_objects={int(k): int(v) for k, v in data["doa3_objects"].items()},
-            bones={int(k): int(v) for k, v in data["bones"].items()},
-            pairs={int(k): [int(n) for n in v] for k, v in data.get("pairs", {}).items()},
-            frames={int(k): v for k, v in data.get("frames", {}).items()},
-            welds={int(k): (int(v[0]), float(v[1])) for k, v in data.get("welds", {}).items()},
-        )
-
-
-#: Kasumi's DOA2U costume ``kas00`` laid into her DOA3 costume ``kasA0``.
-#:
-#: The DOA2U half comes from a fight captured with ``RECOMP_PART_BONE_LOG``: a
-#: draw is identified by the index values it logged (they come from the object's
-#: index list) and by the four vertex positions it logged, and its bone is the
-#: world matrix the fighter's bank matched.  Three kinds of entry are inferred
-#: rather than captured, and are marked here because they are the least certain:
-#: the four weighted objects (4, 6, 7, 9), which the hook skips, and the small
-#: hair and ribbon pieces, which the game deforms before drawing.  They take the
-#: bone of the DOA3 slot their vertices overlap.  The DOA3 half is the earlier
-#: ``kasA0`` capture completed the same way.  ``bones`` is the identity: both
-#: games number the same skeleton, which the matching limb pairs show (DOA2U
-#: bones 3/9 draw the same two arms as DOA3 bones 3/9).
-KASUMI = BoneTables(
-    doa2u_objects={
-        # 4 and 7 are the thighs: their shape matches the thigh parts 65 and 71.
-        # 6 and 9 are the knee caps, in their shins' local space (origin at the
-        # knee); each leans the same way as its shin, 26 and 38.
-        0: 1, 1: 1, 2: 1, 3: 2, 4: 6, 5: 6, 6: 7, 7: 12, 8: 12, 9: 13, 10: 0, 11: 9, 12: 9,
-        13: 10, 14: 2, 15: 2, 16: 2, 17: 2, 18: 3, 19: 8, 20: 4, 21: 3, 22: 4, 23: 5, 24: 2,
-        25: 2, 26: 7, 27: 8, 28: 5, 29: 1, 30: 9, 31: 14, 32: 10, 33: 9, 34: 10, 35: 11,
-        36: 2, 37: 2, 38: 13, 39: 14, 40: 11, 41: 7, 42: 2, 43: 0,
-        # 44-58 are the volumes (see pairs); left out, they are not drawn.
-        59: 0, 60: 1, 61: 2, 62: 3, 63: 5, 64: 5, 65: 10, 66: 3, 67: 2, 68: 9,
-        69: 11, 70: 11, 71: 10, 72: 9, 73: 2,
-    },
-    doa3_objects={
-        # 8-10, 17, 18, 21-25, 32, 33, 36-38: drawn with exactly these bones in the
-        # costume-select preview (RECOMP_COSTUME_PROBE); 9, 10, 18, 21, 24, 32 and
-        # 33 replace geometry guesses that were wrong.
-        0: 0, 1: 9, 2: 4, 3: 10, 4: 1, 5: 2, 6: 1, 7: 1, 8: 3, 9: 8, 10: 4, 11: 15,
-        12: 3, 13: 4, 14: 4, 15: 5, 16: 6, 17: 7, 18: 6, 19: 7, 20: 8, 21: 5, 22: 1,
-        23: 9, 24: 14, 25: 10, 26: 16, 27: 9, 28: 10, 29: 10, 30: 11, 31: 12, 32: 13,
-        # 35 mirrors slot 20 (bone 8), as every slot k mirrors k + 15.
-        33: 12, 34: 13, 35: 14, 36: 11, 37: 1, 38: 0, 39: 0, 40: 1, 41: 2, 42: 3, 43: 4,
-        44: 5, 45: 6, 46: 7, 47: 8, 48: 9, 49: 10, 50: 11, 51: 12, 52: 13, 53: 14,
-        54: 0, 55: 1, 56: 2, 57: 1, 58: 1, 59: 0, 60: 1, 61: 1, 62: 12, 63: 1, 64: 1,
-        65: 0, 66: 1, 67: 1, 68: 12,
-    },
-    bones={bone: bone for bone in range(23)},
-    # Sets the two models share in the same order, matched by vertex count and
-    # extent; matched by bone alone they landed in the wrong slots.
-    pairs={
-        # The three tiny parts (12, 8 and 4 vertices).
-        1: [11], 2: [12], 3: [13],
-        # The eyes (242 vertices, 0.02 across) on the eye bones 15 and 16.
-        11: [1], 26: [2],
-        # Each knee cap after its shin and each elbow piece after its forearm,
-        # where the slot's weld item reaches it.
-        17: [26, 6], 32: [38, 9], 10: [22, 20], 25: [34, 32],
-        # The low-detail body: hip, torso, chest, then arm, forearm, hand,
-        # thigh, shin and foot for each side (bones 0-14).
-        **{39 + k: [59 + k] for k in range(15)},
-        # The fifteen unit-sized volumes (DOA2U 44-58, about 1.0 across) stay
-        # empty. kasA0's own (54-68) are black, untextured parts the cat's part
-        # table blends between two bones by kasA0's vertices; the DOA2U ones,
-        # untextured and rigid there, drew as white blocks on the joints, and by
-        # bone alone they landed in body slots and drew as giant spikes.
-        **{54 + k: [] for k in range(15)},
-    },
-    # The knee caps' tops follow the thighs and the elbow pieces' tops the upper
-    # arms, 0.4033 and 0.2397 from the parent, as kasA0's own welds place them.
-    welds={17: (6, 0.4033), 32: (9, 0.4033), 10: (20, 0.2397), 25: (32, 0.2397)},
-    # Fitted by matching the low-detail body parts (DOA3 39-53, DOA2U 59-73)
-    # over the 24 axis rotations; each right-side bone is its left mirrored.
-    # Hip, torso, chest, upper arms and hands share their axes. The foot twist
-    # is the closest second fit, chosen because it keeps up as up.
-    frames={
-        4: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], 10: [[0, 0, -1], [0, 1, 0], [1, 0, 0]],
-        6: [[0, 0, 1], [-1, 0, 0], [0, -1, 0]], 12: [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
-        7: [[0, 0, -1], [-1, 0, 0], [0, 1, 0]], 13: [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
-        8: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], 14: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
-    },
-)
-
-#: Built-in tables, by the DOA2U costume name they convert.
-CHARACTER_TABLES: dict[str, BoneTables] = {"kas00": KASUMI}
-
-
-def _merge_objects(pieces, vertex_room: int, index_room: int):
-    """Concatenate DOA2U objects into one DOA3 object's vertex and index data.
-
-    ``pieces`` is a list of ``Object``; each one's vertices are appended (a
-    slot may hold several, as the task's mapping joins parts that share a
-    bone) and its indices are renumbered to the appended vertices.  The result
-    stops at the reference object's room: a piece that does not fit is left out
-    whole, so a slot never references vertices it did not receive.
-
-    Both games draw a part as a triangle fan, and one fan cannot be expressed
-    as another, so a fan that follows another in one index list draws with the
-    first fan's centre.  Only merge objects when the game reads them as
-    separate ranges.
-    """
-    vertices = bytearray()
-    indices: list[int] = []
-    used = []
-    for piece in pieces:
-        packed = _repack_vertices(piece.vertices, piece.weights)
-        count = len(packed) // DOA3_VERTEX_STRIDE
-        first = len(vertices) // DOA3_VERTEX_STRIDE
-        if not count:
-            continue
-        if len(vertices) + len(packed) > vertex_room:
-            continue
-        words = [value + first for value in struct.unpack_from(f"<{len(piece.indices) // 2}H",
-                                                               piece.indices)]
-        if len(indices) + len(words) > index_room:
-            continue
-        vertices += packed
-        indices.extend(words)
-        used.append(piece.index)
-    return bytes(vertices), indices, used
-
-
-def _write_slot(buffer: bytearray, slot, vertices: bytes, indices: list[int], capacity) -> None:
-    """Write a slot's merged data, keeping its record and counts unchanged.
-
-    The reference costume's counts, split word and offsets are what its cat and
-    draw plan name, so they stay; the unused tail of the index list is zeroed
-    (degenerate fans) and the unused vertices repeat the last one written.
-    """
-    vertex_room, index_room = capacity
-    packed_count = len(vertices) // DOA3_VERTEX_STRIDE
-    if packed_count:
-        tail = len(vertices) - DOA3_VERTEX_STRIDE
-        fill = vertices[tail:tail + DOA3_VERTEX_STRIDE]
-        padded = vertices + fill * ((vertex_room - len(vertices)) // DOA3_VERTEX_STRIDE)
-        buffer[slot.vertex_offset:slot.vertex_offset + len(padded)] = padded
-    data = struct.pack(f"<{len(indices)}H", *indices) if indices else b""
-    data += b"\0" * (index_room // 2 * 2 - len(data))
-    buffer[slot.index_offset:slot.index_offset + len(data)] = data
-
-
 def _align(value: int, alignment: int) -> int:
     return value + (-value) % alignment
 
 
-def vertex_table(data: bytes) -> int:
-    """File offset of the bank's first vertex-buffer entry.
-
-    A DOA3 bank's header words are the total size (0x04), the header size
-    (0x08) and the resource table's offset (0x10).  The table opens with a few
-    type pairs, then 12-byte entries; a vertex-buffer entry is a ``0x00800001``
-    word, a header-relative data offset and zero.
-    """
-    start = _u32(data, BANK_TABLE_WORD)
-    if not 0x20 <= start < len(data) - 4:
-        raise CostumeError(f"the resource table at {start:#x} lies outside the bank")
-    for offset in range(start, min(start + 0x40, len(data) - 4), 4):
-        if _u32(data, offset) == VERTEX_TABLE_TAG:
-            return offset
-    raise CostumeError("the bank has no vertex-buffer entry")
-
-
-def _resource_entries(data: bytes) -> tuple[list[int], list[int]]:
-    """File offsets of a bank's vertex-buffer entries and of its texture entries.
-
-    The resource table opens with 12-byte vertex-buffer entries; 20-byte texture
-    entries (``0x00040001``, a header-relative data offset, a lock word, the
-    format word and a size word) follow until the ``0xffffffff`` end.
-    """
-    header = _u32(data, BANK_HEADER_WORD)
-    cursor = vertex_table(data)
-    vertices: list[int] = []
-    textures: list[int] = []
-    while cursor + 12 <= header:
-        word = _u32(data, cursor)
-        if word and not word & RESOURCE_KIND:
-            vertices.append(cursor)
-            cursor += 12
-        elif word & RESOURCE_KIND == TEXTURE_KIND and cursor + 20 <= header:
-            textures.append(cursor)
-            cursor += 20
-        else:
-            break
-    return vertices, textures
-
-
-def bank_textures(data: bytes) -> list[tuple[bytes, bytes]]:
-    """Each texture of a bank as ``(20-byte resource entry, texel data)``.
-
-    A texture's data runs to the next texture's or to the end of the bank.  Both
-    games use the same texture resources, and their material stages name a
-    texture by its position in this list.
-    """
-    header = _u32(data, BANK_HEADER_WORD)
-    entries = [data[offset:offset + 20] for offset in _resource_entries(data)[1]]
-    starts = sorted({_u32(entry, 4) for entry in entries}) + [_u32(data, BANK_TOTAL_WORD) - header]
-    return [(entry, data[header + _u32(entry, 4):header + starts[starts.index(_u32(entry, 4)) + 1]])
-            for entry in entries]
-
-
 def _sphere(vertices: bytes, indices) -> tuple[float, float, float, float]:
     """The bounding sphere the fight culls by: the box centre and the farthest vertex."""
-    points = [struct.unpack_from("<3f", vertices, DOA3_VERTEX_STRIDE * index)
+    points = [struct.unpack_from("<3f", vertices, VERTEX_SIZE * index)
               for index in set(indices)]
     if not points:
         return (0.0, 0.0, 0.0, 0.0)
@@ -747,107 +240,443 @@ def _sphere(vertices: bytes, indices) -> tuple[float, float, float, float]:
     return (*centre, max(math.dist(point, centre) for point in points))
 
 
-def _rotate(vertices: bytes, rows: list[list[int]]) -> bytes:
-    """Turn each DOA3 vertex's position and normal by a 3x3 rotation."""
-    out = bytearray(vertices)
-    for start in range(0, len(out), DOA3_VERTEX_STRIDE):
-        for offset in (start, start + 12):
-            v = struct.unpack_from("<3f", out, offset)
-            struct.pack_into("<3f", out, offset, *(sum(r * c for r, c in zip(row, v)) for row in rows))
-    return bytes(out)
+@dataclass
+class Object:
+    """One mesh object, as either game stores it."""
+
+    index: int
+    weights: int
+    #: ``VERTEX_SIZE + 4 * weights`` bytes each: position, weights, normal, UV.
+    vertices: bytes
+    indices: bytes
+    #: The record's material commands or blocks.
+    material: bytes
+
+    @property
+    def vertex_size(self) -> int:
+        return VERTEX_SIZE + 4 * self.weights
+
+    @property
+    def vertex_count(self) -> int:
+        return len(self.vertices) // self.vertex_size
+
+    def position(self, vertex: int) -> Vec:
+        return struct.unpack_from("<3f", self.vertices, vertex * self.vertex_size)
 
 
-EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
-EMPTY_INDICES = [0, 0, 0, 0]
+@dataclass
+class ObjectLayout:
+    """Where one DOA2U object went in the converted DOA3 model."""
+
+    #: Object number in the output model, as the DOA3 cat names it.
+    index: int
+    #: Absolute output ``.xpr`` file offset of the object's 32-byte vertices.
+    vertex_offset: int
+    #: ``vertex_map[source vertex] == output vertex`` (within the object).
+    vertex_map: list[int]
 
 
-def _first_record(data: bytes, model: Model) -> int:
-    """The first ``OBJ`` after the object table.
+@dataclass
+class CostumeLayout:
+    """How a converted costume maps back to its DOA2U source.
 
-    It can be a record the table does not list: the model's own list starts one
-    word earlier, so kasA0's record at 0x144 (its ponytail) is the game's object
-    0 and owns the first vertex-buffer entry.
+    :func:`convert_costume` passes this to the physics and face converters.
+    Object numbers are the games' own, in both models: 0 is the first entry of
+    the object list at file offset 0x28, and a cat names objects by them.
     """
-    header = _u32(data, BANK_HEADER_WORD)
-    first = OBJECT_TABLE + 4 * model.object_count
-    while first < header and data[first:first + 4] != OBJECT_TAG:
-        first += 4
-    return first
+
+    #: DOA2U object number -> its place in the output.  An object that is not
+    #: listed is not in the output model.
+    objects: dict[int, ObjectLayout]
+    #: DOA2U bone number, as DOA2U's cat writes it (0-14, 17 and 21 the eyes,
+    #: 0x80/0x81 and 24/25 the second forearm segments) -> DOA3 bone number as
+    #: a DOA3 cat writes it.
+    bones: dict[int, int]
+    #: DOA2U bone number -> 3x3 rows turning a DOA2U bone-space vector into the
+    #: DOA3 bone's space (``out[i] == sum(row[i][j] * v[j])``).  Every listed
+    #: bone has an entry; the identity where the two games' axes agree.
+    turns: dict[int, list[list[float]]]
+    #: DOA2U bone number -> function taking a DOA2U bone-space position to the
+    #: DOA3 bone-space position the converted mesh has there: the turn plus the
+    #: stretch onto the DOA3 skeleton.  Use this for positions, ``turns`` for
+    #: directions.
+    move: dict[int, Callable[[Sequence[float]], tuple[float, float, float]]]
 
 
-def _grow(buffer: bytearray, model: Model, fills, textures) -> int:
-    """Rebuild the reference bank around the converted geometry and textures.
+def _read_objects(data: bytes, doa2u: bool) -> list[Object]:
+    if (len(data) < OBJECT_TABLE or _u32(data, 0) != XPR_MAGIC
+            or data[MDL_OFFSET:MDL_OFFSET + 4] != MODEL_TAG):
+        raise CostumeError("no MDL model at the start of the .xpr")
+    objects = []
+    for index in range(_u32(data, MDL_OFFSET + 4)):
+        start = _u32(data, OBJECT_TABLE + 4 * index)
+        if data[start:start + 4] != OBJECT_TAG:
+            raise CostumeError(f"object {index} at {start:#x} has no OBJ tag")
+        if doa2u != (_u32(data, start + 8) == 4):
+            raise CostumeError(f"the .xpr is not a {'DOA2U' if doa2u else 'DOA3'} model")
+        weights = _u32(data, start + 4) if doa2u else 0
+        vertex_count, vertex_offset, index_count, index_offset = struct.unpack_from(
+            "<4I", data, start + (0x20 if doa2u else 0x10))
+        obj = Object(
+            index=index,
+            weights=weights,
+            vertices=data[vertex_offset:vertex_offset + vertex_count * (VERTEX_SIZE + 4 * weights)],
+            indices=data[index_offset:index_offset + 2 * index_count],
+            material=data[start + (0xA0 if doa2u else 0x60):index_offset],
+        )
+        if weights > 3 or obj.vertex_count != vertex_count or len(obj.indices) != 2 * index_count:
+            raise CostumeError(f"object {index} runs past the end of the .xpr")
+        objects.append(obj)
+    return objects
 
-    ``fills`` are ``(table position, record, vertices, blocks)``; each record's
-    blocks are ``(material head, strip)`` (see :func:`_material_block`).
-    ``textures`` are ``(resource entry, texels)`` from :func:`bank_textures`.
-    Returns how far the header rebuild moved the data (see
-    :func:`_rebuild_header`, which puts every index list after its record).
 
-    The data after the header is laid out anew: each fill's vertex buffer in
-    turn, then the textures, each 128-byte aligned, so the reference's own
-    vertices and textures are gone.  The resource table names the data by
-    header-relative offset: the entry at table position ``k + 1`` is object
-    ``k``'s vertex buffer, which is checked for every fill first, and the
-    texture entries after the vertex entries are replaced, so the material
-    stages' texture numbers index the new textures.  The object count is
-    untouched, so the game's bone binding stays as it was.
+def parse_doa2u(data: bytes) -> list[Object]:
+    """Read a DOA2U model's objects.
+
+    A record is ``OBJ\\0``, the float weight count (+4), a constant 4 (+8), the
+    index count (+0xc), a bounding sphere (+0x10), then the vertex count, vertex
+    offset, index count and index offset (+0x20).  Its material commands start
+    at +0xa0.  Offsets are file offsets and indices are unsigned 16-bit.
     """
-    header = _u32(buffer, BANK_HEADER_WORD)
-    if not 0x20 <= header < len(buffer):
-        raise CostumeError(f"the header size {header:#x} lies outside the bank")
-    table = vertex_table(buffer)
-    entries = _resource_entries(buffer)[0]
-    for position, slot, _, _ in fills:
-        entry = table + 12 * (position + 1)
-        if entry not in entries:
-            raise CostumeError(f"the vertex table has no entry for object {slot.index}")
-        if header + _u32(buffer, entry + 4) != slot.vertex_offset:
-            raise CostumeError(
-                f"vertex table entry {position + 1} does not name object {slot.index}")
+    return _read_objects(data, True)
 
-    region = bytearray()
-    relative = {}
-    lists = {}
-    for position, slot, vertices, blocks in fills:
-        relative[table + 12 * (position + 1)] = len(region)
-        region += vertices + b"\0" * (-len(vertices) % 16)
-        lists[slot.record_start] = blocks
-    resources = bytearray()
-    for entry in entries:
-        word = bytearray(buffer[entry:entry + 12])
-        struct.pack_into("<I", word, 4, relative.get(entry, 0))
-        resources += word
-    for resource, texels in textures:
-        region += b"\0" * (-len(region) % TEXTURE_ALIGN)
-        entry = bytearray(resource)
-        struct.pack_into("<I", entry, 4, len(region))
-        # DOA3's banks put textures on DMA channel B (format bits 0-1 = 2).
-        struct.pack_into("<I", entry, 12, _u32(entry, 12) & ~3 | 2)
-        resources += entry
-        region += texels
-    resources += struct.pack("<I", MASK32)
-    new_header = _align(table + len(resources), HEADER_ALIGN)
 
-    for position, slot, vertices, _ in fills:
-        count = len(vertices) // DOA3_VERTEX_STRIDE
-        struct.pack_into("<I", buffer, slot.record_start + 0x0C, count)
-        struct.pack_into("<I", buffer, slot.record_start + 0x10, count)
-        struct.pack_into("<I", buffer, slot.record_start + 0x14,
-                         new_header + relative[table + 12 * (position + 1)])
-        struct.pack_into("<4f", buffer, slot.record_start + 0x50,
-                         *_sphere(vertices, range(count)))
-    buffer[:] = (buffer[:table] + resources + b"\0" * (new_header - table - len(resources))
-                 + region)
-    struct.pack_into("<I", buffer, BANK_HEADER_WORD, new_header)
-    rebuilt, delta = _rebuild_header(bytes(buffer), _first_record(buffer, model), lists)
-    buffer[:] = rebuilt
-    if len(buffer) > COSTUME_SELECT_LIMIT:
-        raise CostumeError(
-            f"the grown bank is {len(buffer)} bytes, past the "
-            f"{COSTUME_SELECT_LIMIT:#x}-byte costume-select buffer")
-    return delta
+def parse_doa3(data: bytes) -> list[Object]:
+    """Read a DOA3 model's objects.
 
+    A record is ``OBJ\\0``, two zero words, a vertex partition (+0xc), then the
+    vertex count, vertex offset, index count and index offset (+0x10), and the
+    bounding sphere (+0x50).  Its material blocks start at +0x60.
+    """
+    return _read_objects(data, False)
+
+
+# ---- The cats ----------------------------------------------------------------
+
+#: DOA2U bone number -> DOA3 bone number.  Bones 0-14 are the same; 17 and 21
+#: are the eyes; DOA3's 19 and 20 are the forearms' wrist halves, which DOA2U
+#: calls 0x80/0x81 in its object lists and 24/25 in its joints.  28/29 have the
+#: same axes with the origin at the wrist.
+BONES = {**{bone: bone for bone in range(15)}, 17: 15, 21: 16,
+         0x80: 19, 24: 19, 28: 19, 0x81: 20, 25: 20, 29: 20}
+#: DOA2U bones whose origin is at the far end of the DOA3 bone's segment.
+WRIST_FRAMES = {28, 29}
+#: The DOA2U bone a hand's joint names as its parent.
+HAND_PARENTS = {5: 24, 11: 25}
+#: Bone -> the bone its joint hangs from.
+PARENTS = {1: 0, 0: 2, 3: 7, 8: 0, 4: 8, 7: 6, 6: 2, 5: 4,
+           9: 13, 14: 0, 10: 14, 13: 12, 12: 2, 11: 10}
+#: DOA2U's two-bone skinning table (DOA2.xbe 0x64c8b0): the number a weighted
+#: object is listed with -> (its own bone, the parent it blends to).
+WEIGHTED_BONES = {6: (6, 2), 7: (12, 2), 8: (7, 6), 9: (13, 12)}
+
+ORIGIN = (0.0, 0.0, 0.0)
+IDENTITY = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+#: DOA3 bone -> 3x3 rows turning a DOA3 bone-space vector into DOA2U's.  Every
+#: DOA3 costume's joints chain to these; a bone not listed shares its axes.
+DOA3_AXES = {
+    4: ((0, 0, -1), (0, 1, 0), (1, 0, 0)), 10: ((0, 0, 1), (0, 1, 0), (-1, 0, 0)),
+    6: ((0, -1, 0), (0, 0, -1), (1, 0, 0)), 12: ((0, 1, 0), (0, 0, -1), (-1, 0, 0)),
+    7: ((0, -1, 0), (0, 0, 1), (-1, 0, 0)), 13: ((0, 1, 0), (0, 0, 1), (1, 0, 0)),
+    8: ((0, 0, 1), (0, 1, 0), (-1, 0, 0)), 14: ((0, 0, -1), (0, 1, 0), (1, 0, 0)),
+}
+DOA3_AXES[19], DOA3_AXES[20] = DOA3_AXES[4], DOA3_AXES[10]
+
+
+def _add(a: Sequence[float], b: Sequence[float], scale: float = 1.0) -> Vec:
+    return (a[0] + scale * b[0], a[1] + scale * b[1], a[2] + scale * b[2])
+
+
+def _turn(rows, v: Sequence[float]) -> Vec:
+    return tuple(r[0] * v[0] + r[1] * v[1] + r[2] * v[2] for r in rows)
+
+
+def _to_doa3(bone: int):
+    """Rows turning a DOA2U vector of a DOA3 bone into its axes (the transpose)."""
+    return tuple(zip(*DOA3_AXES.get(bone, IDENTITY)))
+
+
+def _plain_doa3_cat(cat: bytes) -> bytes:
+    """A DOA3 cat with readable section offsets.
+
+    ``loadfile.afs`` XORs them with a key made from word 0 (FUN_00046b40).
+    """
+    words = list(struct.unpack_from("<5I", cat, 0))
+    if words[1] != 0x14:
+        key = words[0] >> 5
+        for index in range(1, 5):
+            words[index] ^= key
+            key = key * 5 // 7
+    if words[1] != 0x14 or not words[1] < words[2] < words[3] < words[4] < len(cat):
+        raise CostumeError("the base costume's .cat is not a DOA3 one")
+    return struct.pack("<5I", 1, *words[1:]) + bytes(cat[0x14:])
+
+
+def _doa3_lists(cat: bytes) -> dict[int, list[int]]:
+    """A DOA3 cat's object lists: marker byte -> object numbers."""
+    section = _u32(cat, 4)
+    cursor = section + _u32(cat, section + 8)
+    lists: dict[int, list[int]] = {}
+    current: list[int] = []
+    while cat[cursor] != 0xFF:
+        value = cat[cursor]
+        if value >= 0xF0:
+            current = lists.setdefault(value, [])
+        else:
+            current.append(value)
+        cursor += 1
+    return lists
+
+
+@dataclass
+class _Lists:
+    """A DOA2U cat's section 0, with bones in DOA3 numbers."""
+
+    #: (bone, object) pairs drawn rigidly, normal and low detail.
+    high: list[tuple[int, int]] = field(default_factory=list)
+    low: list[tuple[int, int]] = field(default_factory=list)
+    #: (number in DOA2U's skinning table, object) pairs.
+    weighted: list[tuple[int, int]] = field(default_factory=list)
+    shadow: list[int] = field(default_factory=list)
+    extra: list[int] = field(default_factory=list)
+    #: (kind, specular tag, object, material, 17 colour floats) overrides.
+    materials: list[tuple[int, int, int, int, bytes]] = field(default_factory=list)
+
+
+def _doa2u_lists(cat: bytes) -> _Lists:
+    """Read section 0 of a DOA2U cat: ``(offset, kind)`` pairs up to kind 0.
+
+    Kinds 1 and 9 list ``(1, bone, object)`` and ``(2, skinning, object)``
+    triples, 5 the shadow volumes, 7 the loose parts, 3 the material overrides.
+    """
+    section = _u32(cat, 4)
+    lists = _Lists()
+    cursor = section
+    while kind := _u32(cat, cursor + 4):
+        at = section + _u32(cat, cursor)
+        if kind == MASK32 and _u32(cat, cursor) != 2:
+            raise CostumeError(f"DOA2U skeleton version {_u32(cat, cursor)}, not 2")
+        if kind in (1, 9):
+            while cat[at]:
+                entry, bone, obj = cat[at:at + 3]
+                at += 3
+                if entry == 2 and kind == 1 and bone in WEIGHTED_BONES:
+                    lists.weighted.append((bone, obj))
+                elif entry == 1 and bone in BONES:
+                    (lists.high if kind == 1 else lists.low).append((BONES[bone], obj))
+                else:
+                    raise CostumeError(f"object {obj} is bound by ({entry}, {bone}), "
+                                       "which DOA3's skeleton lacks")
+        elif kind == 5:
+            lists.shadow = list(cat[at + 1:cat.index(0xFE, at)])
+        elif kind == 7:
+            lists.extra = list(cat[at:cat.index(0xFE, at)])
+        elif kind == 3:
+            while cat[at] != 0xFF:
+                obj, material = struct.unpack_from("<2H", cat, at + 8)
+                lists.materials.append(
+                    (cat[at], _u32(cat, at + 4), obj, material, cat[at + 12:at + 0x50]))
+                at += 0x50
+        cursor += 8
+    return lists
+
+
+@dataclass
+class Joint:
+    """One joint record: the vertices of ``obj`` that follow bone ``parent``.
+
+    Vectors use DOA2U's axes and each bone's own origin; ``bone`` is the one
+    the object is drawn with.
+    """
+
+    obj: int
+    bone: int
+    parent: int
+    #: Child, parent, parent, child: the ends of the curve the blend follows.
+    pivots: list[Vec]
+    #: (sixteenths of ``parent``, position, normal, vertices).  At 16 the
+    #: position is in the parent's space; below, it is relative to the curve.
+    runs: list[tuple[int, Vec, Vec, list[int]]]
+
+
+def _read_joints(cat: bytes, doa3: bool) -> list[Joint]:
+    """Section 3's joints (the record is in ``docs/doa2u-costumes.md``)."""
+    section = _u32(cat, 16)
+    joints = []
+    cursor = section
+    while offset := _u32(cat, cursor):
+        cursor += 4
+        if offset == 1:  # DOA2U: this joint's object is weighted instead
+            continue
+        record = section + offset
+        listing, rows = section + _u32(cat, record), section + _u32(cat, record + 4)
+        obj, bone, parent, flags = cat[record + 8:record + 12]
+        if listing <= rows:  # an emptied joint
+            continue
+        child_axes = parent_axes = IDENTITY
+        if doa3:
+            if bone in HAND_PARENTS:  # older files swap 19 and 20
+                parent = HAND_PARENTS[bone]
+            child_axes, parent_axes = (DOA3_AXES.get(BONES.get(b), IDENTITY) for b in (bone, parent))
+        elif flags & 0x30:
+            raise CostumeError(f"joint {bone}>{parent} copies another object's vertices")
+        pivots = [_turn(axes, struct.unpack_from("<3f", cat, rows + 16 * row)) for row, axes in
+                  ((6, child_axes), (7, parent_axes), (8, parent_axes), (9, child_axes))]
+        runs = []
+        row = rows + 160
+        while 0 < (weight := _u32(cat, listing)) <= 16:
+            listing += 4
+            axes = parent_axes if weight == 16 else child_axes
+            while _u32(cat, listing) != MASK32:
+                vertices = []
+                while (offset := _u32(cat, listing)) != MASK32:
+                    vertices.append(offset // VERTEX_SIZE)
+                    listing += 4
+                runs.append((weight, _turn(axes, struct.unpack_from("<3f", cat, row)),
+                             _turn(axes, struct.unpack_from("<3f", cat, row + 16)), vertices))
+                listing += 4
+                row += 32
+            listing += 4
+        joints.append(Joint(obj, bone, parent, pivots, runs))
+    return joints
+
+
+def _curve(weight: int) -> tuple[float, float, float]:
+    """The blend of both games' joints (DOA3's table at 0x2fd420).
+
+    How much of the child's pivot, the parent's and the middle one a vertex
+    with ``weight`` sixteenths of the parent follows.
+    """
+    t = weight / 16
+    return 1 - 3 * t + 2 * t * t, 2 * t * t - t, 4 * t * (1 - t)
+
+
+def _pivot(pivots: list[Vec], offset: Vec, weight: int) -> Vec:
+    """Where the joint's curve is at ``weight`` in bind pose, in the child's space."""
+    child, parent, middle = _curve(weight)
+    point = _add(ORIGIN, pivots[0], child)
+    point = _add(point, _add(pivots[1], offset, -1), parent)
+    return _add(_add(point, _add(pivots[2], offset, -1), middle / 2), pivots[3], middle / 2)
+
+
+def _joint_offset(joint: Joint, obj: Object, axes=IDENTITY) -> Vec | None:
+    """The child bone's origin in the parent's space, from the joint's own rows.
+
+    ``axes`` are the rows that turn the object's vertices into DOA2U's axes.
+
+    In bind pose a row lands on the vertex it writes, so each run gives the
+    offset; the full-weight runs give it directly.
+    """
+    full, partial = [], []
+    for weight, position, _, vertices in joint.runs:
+        gap = _add(position, _turn(axes, obj.position(vertices[0])), -1)
+        if weight == 16:
+            full.append(gap)
+            continue
+        child, parent, middle = _curve(weight)
+        share = parent + middle / 2
+        if share > 0.2:
+            point = _add(_add(gap, joint.pivots[0], child), joint.pivots[1], parent)
+            point = _add(_add(point, joint.pivots[2], middle / 2), joint.pivots[3], middle / 2)
+            partial.append(tuple(value / share for value in point))
+    gaps = full or partial
+    return tuple(statistics.median(axis) for axis in zip(*gaps)) if gaps else None
+
+
+def _offsets(joints: list[Joint], objects: list[Object], doa3: bool) -> dict[int, Vec]:
+    """Bone -> its origin in its parent's space, for the joints a costume has."""
+    offsets = {}
+    for joint in joints:
+        if joint.parent == HAND_PARENTS.get(joint.bone, PARENTS.get(joint.bone)):
+            axes = DOA3_AXES.get(joint.bone, IDENTITY) if doa3 else IDENTITY
+            offset = _joint_offset(joint, objects[joint.obj], axes)
+            if offset:
+                offsets[joint.bone] = offset
+    return offsets
+
+
+def _parent_weight(obj: Object, vertex: int) -> int:
+    """A weighted vertex's share of the parent bone, in sixteenths."""
+    if not obj.weights:
+        return 0
+    own = struct.unpack_from("<f", obj.vertices, vertex * obj.vertex_size + 12)[0]
+    return min(16, max(0, math.floor(16 * (1 - own) + 0.5)))
+
+
+def _seam_offset(child: Object, parent: Object) -> Vec:
+    """A weighted object's offset when neither costume has that joint.
+
+    The object's vertices that follow only the parent lie on the parent mesh's
+    edge, so the most common difference between the two is the offset.
+    """
+    ring = [child.position(v) for v in range(child.vertex_count) if _parent_weight(child, v) == 16]
+    mesh = {parent.position(v) for v in range(parent.vertex_count)}
+    votes: dict[tuple[int, ...], list[Vec]] = {}
+    for point in ring:
+        for other in mesh:
+            gap = _add(other, point, -1)
+            votes.setdefault(tuple(round(value * 2000) for value in gap), []).append(gap)
+    if not votes:
+        raise CostumeError(f"weighted object {child.index} has no edge on its parent bone")
+    return tuple(statistics.median(axis) for axis in zip(*max(votes.values(), key=len)))
+
+
+class _Skeleton:
+    """Moves DOA2U bone-space points onto the DOA3 costume's skeleton.
+
+    Most fighters have one skeleton in both games.  Where a limb's length
+    differs its points move along with the joint at its end, and the torso and
+    hips spread the difference between their joints.  Vectors use DOA2U's axes.
+    """
+
+    #: Limb bone -> the bone at its far end.
+    ENDS = {4: 5, 8: 4, 10: 11, 14: 10, 6: 7, 7: 3, 12: 13, 13: 9, 19: 5, 20: 11}
+
+    def __init__(self, source: dict[int, Vec], target: dict[int, Vec]) -> None:
+        self.source = dict(source)
+        #: Bone -> how far its origin moves in its parent's space.  The games
+        #: differ by 22 mm or more; a costume's own rows can be off by 2 mm.
+        self.change = {}
+        for bone in source.keys() & target.keys():
+            change = _add(target[bone], source[bone], -1)
+            if math.hypot(*change) > 0.005:
+                self.change[bone] = change
+        for elbow, wrist in ((4, 5), (10, 11)):
+            if elbow in self.change and wrist not in target:
+                # No joint at the base's wrist to measure: only the elbow moves
+                # along the arm between the games, so the forearm makes up for it.
+                self.change[wrist] = _add(ORIGIN, self.change[elbow], -1)
+                self.source.setdefault(wrist, source[elbow])
+
+    def shift(self, bone: int, point: Sequence[float]) -> Vec:
+        """How far a point of a DOA3-numbered bone moves."""
+        if not self.change:
+            return ORIGIN
+        if bone in self.ENDS:
+            end = self.ENDS[bone]
+            if end not in self.change:
+                return ORIGIN
+            axis = self.source[end]
+            along = sum(p * a for p, a in zip(point, axis)) / sum(a * a for a in axis)
+            return _add(ORIGIN, self.change[end], min(1.0, max(0.0, along)))
+        left = point[0] > 0
+        if bone == 0 and 1 in self.source and 8 in self.source:
+            up = min(1.0, max(0.0, point[1] / self.source[1][1]))
+            out = min(1.0, abs(point[0] / self.source[8][0]))
+            neck = self.change.get(1, ORIGIN)
+            arm = self.change.get(8 if left else 14, ORIGIN)
+            return _add(ORIGIN, _add(neck, _add(arm, neck, -1), out), up)
+        if bone == 2 and 0 in self.source:
+            up = min(1.0, max(0.0, point[1] / self.source[0][1]))
+            thigh, waist = self.change.get(6 if left else 12, ORIGIN), self.change.get(0, ORIGIN)
+            return _add(thigh, _add(waist, thigh, -1), up)
+        return ORIGIN
+
+    def fit(self, bone: int, point: Sequence[float]) -> Vec:
+        return _add(point, self.shift(bone, point))
+
+
+# ---- Materials ---------------------------------------------------------------
 
 #: Real triangles per strip command the rebuild writes; even, so every command
 #: after the first starts at an even strip position and keeps its winding.
@@ -884,42 +713,26 @@ def _strip_commands(strip: list[int]) -> tuple[list[int], list[tuple[int, int, i
         start += count
 
 
-def _record_blocks(data: bytes, start: int) -> tuple[list[tuple[int, int]], int]:
-    """A DOA3 record's material blocks as ``(offset, length)`` and the record's end.
-
-    A block is ``[0x8000000x][dwords]`` and ``dwords * 4`` bytes long in all;
-    the record ends with ``0, 0x12345678``.
-    """
-    blocks = []
-    cursor = start + 0x60
-    while _u32(data, cursor) & MATERIAL_BLOCK:
-        length = 4 * _u32(data, cursor + 4)
-        blocks.append((cursor, length))
-        cursor += length
-    if data[cursor:cursor + 8] != RECORD_TRAILER:
-        raise CostumeError(f"the record at {start:#x} does not end in its trailer")
-    return blocks, cursor + 8
-
-
 def _doa2u_commands(obj: Object) -> list[tuple[bytes, int, int]]:
     """A DOA2U object's material commands as ``(command, first index, index count)``.
 
-    A command is ``[0x8000000x][size in bytes]``, a flags word at +0x0c (bit 2
-    turns fog off), a D3DMATERIAL8 at +0x20, the stage count ``S`` at +0x64,
-    lighting (bit 0) and specular (bit 1) at +0x68, ``S`` 16-byte texture
+    A command is ``[0x8000000x][size in bytes]``, a flags word at +0x0c, a
+    D3DMATERIAL8 at +0x20, the stage count ``S`` at +0x64, lighting (bit 0) and
+    specular (bit 1) at +0x68, the specular tag at +0x6c, ``S`` 16-byte texture
     stages at +0x70 laid out as DOA3's, then one strip range ``[0x20, first
-    index, triangles, flag]``.  The ranges tile the object's index list, and
-    each is drawn as a strip of its own.
+    index, triangles, flag]``.
     """
     material = obj.material
     commands = []
-    cursor = DOA2U_COMMANDS - DOA2U_LAYOUT_BLOCKS
+    cursor = 0
     while cursor + 8 <= len(material) and _u32(material, cursor) & MATERIAL_BLOCK:
         size = _u32(material, cursor + 4)
         geometry = cursor + 0x70 + 16 * _u32(material, cursor + 0x64)
         if geometry + 16 > cursor + size or cursor + size > len(material):
             raise CostumeError(f"object {obj.index} has a material command past its record")
         _, first, triangles, _ = struct.unpack_from("<4I", material, geometry)
+        if 2 * (first + triangles + 2) > len(obj.indices):
+            raise CostumeError(f"object {obj.index} draws past its index list")
         commands.append((material[cursor:cursor + size], first, triangles + 2))
         cursor += size
     return commands
@@ -933,32 +746,33 @@ LIGHTING_MODES = {3: 0, 1: 4, 2: 2, 0: 2}
 #: sorted, blended pass, as DOA3's draw type 1 does (kasA0's hair and eyes).
 BLENDED_PATHS = {1, 3, 4, 5}
 #: The cull mode a block's first strip command sets, by the cull bits in its
-#: flags word (+0x0c), as DOA2U's engine maps them (DOA2.xbe 0x7b0278).  kasA0
-#: culls its blocks flagged 1 with 0x901, but a DOA2U part culled that way in
-#: DOA3 lost its front faces (the chest skin vanished).
+#: flags word (+0x0c), as DOA2U's engine maps them (DOA2.xbe 0x7b0278).
+#: Retail DOA3 blocks wound as DOA2U's strips are use 0x900 for flag 1 too.
 CULL_MODES = {0: 0, 1: 0x900, 2: 0x901, 3: 0}
 
 
-def _doa3_material(command: bytes, sphere) -> bytes:
+#: Stage modes that read the texture's alpha; DOA3 marks those textures.
+ALPHA_MODES = {1, 4}
+
+
+def _doa3_material(command: bytes, colours: bytes, sphere, alpha: set[int]) -> bytes:
     """A DOA3 block's head for one DOA2U material command.
 
     Words 0-8 are the marker (bit 0 turns fog off), the size (set with the
-    commands, see :func:`_material_block`), the draw type (1 blended, 0
-    plain), the flags word's cull bits, the bounding sphere and the lighting
-    word.  The D3DMATERIAL8 and the stages follow as in DOA2U, with ``S`` at
-    +0x68 and the
+    commands, see :func:`_material_block`), the draw type (low half 1 blended
+    or 0 plain; high half 2 leaves the depth buffer alone, DOA2U's flag 8), the
+    flags word's cull bits, the bounding sphere and the lighting word.  The
+    D3DMATERIAL8 and the stages follow as in DOA2U, with ``S`` at +0x68 and the
     stages, whose first word is a texture number, at +0x6c.
     """
-    stages = _u32(command, 0x64)
-    blended = int(_u32(command, 0) & 7 in BLENDED_PATHS)
+    stages = bytearray(command[0x70:0x70 + 16 * _u32(command, 0x64)])
+    for stage in range(0, len(stages), 16):
+        struct.pack_into("<I", stages, stage + 4, _u32(stages, stage) in alpha)
     flags = _u32(command, 0x0C)
-    head = struct.pack("<4I4fI", MATERIAL_BLOCK | (flags >> 2 & 1), 0, blended, flags & 3,
+    draw_type = (_u32(command, 0) & 7 in BLENDED_PATHS) | (0x20000 if flags & 8 else 0)
+    head = struct.pack("<4I4fI", MATERIAL_BLOCK | (flags >> 2 & 1), 0, draw_type, flags & 3,
                        *sphere, LIGHTING_MODES[_u32(command, 0x68) & 3])
-    return head + command[0x20:0x64] + struct.pack("<I", stages) + command[0x70:0x70 + 16 * stages]
-
-
-# A command with no texture stage, for a slot that draws nothing.
-EMPTY_COMMAND = struct.pack("<I", MATERIAL_BLOCK).ljust(0x70, b"\0")
+    return head + colours + struct.pack("<I", len(stages) // 16) + bytes(stages)
 
 
 def _material_block(head: bytes, commands, base: int) -> bytes:
@@ -980,377 +794,557 @@ def _material_block(head: bytes, commands, base: int) -> bytes:
     return bytes(block)
 
 
-def _rebuild_header(data: bytes, first_record: int, lists):
-    """Put each record's index list straight after it, as the game reads it.
+def _doa3_blocks(obj: Object) -> list[bytearray]:
+    """A DOA3 object's material blocks."""
+    blocks = []
+    cursor = 0
+    while cursor + 8 <= len(obj.material) and _u32(obj.material, cursor) & MATERIAL_BLOCK:
+        size = 4 * _u32(obj.material, cursor + 4)
+        if size < 0x74:
+            raise CostumeError(f"base object {obj.index} has a malformed material block")
+        blocks.append(bytearray(obj.material[cursor:cursor + size]))
+        cursor += size
+    return blocks
 
-    The fight draws a part from the list that follows its record, through the
-    strip commands in its material blocks, not through the record's index
-    pointer.  So the records are walked in file order and rewritten with their
-    lists after them: ``lists`` maps a record to ``(material head, strip)``
-    blocks that replace its own, each drawing its strip.  The header grows by a
-    4 KiB multiple and the data after it moves by the same amount.  Returns the
-    bank and that shift.
+
+def _base_skin(cat: bytes, objects: list[Object], head: int) -> bytes | None:
+    """The colours DOA3 draws the character's skin with.
+
+    That is the head's first plain material after the cat's own overrides
+    (section 0, kind 3): 0x4c-byte records ``(kind, object, material, flag, 17
+    floats)``, where kind 1 sets one material, 2 every material of the object
+    with that one's specular colour, and 3 every such material of the model
+    (FUN_000495e0).
     """
-    header = _u32(data, BANK_HEADER_WORD)
-    starts = {}
-    region = bytearray()
-    cursor = first_record
-    records = []
-    while cursor < header and data[cursor:cursor + 4] == OBJECT_TAG:
-        _, end = _record_blocks(data, cursor)
-        count = _u32(data, cursor + 0x18)
-        if cursor in lists:
-            words: list[int] = []
-            record = bytearray(data[cursor:cursor + 0x60])
-            for head, strip in lists[cursor]:
-                piece, commands = _strip_commands(strip)
-                record += _material_block(head, commands, len(words))
-                words += piece
-            record += RECORD_TRAILER
+    blocks = {(obj.index, number): block for obj in objects
+              for number, block in enumerate(_doa3_blocks(obj))}
+    section = _u32(cat, 4)
+    cursor = section + 4
+    while kind := _u32(cat, cursor):
+        at = section + _u32(cat, cursor + 4)
+        while kind == 3 and cat[at] != 0xFF:
+            scope, obj, material = struct.unpack_from("<3H", cat, at)
+            if (obj, material) in blocks:
+                specular = bytes(blocks[obj, material][0x44:0x50])
+                for (owner, number), block in blocks.items():
+                    same = block[0x44:0x50] == specular
+                    if ((owner, number) == (obj, material) or scope == 2 and owner == obj and same
+                            or scope == 3 and same):
+                        block[0x24:0x68] = cat[at + 8:at + 0x4C]
+            at += 0x4C
+        cursor += 8 if kind in (1, 3, 4) else 4
+    for (owner, _), block in blocks.items():
+        if owner == head and not _u32(block, 8) & 1:
+            return bytes(block[0x24:0x68])
+    return None
+
+
+def _colours(objects: list[Object], lists: _Lists,
+             skin: bytes | None) -> Callable[[int, int, bytes], bytes]:
+    """How to colour a DOA2U command: ``(object, number, command) -> D3DMATERIAL8``.
+
+    A cat override names a specular tag (+0x6c of a command): kind 1 sets one
+    material, 2 the tag in one object, 3 the tag everywhere.  The skin's tag
+    often has no override in the cat, because DOA2U's executable colours it for
+    each character; it then takes the DOA3 costume's skin.
+    """
+    single = {(obj, material): colours
+              for kind, _, obj, material, colours in lists.materials if kind == 1}
+    tagged = {(obj if kind == 2 else None, tag): colours
+              for kind, tag, obj, _, colours in lists.materials if kind != 1}
+    head = next((obj for bone, obj in lists.high if bone == 1), None)
+    if head is not None and skin:
+        for command, _, _ in _doa2u_commands(objects[head]):
+            if _u32(command, 0) & 7 not in BLENDED_PATHS:
+                tagged.setdefault((None, _u32(command, 0x6C)), skin)
+                break
+
+    def colours(obj: int, number: int, command: bytes) -> bytes:
+        tag = _u32(command, 0x6C)
+        return (single.get((obj, number)) or tagged.get((obj, tag)) or tagged.get((None, tag))
+                or command[0x20:0x64])
+    return colours
+
+
+# ---- Writing the DOA3 pair ---------------------------------------------------
+
+@dataclass
+class _Mesh:
+    """An output object: DOA3 vertices, and ``(command, colours, strip)`` ranges."""
+
+    vertices: bytearray = field(default_factory=bytearray)
+    ranges: list[tuple[bytes, bytes, list[int]]] = field(default_factory=list)
+
+
+#: One point and a strip of no area, for a bone with nothing to draw.
+EMPTY_VERTEX = struct.pack("<8f", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+EMPTY_COMMAND = struct.pack("<I", MATERIAL_BLOCK).ljust(0x70, b"\0")
+
+
+def _bank_textures(xpr: bytes) -> tuple[list[bytes], bytes]:
+    """A bank's texture entries, re-based on the texture data it also returns.
+
+    The resource table follows the model: 12-byte vertex-buffer entries, then
+    20-byte texture entries (``0x00040001``, an offset from the header's end,
+    zero, format, size), then ``0xffffffff``.
+    """
+    header = _u32(xpr, BANK_HEADER_WORD)
+    cursor = MDL_OFFSET + _u32(xpr, MDL_OFFSET - 4)
+    entries = []
+    while (word := _u32(xpr, cursor)) != MASK32:
+        if word & RESOURCE_KIND == TEXTURE_KIND:
+            entries.append(xpr[cursor:cursor + 20])
+            cursor += 20
+        elif word & RESOURCE_KIND == 0:
+            cursor += 12
         else:
-            source = _u32(data, cursor + 0x1C)
-            words = list(struct.unpack_from(f"<{count}H", data, source))
-            record = bytearray(data[cursor:end])
-        old_list_end = end + 2 * count
-        cursor = old_list_end + (-old_list_end % 4)
-        new_start = first_record + len(region)
-        starts[len(records)] = new_start
-        struct.pack_into("<I", record, 0x18, len(words))
-        struct.pack_into("<I", record, 0x1C, new_start + len(record))
-        region += record + struct.pack(f"<{len(words)}H", *words)
-        region += b"\0" * (-len(region) % 4)
-        records.append(record)
-    if not records:
-        raise CostumeError(f"no object record at {first_record:#x}")
-    tail = data[cursor:header]
-    grown = first_record + len(region) + len(tail) - header
-    delta = _align(max(grown, 0), 0x1000)
-    out = bytearray(data[:first_record] + region + tail + b"\0" * (delta - grown) + data[header:])
-
-    struct.pack_into("<I", out, BANK_HEADER_WORD, header + delta)
-    struct.pack_into("<I", out, BANK_TABLE_WORD, _u32(data, BANK_TABLE_WORD) + grown)
-    old_starts = []
-    cursor = first_record
-    while cursor < header and data[cursor:cursor + 4] == OBJECT_TAG:
-        old_starts.append(cursor)
-        _, end = _record_blocks(data, cursor)
-        list_end = end + 2 * _u32(data, cursor + 0x18)
-        cursor = list_end + (-list_end % 4)
-    moved = {old: starts[number] for number, old in enumerate(old_starts)}
-    for new_start in moved.values():
-        if _u32(out, new_start + 0x14):
-            struct.pack_into("<I", out, new_start + 0x14, _u32(out, new_start + 0x14) + delta)
-    count = _u32(data, MDL_OFFSET + 4)
-    for number in range(count):
-        entry = OBJECT_TABLE + 4 * number
-        old = _u32(data, entry)
-        if old in moved:
-            struct.pack_into("<I", out, entry, moved[old])
-    struct.pack_into("<I", out, BANK_TOTAL_WORD, len(out))
-    return bytes(out), delta
+            raise CostumeError(f"the .xpr holds a resource of an unknown kind ({word:#x})")
+    first = min((_u32(entry, 4) for entry in entries), default=0)
+    rebased = [entry[:4] + struct.pack("<I", _u32(entry, 4) - first) + entry[8:] for entry in entries]
+    return rebased, xpr[header + first:_u32(xpr, BANK_TOTAL_WORD)] if entries else b""
 
 
-def convert_by_bone(doa2u_xpr: bytes, base_xpr: bytes, tables: BoneTables,
-                    grow: bool = False) -> tuple[bytes, dict]:
-    """Lay each DOA2U object into a DOA3 slot bound to the corresponding bone.
+def _stages(command: bytes) -> range:
+    """The offsets of a DOA2U command's texture stages."""
+    return range(0x70, 0x70 + 16 * _u32(command, 0x64), 16)
 
-    The reference costume keeps its records, counts, split words, offsets and
-    material blocks, so its cat, skeleton and draw plan stay valid; only the
-    vertex and index bytes move.  A bone with more DOA2U objects than slots
-    merges the surplus into the bone's slots, up to their room.
 
-    With ``grow`` the slots are no longer bounded by the reference: the data
-    after the header is rebuilt from the DOA2U vertices and textures, and every
-    record gets a material block per DOA2U material command (see :func:`_grow`),
-    so a costume that needs more vertices or indices than its reference still
-    converts whole, in its own colours.  A bank past the costume-select buffer
-    raises :class:`CostumeError`.  A slot with no object for its bone is then
-    written as one degenerate fan instead of keeping the reference costume's
-    part.  The reference's vertex layout is gone, so a cat that keeps the
-    reference soft-body table welds onto the wrong vertices; drop or replace it.
+def _write_bank(meshes: list[_Mesh], textures: list[bytes], texels: bytes) -> tuple[bytes, list[int]]:
+    """Build the DOA3 ``.xpr``; also returns each object's vertex data offset.
+
+    The header holds the object records, each followed by its index list as the
+    fight reads it (FUN_00157700), and the resource table.  The data after it
+    is every object's vertex buffer, then the textures.
     """
-    source = parse_doa2u(doa2u_xpr)
-    base = parse_doa3(base_xpr)
+    used = [(_u32(command, stage), _u32(command, stage + 8))
+            for mesh in meshes for command, _, _ in mesh.ranges for stage in _stages(command)]
+    named = {texture for texture, _ in used} - {NO_TEXTURE}
+    if named and max(named) >= len(textures):
+        raise CostumeError(f"a material names texture {max(named)} of {len(textures)}")
+    alpha = {texture for texture, mode in used if mode in ALPHA_MODES} & named
 
-    by_index = {obj.index: obj for obj in source.objects}
-    pairs = {slot: [by_index[n] for n in numbers if n in by_index]
-             for slot, numbers in tables.pairs.items()}
-    paired = {obj.index for objs in pairs.values() for obj in objs}
-    bone_by_slot: dict[int, int] = {}
-    slots_by_bone: dict[int, list[Object]] = {}
-    for slot in base.objects:
-        bone = tables.doa3_objects.get(slot.index)
-        if bone is not None and slot.index not in pairs:
-            bone_by_slot[slot.index] = bone
-            slots_by_bone.setdefault(bone, []).append(slot)
-    objects_by_bone: dict[int, list[Object]] = {}
-    unplaced = []
-    for obj in source.objects:
-        if obj.index in paired:
-            continue
-        bone = tables.bone_for(obj.index)
-        if bone is None or not obj.vertex_count or not obj.index_count:
-            unplaced.append(obj.index)
-            continue
-        objects_by_bone.setdefault(bone, []).append(obj)
+    data = bytearray()
+    records = bytearray()
+    starts, relative = [], []
+    first = OBJECT_TABLE + 4 * len(meshes)
+    for number, mesh in enumerate(meshes):
+        count = len(mesh.vertices) // VERTEX_SIZE
+        if count > 0x10000:
+            raise CostumeError(f"object {number} has {count} vertices, more than an index can name")
+        starts.append(first + len(records))
+        relative.append(len(data))
+        data += mesh.vertices + b"\0" * (-len(mesh.vertices) % DATA_ALIGN)
+        blocks = bytearray()
+        words: list[int] = []
+        for command, colours, strip in mesh.ranges:
+            piece, strips = _strip_commands(strip)
+            head = _doa3_material(command, colours, _sphere(mesh.vertices, strip), alpha)
+            blocks += _material_block(head, strips, len(words))
+            words += piece
+        blocks += RECORD_TRAILER
+        record = bytearray(0x60)
+        record[:4] = OBJECT_TAG
+        # The vertex offset at +0x14 waits for the header's size.
+        struct.pack_into("<5I", record, 0x0C, count, count, 0, len(words),
+                         starts[-1] + len(record) + len(blocks))
+        struct.pack_into("<4f", record, 0x50, *_sphere(mesh.vertices, range(count)))
+        records += record + blocks + struct.pack(f"<{len(words)}H", *words)
+        records += b"\0" * (-len(records) % 4)
+    table = b"".join(struct.pack("<3I", 0x00800001, offset, 0) for offset in relative)
+    for entry in textures:
+        kind, offset, lock, texture_format, size = struct.unpack("<5I", entry)
+        # DOA3's banks put textures on DMA channel B (format bits 0-1 = 2).
+        table += struct.pack("<5I", kind, len(data) + offset, lock, texture_format & ~3 | 2, size)
+    table += struct.pack("<I", MASK32)
+    data += texels
+    model_end = first + len(records)
+    header = _align(model_end + len(table), HEADER_ALIGN)
+    out = bytearray(struct.pack("<5I", XPR_MAGIC, header + len(data), header, MATERIAL_BLOCK,
+                                model_end - MDL_OFFSET))
+    out += MODEL_TAG + struct.pack("<4I", len(meshes), len(textures), len(alpha), len(meshes))
+    out += struct.pack(f"<{len(starts)}I", *starts) + records + table
+    out += b"\0" * (header - len(out)) + data
+    for start, offset in zip(starts, relative):
+        struct.pack_into("<I", out, start + 0x14, header + offset)
+    return bytes(out), [header + offset for offset in relative]
 
-    if grow:
-        frames = {slot.index: tables.frames[bone] for slot in base.objects
-                  if (bone := tables.doa3_objects.get(slot.index)) in tables.frames}
-        return _convert_grown(base, base_xpr, bone_by_slot, objects_by_bone, unplaced,
-                              bank_textures(doa2u_xpr), pairs, frames)
-    # shortcut: without grow a paired slot keeps the reference part; pairs need grow.
 
-    vertex_room = _slot_room(base, len(base_xpr), "vertex_offset")
-    index_room = _slot_room(base, len(base_xpr), "index_offset")
-    capacity = {obj.index: (vertex_room[obj.vertex_offset], index_room[obj.index_offset])
-                for obj in base.objects if obj.vertex_offset and obj.index_offset}
+def _write_lists(lists: Sequence[tuple[int, list[int]]]) -> bytes:
+    """Section 0: the ``0x100`` flags word, kind 1 with its script's offset, the script.
 
-    buffer = bytearray(base_xpr)
-    placed = []
-    written = 0
-    for bone, slots in slots_by_bone.items():
-        remaining = sorted(objects_by_bone.get(bone, []), key=lambda obj: obj.index)
-        for slot in slots:
-            if slot.index not in capacity:
+    The script is a byte string of marked lists: 0xfe a normal-detail object
+    for each of bones 0-14, 0xfd the eyes, 0xfb the wrist halves of the
+    forearms, 0xf9 the low-detail body, 0xf8 the shadow volumes, 0xf7 four
+    loose parts.
+    """
+    script = b"".join(bytes((marker, *numbers)) for marker, numbers in lists if numbers)
+    return struct.pack("<4I", 0x100, 1, 16, 0) + script + b"\xff"
+
+
+def _write_joints(joints: list[Joint]) -> bytes:
+    """Section 3: a zero-ended offset table, then each joint's record, rows and list.
+
+    A record is the list's and the rows' offsets, then the object, bone, parent
+    and flags bytes.  The rows are three pairs of matching axes (child,
+    parent), the four pivots, then a position and a normal for each run.  The
+    list is, for each weight, its runs of vertex byte offsets.
+    """
+    if len(joints) > MAX_JOINTS:
+        raise CostumeError(f"{len(joints)} joints, more than DOA3's {MAX_JOINTS}")
+    out = bytearray(4 * (len(joints) + 1))
+    for number, joint in enumerate(joints):
+        child, parent = _to_doa3(joint.bone), _to_doa3(joint.parent)
+        rows = bytearray()
+        for axis in IDENTITY:
+            # The parent-space direction that is this axis of the child's.
+            match = _turn(parent, _turn(DOA3_AXES.get(joint.bone, IDENTITY), axis))
+            rows += struct.pack("<8f", *axis, 0.0, *match, 0.0)
+        for pivot, axes in zip(joint.pivots, (child, parent, parent, child)):
+            rows += struct.pack("<4f", *_turn(axes, pivot), 1.0)
+        listing = bytearray()
+        for weight in (16, *range(1, 16)):
+            runs = [run for run in joint.runs if run[0] == weight]
+            if not runs:  # a weight with no runs would be read as one
                 continue
-            vertices, indices, used = _merge_objects(remaining, *capacity[slot.index])
-            remaining = [obj for obj in remaining if obj.index not in used]
-            _write_slot(buffer, slot, vertices, indices, capacity[slot.index])
-            written += len(vertices) // DOA3_VERTEX_STRIDE
-            for number in used:
-                placed.append((number, slot.index))
-        for obj in remaining:
-            unplaced.append(obj.index)
-
-    placed_objects = {source_index for source_index, _ in placed}
-    report = {
-        "objects": len(source.objects),
-        "placed": len(placed_objects),
-        "slots": len(capacity),
-        "filled": len({slot_index for _, slot_index in placed}),
-        "vertices": written,
-        "missing": sorted(obj.index for obj in source.objects
-                          if obj.vertex_count and obj.index not in placed_objects),
-        "unmapped": sorted(unplaced),
-    }
-    return bytes(buffer), report
+            axes = parent if weight == 16 else child
+            listing += struct.pack("<I", weight)
+            for _, position, normal, vertices in runs:
+                rows += struct.pack("<8f", *_turn(axes, position), 1.0, *_turn(axes, normal), 0.0)
+                listing += struct.pack(f"<{len(vertices) + 1}I",
+                                       *(vertex * VERTEX_SIZE for vertex in vertices), MASK32)
+            listing += struct.pack("<I", MASK32)
+        listing += struct.pack("<I", 0)
+        struct.pack_into("<I", out, 4 * number, len(out))
+        at = _align(len(out) + 12, 16)
+        out += struct.pack("<2I4B", at + len(rows), at, joint.obj, joint.bone, joint.parent, 1)
+        out += b"\0" * (at - len(out)) + rows + listing
+    return bytes(out)
 
 
-def _slot_blocks(pieces, rows=None) -> tuple[bytes, list[tuple[bytes, list[int]]]]:
-    """One slot's vertex buffer, and a material block per DOA2U material command.
-
-    The pieces' vertices are concatenated (turned by ``rows`` where the bone's
-    axes differ), and each command's strip range is renumbered into them, so
-    every range keeps its own material and texture.
-    """
-    vertices = bytearray()
-    ranges = []
-    for piece in pieces:
-        first = len(vertices) // DOA3_VERTEX_STRIDE
-        vertices += _repack_vertices(piece.vertices, piece.weights)
-        words = struct.unpack_from(f"<{len(piece.indices) // 2}H", piece.indices)
-        commands = _doa2u_commands(piece)
-        if not commands:
-            raise CostumeError(f"DOA2U object {piece.index} has no material command")
-        for command, start, count in commands:
-            ranges.append((command, [first + word for word in words[start:start + count]]))
-    data = _rotate(bytes(vertices), rows) if rows else bytes(vertices)
-    return data, [(_doa3_material(command, _sphere(data, strip)), strip)
-                  for command, strip in ranges]
+def _write_cat(sections: Sequence[bytes]) -> bytes:
+    out = bytearray(0x14)
+    for number, section in enumerate(sections, 1):
+        if number > 1:  # the game knows a plain cat by section 0 at 0x14
+            out += b"\0" * (-len(out) % 16)
+        struct.pack_into("<I", out, 4 * number, len(out))
+        out += section
+    struct.pack_into("<I", out, 0, 1)
+    return bytes(out)
 
 
-EMPTY_BLOCKS = [(_doa3_material(EMPTY_COMMAND, (0.0, 0.0, 0.0, 0.0)), EMPTY_INDICES)]
-
-
-def _convert_grown(base: Model, base_xpr: bytes, bone_by_slot, objects_by_bone,
-                   unplaced, textures,
-                   pairs: dict[int, list[Object]] | None = None,
-                   frames: dict[int, list[list[int]]] | None = None) -> tuple[bytes, dict]:
-    """Fill every slot with its geometry, materials and the DOA2U textures.
-
-    One object per slot of its bone; a bone with more objects than slots merges
-    the rest into its last slot, and a slot with nothing to hold becomes one
-    degenerate fan, so no part of the reference costume shows through.  The
-    record before the listed ones (kasA0's ponytail, see :func:`_first_record`)
-    is emptied the same way: its material named the reference's textures.
-    """
-    position = {slot.index: index for index, slot in enumerate(base.objects)}
-    queues = {bone: sorted(objs, key=lambda obj: -obj.vertex_count)
-              for bone, objs in objects_by_bone.items()}
-    chosen: dict[int, list[Object]] = {slot.index: [] for slot in base.objects}
-    last: dict[int, int] = {}
-    for slot in base.objects:
-        queue = queues.get(bone_by_slot.get(slot.index))
-        if queue:
-            chosen[slot.index].append(queue.pop(0))
-            last[bone_by_slot[slot.index]] = slot.index
-    for bone, queue in queues.items():
-        if not queue:
-            continue
-        if bone in last:
-            chosen[last[bone]].extend(queue)
-            queue.clear()
-        unplaced.extend(obj.index for obj in queue)
-    for slot_index, objs in (pairs or {}).items():
-        if slot_index in chosen:
-            chosen[slot_index] = list(objs)
-
-    fills = []
-    first = _first_record(base_xpr, base)
-    if first not in {slot.record_start for slot in base.objects}:
-        hidden = _read_objects(base_xpr, [first], "doa3")[0]
-        hidden.index = -1
-        fills.append((-1, hidden, EMPTY_VERTEX, EMPTY_BLOCKS))
-    placed = []
-    written = 0
-    for slot in base.objects:
-        pieces = chosen[slot.index]
-        if not pieces:
-            fills.append((position[slot.index], slot, EMPTY_VERTEX, EMPTY_BLOCKS))
-            continue
-        vertices, blocks = _slot_blocks(pieces, (frames or {}).get(slot.index))
-        written += len(vertices) // DOA3_VERTEX_STRIDE
-        placed.extend(obj.index for obj in pieces)
-        fills.append((position[slot.index], slot, vertices, blocks))
-
-    buffer = bytearray(base_xpr)
-    _grow(buffer, base, fills, textures)
-    report = {
-        "objects": len(placed),
-        "placed": len(placed),
-        "slots": len(fills),
-        "filled": sum(1 for slot in base.objects if chosen[slot.index]),
-        "vertices": written,
-        "textures": len(textures),
-        "missing": sorted(unplaced),
-        "unmapped": sorted(unplaced),
-    }
-    return bytes(buffer), report
-
-
-def attach_physics(base_cat: bytes, section: bytes) -> bytes:
-    """Point a DOA3 costume cat's section 1 at an appended physics section.
-
-    The sections already in the file keep their offsets, so nothing inside them
-    has to move: section 1 is the soft-body table both games read, and every
-    pointer in it is relative to the section's own start.  Section 1 starts at
-    the header word at 8; the word at 4 starts section 0, the part table, and
-    emptying that hides every blended part.
-    """
-    cat = bytearray(base_cat)
-    offset = len(cat) + (-len(cat) % 4)
-    cat += b"\0" * (offset - len(cat))
-    struct.pack_into("<I", cat, 8, offset)
-    return bytes(cat) + section
+def _section(cat: bytes, number: int) -> bytes:
+    start = _u32(cat, 4 * number)
+    ends = [_u32(cat, 4 * other) for other in range(1, 5)] + [len(cat)]
+    return cat[start:min(end for end in ends if end > start)]
 
 
 def empty_physics_section() -> bytes:
-    """A soft-body table with no records: the costume keeps nothing swinging."""
-    return struct.pack("<b3xI", -1, 0)
+    """A soft-body table with no records: the parts it would draw are absent."""
+    return struct.pack("<2I", 0xFF, 0)
 
 
-def drop_face_animation(cat: bytes) -> bytes:
-    """Switch off a DOA3 costume cat's face and joint callbacks.
+def still_face_section() -> bytes:
+    """A face section with every callback off, as one retail costume has.
 
-    Section 2 (header word 0xc) is a ``LNK\\0`` block whose word at 0x10 names
-    a table: an entry count, then one data offset per callback.
-    ``FUN_0004b920`` enables callback ``i`` of the 13 at ``0x2fd110`` when entry
-    ``i + 1`` is not negative; their apply functions (``0x49b30`` and
-    ``FUN_00048300``) write positions into the reference model's vertices by
-    index, which tears a converted head apart.  A count of 0 enables none.
+    The section is a count, then a data offset for each callback, negative for
+    off; ``FUN_0004b920`` reads it so when it has no ``LNK\\0`` header.  The
+    callbacks move vertices by number, so another head's data would tear this
+    one apart.
     """
-    out = bytearray(cat)
-    section = _u32(out, 0x0C)
-    table = section + _u32(out, section + 0x10) if out[section:section + 4] == b"LNK\0" else section
-    struct.pack_into("<I", out, table, 0)
-    return bytes(out)
+    return struct.pack("<8I", 7, *(MASK32,) * 7)
 
 
-def drop_joint_welds(cat: bytes) -> bytes:
-    """Switch off the reference model's per-item vertex rewrites.
+def _hook(module: str, name: str) -> Callable[..., bytes] | None:
+    """An optional converter; a costume converts without it."""
+    try:
+        return getattr(importlib.import_module(module), name, None)
+    except ImportError:
+        return None
 
-    Section 3 (header word 0x10) holds offsets to item records.  A record's
-    first word points to the destination byte-offset lists ``FUN_0004f5b8``
-    uses to weld joints every frame.  Those offsets and the optional source
-    lists selected by flag bits 0x10 and 0x20 belong to the reference model,
-    not the converted one.  A zero first control word skips the destination
-    lists; clearing those bits skips the source copies and transforms.  The
-    item records and their matrix offsets stay intact for binding and drawing.
+
+# ---- Conversion --------------------------------------------------------------
+
+#: A base costume's eye radius -> how much further right, up and forward DOA2U
+#: sets the character's left eye bone than DOA3 does.  Both games keep these
+#: bones in the executable, not in a costume, and they differ for Kasumi and Lei
+#: Fang only (measured from both; the other fighters agree to 0.1 mm).
+EYE_SHIFTS = {0.0188: (-0.0008, -0.0001, 0.0019), 0.0196: (-0.0004, -0.0016, 0.0056)}
+
+
+def _eye_shift(objects: list[Object], lists: dict[int, list[int]]) -> Vec:
+    if lists.get(0xFD):
+        eye = objects[lists[0xFD][0]]
+        across = [eye.position(vertex)[0] for vertex in range(eye.vertex_count)]
+        for radius, shift in EYE_SHIFTS.items():
+            if across and abs((max(across) - min(across)) / 2 - radius) < 1e-4:
+                return shift
+    return ORIGIN
+
+
+def _physics_bones(cat: bytes) -> Iterator[tuple[int, int, bool]]:
+    """``(object, DOA2U bone, stretches)`` for the objects the soft bodies draw.
+
+    Entries are ``(kind, offset)``; kind 0xfe repeats the kind before it.  A
+    strand (1) and a cloth (2) are in their bone's space and stretch with it; a
+    prop (3) has its own origin.
     """
-    out = bytearray(cat)
-    section = _u32(out, 0x10)
-    for item in range(16):
-        relative = _u32(out, section + 4 * item)
-        if relative == 0:
-            break
-        record = section + relative
-        weld = section + _u32(out, record)
-        struct.pack_into("<I", out, weld, 0)
-        out[record + 0x0B] &= ~0x30
-    return bytes(out)
-
-
-#: kasA0's shin and forearm weld items turn a child-space point into the
-#: parent's space by this rotation (180 degrees about y) plus the joint length
-#: along z; every full-weight source row of those items fits it exactly.
-WELD_TURN = (-1.0, 1.0, -1.0)
-#: The weld transform data starts with a 160-byte header the routine builds its
-#: matrices from; one 32-byte source row per run follows.
-WELD_HEADER = 160
-
-
-def weld_joints(cat: bytes, xpr: bytes, doa2u_xpr: bytes, tables: BoneTables) -> bytes:
-    """Point the reference's weld items at converted weighted parts.
-
-    Section 3's item for a slot (its byte at +8 is the slot plus one) rewrites
-    vertices of that slot every frame from another bone, as ``kasA0`` closes its
-    knees.  For each ``tables.welds`` slot the item gets a new list: one run per
-    vertex of the object that DOA2U weights mostly to the parent (or, for an
-    unweighted object, that lies on the parent's side of the joint, ``z > 0`` in
-    the child's space, since the parent sits at ``(0, 0, length)`` there), with
-    control ``0x10`` (full weight) and the vertex's position and normal in the
-    parent's space as its source row.  The reference's 160-byte header is kept;
-    the list and data are appended to the file.  Partial-weight controls are not
-    used, so each vertex follows one bone.
-    """
-    out = bytearray(cat)
-    section = _u32(out, 0x10)
-    source = {obj.index: obj for obj in parse_doa2u(doa2u_xpr).objects}
-    slots = {obj.index: obj for obj in parse_doa3(xpr).objects}
-    records = {}
-    for item in range(16):
-        relative = _u32(out, section + 4 * item)
-        if relative == 0:
-            break
-        records[out[section + relative + 8] - 1] = section + relative
-    for slot_index, (number, length) in tables.welds.items():
-        obj, slot, record = source[number], slots[slot_index], records[slot_index]
-        stride = DOA3_VERTEX_STRIDE + 4 * obj.weights
-        first = slot.vertex_count - obj.vertex_count
-        words, rows = [0x10], bytearray()
-        for i in range(obj.vertex_count):
-            offset = (first + i) * DOA3_VERTEX_STRIDE
-            x, y, z, nx, ny, nz = struct.unpack_from("<6f", slot.vertices, offset)
-            if obj.weights:
-                if struct.unpack_from("<f", obj.vertices, i * stride + 12)[0] >= 0.5:
-                    continue
-            elif z <= 0:
-                continue
-            tx, ty, tz = WELD_TURN
-            rows += struct.pack("<8f", tx * x, ty * y, tz * z + length, 1.0,
-                                tx * nx, ty * ny, tz * nz, 0.0)
-            words += [offset, 0xFFFFFFFF]
-        if not rows:
+    section = _section(cat, 2)
+    cursor = kind = 0
+    while (entry := section[cursor]) != 0xFF:
+        kind = kind if entry == 0xFE else entry
+        at = _u32(section, cursor + 4)
+        cursor += 8
+        if at + 0x50 > len(section):
             continue
-        words += [0xFFFFFFFF, 0]
-        header = bytes(out[section + _u32(out, record + 4):][:WELD_HEADER])
-        out += bytes(-len(out) % 16)
-        data = len(out)
-        out += header + rows
-        listing = len(out)
-        out += struct.pack(f"<{len(words)}I", *words)
-        struct.pack_into("<2I", out, record, listing - section, data - section)
+        if kind == 1:
+            yield section[at + 2], section[at + 1], True
+            binding = _u32(section, at + 0x4C)
+            if binding and binding + 4 <= len(section):
+                tag, obj = struct.unpack_from("<2H", section, binding)
+                if tag >= 0xFFFE:
+                    yield obj, section[at + 1], True
+        elif kind == 2:
+            yield section[at + 4], section[at + 2], True
+        elif kind == 3:
+            yield struct.unpack_from("<H", section, at)[0], section[at + 3], False
+
+
+def _fit_joint(joint: Joint, obj: Object, skeleton: _Skeleton, offset: Vec) -> tuple[Joint, list[Vec]]:
+    """A joint on DOA3's skeleton, and its object's positions in the child's space.
+
+    ``offset`` is the child's origin in the parent's space in DOA2U.  Each run
+    is taken where the game draws it: the parent's side moves as the parent's
+    mesh does, the child's as its own, and the blend in proportion.
+    """
+    bone, parent = joint.bone, joint.parent
+    change = skeleton.change.get(bone, ORIGIN) if any(offset) else ORIGIN
+    new_offset = _add(offset, change)
+    pivots = [skeleton.fit(side, pivot)
+              for side, pivot in zip((bone, parent, parent, bone), joint.pivots)]
+    positions = [skeleton.fit(bone, obj.position(vertex)) for vertex in range(obj.vertex_count)]
+    runs = []
+    for weight, position, normal, vertices in joint.runs:
+        if weight == 16:
+            position = skeleton.fit(parent, position)
+            drawn = _add(position, new_offset, -1)
+        else:
+            point = _add(position, _pivot(joint.pivots, offset, weight))
+            own = skeleton.shift(bone, point)
+            other = _add(skeleton.shift(parent, _add(point, offset)), change, -1)
+            drawn = _add(point, _add(own, _add(other, own, -1), weight / 16))
+            position = _add(drawn, _pivot(pivots, new_offset, weight), -1)
+        for vertex in vertices:
+            positions[vertex] = drawn
+        runs.append((weight, position, normal, vertices))
+    return Joint(joint.obj, bone, parent, pivots, runs), positions
+
+
+def _weighted_joint(obj: Object, bone: int, parent: int, offset: Vec) -> Joint:
+    """A DOA2U weighted object as a joint that blends about the child's origin."""
+    if obj.weights > 1:
+        raise CostumeError(f"object {obj.index} blends more than two bones")
+    runs = []
+    for vertex in range(obj.vertex_count):
+        weight = _parent_weight(obj, vertex)
+        if weight:
+            position = obj.position(vertex)
+            normal = struct.unpack_from("<3f", obj.vertices,
+                                        vertex * obj.vertex_size + 12 + 4 * obj.weights)
+            runs.append((weight, _add(position, offset) if weight == 16 else position,
+                         normal, [vertex]))
+    return Joint(obj.index, bone, parent, [ORIGIN, offset, offset, ORIGIN], runs)
+
+
+def convert_costume(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) -> tuple[bytes, bytes]:
+    """Convert a DOA2U costume, encrypted or plain, to a DOA3 ``(xpr, cat)`` pair.
+
+    ``base_xpr`` and ``base_cat`` are a DOA3 costume of the target character.
+    It gives the skeleton to fit and the skin's colours.  The result can be
+    larger than :data:`COSTUME_SELECT_LIMIT`; raises :class:`CostumeError` on
+    anything else that DOA3 cannot hold.
+    """
+    try:
+        cat = decrypt_cat(cat)
+        if is_doa3_cat(cat):
+            raise CostumeError("the costume is already a DOA3 one")
+        return _convert(decrypt_xpr(xpr), cat, bytes(base_xpr), _plain_doa3_cat(base_cat))
+    except (struct.error, LookupError, ValueError) as error:
+        raise CostumeError(f"malformed costume: {error}") from error
+
+
+def _convert(xpr: bytes, cat: bytes, base_xpr: bytes, base_cat: bytes) -> tuple[bytes, bytes]:
+    objects, base_objects = parse_doa2u(xpr), parse_doa3(base_xpr)
+    lists, base_lists = _doa2u_lists(cat), _doa3_lists(base_cat)
+    joints = _read_joints(cat, False)
+    named = {obj for _, obj in lists.high + lists.low + lists.weighted}
+    named.update(lists.shadow, lists.extra, (joint.obj for joint in joints))
+    if named and max(named) >= len(objects):
+        raise CostumeError(f"the .cat names object {max(named)} of {len(objects)}")
+    if len(lists.shadow) not in (0, 15) or len(lists.extra) > 4:
+        raise CostumeError(f"{len(lists.shadow)} shadow volumes and {len(lists.extra)} loose parts, "
+                           "not DOA3's 15 and 4")
+
+    source_offsets = _offsets(joints, objects, False)
+    target_offsets = _offsets(_read_joints(base_cat, True), base_objects, True)
+    skeleton = _Skeleton(source_offsets, target_offsets)
+    # DOA2U's 28 and 29 -> where their origin is on the forearm.
+    wrists = {joint.parent: _add(ORIGIN, _joint_offset(joint, objects[joint.obj]) or ORIGIN, -1)
+              for joint in joints if joint.parent in WRIST_FRAMES}
+    eye = _eye_shift(base_objects, base_lists)
+    eye_shifts = {15: eye, 16: (-eye[0], eye[1], eye[2])} if any(eye) else {}
+
+    def fit(bone: int, point: Sequence[float]) -> Vec:
+        """A point of a DOA2U-numbered bone on DOA3's skeleton, in DOA2U's axes."""
+        point = _add(point, wrists.get(bone, ORIGIN))
+        bone = BONES[bone]
+        return _add(point, eye_shifts[bone]) if bone in eye_shifts else skeleton.fit(bone, point)
+
+    fitted = []
+    for joint in joints:
+        offset = source_offsets.get(joint.bone) or target_offsets.get(joint.bone) or ORIGIN
+        if joint.parent in WRIST_FRAMES:
+            origin, offset = wrists[joint.parent], ORIGIN
+            joint.pivots[1:3] = (_add(pivot, origin) for pivot in joint.pivots[1:3])
+            joint.runs = [(weight, _add(position, origin) if weight == 16 else position, normal, run)
+                          for weight, position, normal, run in joint.runs]
+        if joint.parent not in BONES or joint.bone not in PARENTS:
+            raise CostumeError(f"joint {joint.bone}>{joint.parent} is not on DOA3's skeleton")
+        joint.parent = BONES[joint.parent]
+        fitted.append(_fit_joint(joint, objects[joint.obj], skeleton, offset))
+    high_objects = {bone: obj for bone, obj in reversed(lists.high)}
+    for number, obj in lists.weighted:
+        bone, parent = WEIGHTED_BONES[number]
+        if any(joint.obj == obj for joint in joints):  # one stock costume lists them twice
+            continue
+        offset = source_offsets.get(bone) or target_offsets.get(bone)
+        if not offset:
+            if parent not in high_objects:
+                raise CostumeError(f"weighted object {obj} has no mesh on its parent bone {parent}")
+            offset = _seam_offset(objects[obj], objects[high_objects[parent]])
+        joint = _weighted_joint(objects[obj], bone, parent, offset)
+        fitted.append(_fit_joint(joint, objects[obj], skeleton, offset))
+    joint_positions = {joint.obj: (joint.bone, positions) for joint, positions in fitted}
+
+    # The DOA2U bone each other object is drawn with, and whether it stretches.
+    bones = {}
+    doa2u_bones = {doa3: doa2u for doa2u, doa3 in reversed(BONES.items())}
+    for bone, obj in lists.high + lists.low:
+        if bones.setdefault(obj, (doa2u_bones[bone], True))[0] != doa2u_bones[bone]:
+            raise CostumeError(f"object {obj} is drawn with two bones")
+    for obj, bone, stretches in _physics_bones(cat):
+        if bone in BONES and obj < len(objects) and obj not in named:
+            bones.setdefault(obj, (bone, stretches))
+    # Two stock costumes also list a joint's object, with the joint's own bone.
+    clash = [obj for obj in joint_positions.keys() & bones.keys()
+             if BONES[bones[obj][0]] != joint_positions[obj][0]]
+    if clash or len(joint_positions) != len(fitted):
+        raise CostumeError("an object belongs to a joint and to something else")
+
+    layout = CostumeLayout(
+        objects={},
+        bones=dict(BONES),
+        turns={bone: [list(row) for row in _to_doa3(doa3)] for bone, doa3 in BONES.items()},
+        move={bone: (lambda point, bone=bone: _turn(_to_doa3(BONES[bone]), fit(bone, point)))
+              for bone in BONES},
+    )
+    link_turns = _hook("doa2u_physics", "link_object_turns")
+    links = link_turns(cat, layout) if link_turns else {}
+    vertices = []
+    for obj in objects:
+        rows, positions = links.get(obj.index), None
+        if obj.index in joint_positions:
+            bone, positions = joint_positions[obj.index]
+            rows = _to_doa3(bone)
+        elif obj.index in bones:
+            bone, stretches = bones[obj.index]
+            rows = _to_doa3(BONES[bone])
+            if stretches:
+                positions = [fit(bone, obj.position(vertex)) for vertex in range(obj.vertex_count)]
+        elif obj.weights:
+            raise CostumeError(f"object {obj.index} is weighted but not listed as a joint")
+        vertices.append(_doa3_vertices(obj, rows, positions))
+
+    # DOA3 draws one object a bone, so join the ones DOA2U draws with the same bone.
+    pieces = [[obj.index] for obj in objects]
+    leads: list[dict[int, int]] = []
+    for entries in (lists.high, lists.low):
+        leads.append({})
+        for bone, obj in entries:
+            lead = leads[-1].setdefault(bone, obj)
+            if obj not in pieces[lead]:
+                pieces[lead].append(obj)
+    kept = {obj for lead in leads for obj in lead.values()}
+    for obj in {obj for lead in kept for obj in pieces[lead]} - kept:
+        pieces[obj] = []
+
+    colours = _colours(objects, lists,
+                       _base_skin(base_cat, base_objects, base_lists.get(0xFE, [0, 0])[1]))
+    meshes, places = [], {}
+    for index, numbers in enumerate(pieces):
+        mesh = _Mesh()
+        for number in numbers:
+            piece = objects[number]
+            first = len(mesh.vertices) // VERTEX_SIZE
+            if number == index or not pieces[number]:
+                places[number] = (index, first)
+            mesh.vertices += vertices[number]
+            words = struct.unpack(f"<{len(piece.indices) // 2}H", piece.indices)
+            for slot, (command, start, count) in enumerate(_doa2u_commands(piece)):
+                strip = [first + word for word in words[start:start + count]]
+                if max(strip) >= first + piece.vertex_count:
+                    raise CostumeError(f"object {number} draws a vertex it does not have")
+                mesh.ranges.append((command, colours(number, slot, command), strip))
+        meshes.append(mesh)
+
+    high, low = ([lead.get(bone) for bone in range(15)] for lead in leads)
+    drawn = [(0xFE, high), (0xFD, [leads[0].get(bone) for bone in (15, 16)]),
+             (0xFB, [leads[0].get(bone) for bone in (19, 20)]), (0xF9, low)]
+    drawn = [(marker, numbers) for marker, numbers in drawn if any(n is not None for n in numbers)]
+    # Each list needs every entry; a bone with no object gets one that draws nothing.
+    empty = next((index for index, mesh in enumerate(meshes) if not mesh.ranges), len(meshes))
+    if empty == len(meshes) and any(None in numbers for _, numbers in drawn):
+        meshes.append(_Mesh())
+    drawn = [(marker, [empty if number is None else number for number in numbers])
+             for marker, numbers in drawn]
+    drawn.append((0xF8, lists.shadow))
+    # 0xe0 stands for 0xff, no object.
+    drawn.append((0xF7, lists.extra and (lists.extra + [0xE0] * 4)[:4]))
+    if len(meshes) > MAX_OBJECTS:
+        raise CostumeError(f"{len(meshes)} objects, more than DOA3's {MAX_OBJECTS}")
+    for mesh in meshes:
+        if not mesh.ranges:
+            mesh.vertices = mesh.vertices or bytearray(EMPTY_VERTEX)
+            mesh.ranges = [(EMPTY_COMMAND, EMPTY_COMMAND[0x20:0x64], [0, 0, 0, 0])]
+
+    out_xpr, vertex_offsets = _write_bank(meshes, *_bank_textures(xpr))
+    layout.objects = {number: ObjectLayout(index, vertex_offsets[index],
+                                           list(range(first, first + objects[number].vertex_count)))
+                      for number, (index, first) in places.items()}
+    physics = _hook("doa2u_physics", "convert_physics_section")
+    face = _hook("doa2u_face", "convert_face_section")
+    return out_xpr, _write_cat((
+        _write_lists(drawn),
+        physics(cat, base_cat, layout, xpr) if physics else empty_physics_section(),
+        face(cat, xpr, base_cat, base_xpr, layout) if face else still_face_section(),
+        _write_joints([joint for joint, _ in fitted]),
+    ))
+
+
+def _doa3_vertices(obj: Object, rows, positions: list[Vec] | None) -> bytes:
+    """An object's DOA3 vertices: no weights, turned by ``rows``.
+
+    ``positions`` replaces the object's own.  An object without ``rows`` (a
+    shadow volume, a loose part) is not in a bone's space and stays as it is.
+    """
+    size, skip = obj.vertex_size, 12 + 4 * obj.weights
+    out = bytearray(b"".join(obj.vertices[at:at + 12] + obj.vertices[at + skip:at + size]
+                             for at in range(0, len(obj.vertices), size)))
+    if rows:
+        for vertex in range(obj.vertex_count):
+            at = vertex * VERTEX_SIZE
+            position = positions[vertex] if positions else struct.unpack_from("<3f", out, at)
+            normal = struct.unpack_from("<3f", out, at + 12)
+            struct.pack_into("<6f", out, at, *_turn(rows, position), *_turn(rows, normal))
     return bytes(out)
 
 
@@ -1380,93 +1374,25 @@ def find_costume(disc: Path, name: str) -> tuple[bytes, bytes]:
     return xpr, cat
 
 
-def describe(model: Model) -> str:
-    lines = [f"{model.object_count} objects, word8 {model.word8}, word12 {model.word12}"]
-    for obj in model.objects[:8]:
-        lines.append(
-            f"  {obj.index:2d} @{obj.record_start:#07x}..{obj.record_end:#07x} "
-            f"v {obj.vertex_count:5d} @{obj.vertex_offset:#07x} "
-            f"i {obj.index_count:5d} @{obj.index_offset:#07x} w {obj.weights}"
-        )
-    return "\n".join(lines)
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--disc", type=Path, required=True, help="DOA2U disc folder")
     parser.add_argument("--name", required=True, help="costume name, e.g. kas00")
-    parser.add_argument("--base", type=Path, required=True, help="DOA3 costume .xpr to lay into")
-    parser.add_argument("--base-cat", type=Path, help="DOA3 costume .cat")
-    parser.add_argument("--out", type=Path, help="output folder; required unless --report")
+    parser.add_argument("--base", type=Path, required=True,
+                        help="a DOA3 costume .xpr of the character, with its .cat beside it")
+    parser.add_argument("--out", type=Path, required=True, help="output folder")
     parser.add_argument("--as", dest="as_name", help="output costume name (default: --name)")
-    parser.add_argument("--geometry-only", action="store_true",
-                        help="write vertices over the reference objects and change nothing else")
-    parser.add_argument("--bones", type=Path,
-                        help="object-to-bone tables as JSON; default: the built-in table for --name")
-    parser.add_argument("--physics", action="store_true",
-                        help="append the DOA2U soft-body section to --base-cat (needs --base-cat)")
-    parser.add_argument("--drop-physics", action="store_true",
-                        help="empty the costume's soft-body table (needs --base-cat)")
-    parser.add_argument("--write-tables", type=Path,
-                        help="write the object-to-bone tables this run used as JSON")
-    parser.add_argument("--no-grow", action="store_true",
-                        help="keep the reference slot sizes instead of appending geometry")
-    parser.add_argument("--report", action="store_true", help="print both structures only")
     args = parser.parse_args(argv)
 
-    xpr, cat = find_costume(args.disc, args.name)
-    base_xpr = args.base.read_bytes()
-    tables = BoneTables.load(args.bones) if args.bones else CHARACTER_TABLES.get(args.name)
-    if args.report:
-        print("DOA2U source")
-        print(describe(parse_doa2u(xpr)))
-        print("DOA3 reference")
-        print(describe(parse_doa3(base_xpr)))
-        print(f"DOA2U .cat: {len(cat)} bytes")
-        if tables:
-            print(f"bones: {len(tables.doa2u_objects)} DOA2U objects, "
-                  f"{len(tables.doa3_objects)} DOA3 objects, {len(tables.bones)} bones")
-        return 0
-
-    if not args.out:
-        parser.error("--out is required unless --report")
-    # Every conversion puts DOA2U geometry over the reference's.
-    base_cat = (drop_joint_welds(drop_face_animation(args.base_cat.read_bytes()))
-                if args.base_cat else None)
-    converted, report = convert(xpr, base_xpr, geometry_only=args.geometry_only, tables=tables,
-                                grow=not args.no_grow)
-    if base_cat is not None and tables is not None and not args.geometry_only:
-        base_cat = weld_joints(base_cat, converted, xpr, tables)
+    xpr, cat = convert_costume(*find_costume(args.disc, args.name), args.base.read_bytes(),
+                               args.base.with_suffix(".cat").read_bytes())
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.as_name or args.name
-    (args.out / f"{name}.xpr").write_bytes(converted)
-    if args.write_tables and tables is not None:
-        args.write_tables.write_text(json.dumps({
-            "doa2u_objects": {str(k): v for k, v in sorted(tables.doa2u_objects.items())},
-            "doa3_objects": {str(k): v for k, v in sorted(tables.doa3_objects.items())},
-            "bones": {str(k): v for k, v in sorted(tables.bones.items())},
-        }, indent=2) + "\n", encoding="utf-8")
-    if base_cat is not None:
-        if args.physics and args.drop_physics:
-            parser.error("--physics and --drop-physics are exclusive")
-        if args.physics:
-            import doa2u_physics
-            physics = doa2u_physics.convert_physics(
-                cat, bone_map=tables.bones if tables else None)
-            (args.out / f"{name}.cat").write_bytes(attach_physics(base_cat, physics.section))
-            print(f"physics: {physics.kind_counts}, dropped {physics.dropped_kinds}")
-        elif args.drop_physics:
-            (args.out / f"{name}.cat").write_bytes(
-                attach_physics(base_cat, empty_physics_section()))
-        else:
-            (args.out / f"{name}.cat").write_bytes(base_cat)
-    print(
-        f"{name}: {report['placed']} of {report['objects']} objects placed in "
-        f"{report['slots']} slots, {report['vertices']} vertices; "
-        f"unplaced {report['missing']}"
-    )
-    if "textures" in report:
-        print(f"bank {len(converted)} bytes, {report['textures']} textures")
+    (args.out / f"{name}.xpr").write_bytes(xpr)
+    (args.out / f"{name}.cat").write_bytes(cat)
+    over = " (over the costume-select buffer)" if len(xpr) > COSTUME_SELECT_LIMIT else ""
+    print(f"{name}: .xpr {len(xpr)} bytes{over}, .cat {len(cat)} bytes")
     return 0
 
 
