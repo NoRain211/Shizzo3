@@ -35,6 +35,27 @@ def afs_names(data):
     return [data[at + 48 * i:at + 48 * i + 32].split(b"\0")[0].decode("latin-1") for i in range(count)]
 
 
+def afs_files(source, path):
+    """(offset, length) per file of an AFS archive on a disc, read without the files."""
+    head = source.read_at(path, 0, 8)
+    if head is None or len(head) < 8 or head[:3] != b"AFS":
+        raise ValueError(f"{path} is missing or not an AFS archive")
+    return afs_table(head + source.read_at(path, 8, 8 * struct.unpack_from("<I", head, 4)[0]))
+
+
+def afs_index(source, path):
+    """{lower-case name: (offset, length)} of an AFS archive on a disc that names its files, read
+    without the files."""
+    files = afs_files(source, path)
+    place = source.read_at(path, 8 + 8 * len(files), 8)
+    at, size = struct.unpack("<II", place) if len(place) == 8 else (0, 0)
+    records = source.read_at(path, at, 48 * len(files)) or b""
+    if size < 48 * len(files) or len(records) < 48 * len(files):
+        raise ValueError(f"{path} has no name table")
+    return {records[48 * i:48 * i + 32].split(b"\0")[0].decode("latin-1").lower(): span
+            for i, span in enumerate(files)}
+
+
 # ---- XACT 2 (Xbox 360, big-endian) --------------------------------------------
 
 def be_at(data, at, fmt, what):

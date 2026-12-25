@@ -48,8 +48,7 @@ Both files are XORed with an MT19937 stream (DOA2.xbe `0x289e40`, `0x289de0`,
 | `.cat` | `word0 ^ 0x20` | the first nonzero of words 4, 3, 2, 1, from offset 20 | `0x20` |
 
 A word 0 that already holds its magic means a plain file. `datadvd.afs` also has
-some plain DOA3 costumes; `is_doa3_cat` tells their cats apart, and they are
-refused as input.
+some plain DOA3 costumes, which are refused as input.
 
 DOA3's cats have version 1. In `loadfile.afs` their four section offsets are
 XORed with a key: `key = word0 >> 5`, then `key = key * 5 / 7` for each next one
@@ -122,15 +121,13 @@ Word 0 is the version, words 1-4 are the offsets of four sections.
 | Section | Holds | Converted by |
 |---|---|---|
 | 0 | object lists | `doa2u_costume` |
-| 1 | soft bodies ([physics](doa2u-physics.md)) | `doa2u_physics.convert_physics_section` |
-| 2 | face, chest and hand shapes | `doa2u_face.convert_face_section` |
+| 1 | soft bodies ([physics](doa2u-physics.md)) | `doa2u_physics` |
+| 2 | face, chest and hand shapes | `doa2u_face` |
 | 3 | joints | `doa2u_costume` |
 
-The physics and face converters are optional. They get a `CostumeLayout`, which
-says where each DOA2U object, vertex and bone went. Without the first, section 1
-is an empty table, and the parts that only soft bodies draw (most hair, skirts
-and ribbons) do not show. Without the second, section 2 is a callback table with
-everything off, as retail `kor00` has, and the face is still.
+The physics and face converters get a `CostumeLayout`, which says where each
+DOA2U object, vertex and bone went. `tools/doa2u_format.py` has the readers of
+both games' files.
 
 ### Section 0: object lists
 
@@ -234,15 +231,16 @@ converter knows these two by the size of the base costume's eyes.
 Costumes made from DOA4 for DOA2U (with doa2u-re's importer) convert too. They
 are 3-7 MB, so they need that room.
 
-## Command line
+## Installing
 
-```
-python tools/doa2u_costume.py --disc <DOA2U disc folder> --name kas00 \
-    --base <DOA3 costume>.xpr --out <folder> [--as kas04]
-```
+`tools/import_costumes.py --doa2u <ISO or folder>` converts the disc's costumes
+with the fighter's own disc costume as the base, and puts them in the title save
+folder. `kas00` becomes `kas50`, or the first free number when that is taken. A
+fighter lists 64 save costumes; more are left out and reported.
 
-The base's `.cat` must be beside it. `tools/import_costumes.py` installs whole
-sets.
+`imported-costumes.json` beside them holds each costume's name and the SHA-256 of
+its files. A later run updates a costume, unless its files were edited or
+deleted; `--remove` deletes the unedited ones.
 
 ## What was checked
 

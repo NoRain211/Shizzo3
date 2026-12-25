@@ -18,7 +18,7 @@ were looked at in a fight (see [How this was checked](#how-this-was-checked)).
 A costume is a pair of files, `.xpr` (model) and `.cat`. Header word 0 of the
 `.cat` is `0x20` for DOA2U and 1 for DOA3; words 1 to 4 are the offsets of four
 sections. DOA2U encrypts the file (`0x289de0`); DOA3 hides the offsets with a
-key made from word 0. `doa2u_costume` undoes both.
+key made from word 0. `doa2u_format` undoes both.
 
 | Section | DOA2U | DOA3 |
 |--:|--|--|
@@ -157,13 +157,12 @@ bones, already in DOA3's axes.
 
 ## The soft-body conversion
 
-`build_physics_section(cat, layout, xpr)` writes every record again and returns
-the section and one line for each thing it left out.
-`convert_physics_section(cat, base_cat, layout, xpr)` logs those lines and
-returns the section. The base costume's own records are not used.
+`build_physics_section(cat, layout, objects)` writes every record again and
+returns the section and one line for each thing it left out. The base costume's
+own records are not used.
 
 - Object numbers, vertices and bones go through the converter's `CostumeLayout`.
-  A vertex outside the converted object raises `PhysicsError`, so no record can
+  A vertex outside the converted object raises `CostumeError`, so no record can
   write to another object.
 - Positions, directions, nodes, colliders, angles and the normal chain's fixed
   normals turn into the DOA3 bone's axes.
@@ -245,9 +244,8 @@ A pose without a shape shows the rest pose.
 ### The conversion
 
 `build_face_section(cat, base_cat, layout)` returns the section and a line for
-each pose that stays at rest although the base costume has it.
-`convert_face_section(cat, xpr, base_cat, base_xpr, layout)` logs the lines. A
-vertex outside the object that the bone draws raises `FaceError`.
+each pose that stays at rest although the base costume has it. A vertex outside
+the object that the bone draws raises `CostumeError`.
 
 The games number their poses differently. The pairs below come from comparing
 how the shapes move the same faces and hands in both games:

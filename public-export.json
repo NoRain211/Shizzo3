@@ -51,6 +51,7 @@
     "third_party/smaa",
     "tools/build_game.py",
     "tools/doa2u_costume.py",
+    "tools/doa2u_format.py",
     "tools/test_doa2u_costume.py",
     "tools/doa3_abi.py",
     "tools/test_doa3_abi.py",
