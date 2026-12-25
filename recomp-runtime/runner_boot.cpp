@@ -10,14 +10,25 @@ extern "C" {
 #include "d3d_frame_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
+#include "ko_replay.h"
+#include "cpu_costume.h"
+#include "select_memory.h"
+#include "stage_select.h"
+#include "vs_cpu.h"
 #include "input_host_win32.h"
+#include "jukebox.h"
 #include "perf_overlay.h"
 #include "save_transaction.h"
 #include "netplay_session.h"
 #include "netplay_menu.h"
+#include "pc_settings_menu.h"
+#include "scene_freeze_adapter.h"
 extern "C" {
 #include "kernel_abi.h"
 #include "native_fiber.h"
+#include "combo_hud.h"
+#include "frame_data_doa3.h"
+#include "hud_text.h"
 #include "menu_quit.h"
 #include "overlay_text.h"
 #include "quit_prompt.h"
@@ -91,6 +102,12 @@ void quitPrompt(std::uint32_t port, RecompInputGamepad *gamepad)
         break;
     case RECOMP_QUIT_CHOSEN:
         quitChosen = true;
+        // Quit Game opens no prompt, so say why the pads wait and that B still keeps playing.
+        if (recomp_save_pending()) {
+            recomp_overlay_set_title(&text, "Quitting once the save is written");
+            recomp_overlay_set_hint(&text, "B keep playing");
+            recomp_overlay_publish(RECOMP_OVERLAY_QUIT_PROMPT, &text);
+        }
         break;
     case RECOMP_QUIT_NONE:
         break;
@@ -99,13 +116,16 @@ void quitPrompt(std::uint32_t port, RecompInputGamepad *gamepad)
     if (quitChosen && !recomp_save_pending()) recomp_stop(0, "player-quit");
 }
 
-// A sampled pad goes through the quit prompt, then the netplay menu. The open
-// prompt owns the pads, so the room cannot inject its A behind it. An open
-// netplay screen owns Back and Backspace (B, and deleting text), so holding
-// either there starts no quit.
+// A sampled pad goes through PC Settings, the quit prompt, then the netplay
+// menu. The open prompt owns the pads, so the room cannot inject its A behind
+// it. An open settings page or netplay screen owns Back and Backspace (B, and
+// deleting text), so holding either there starts no quit.
 void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool sampled)
 {
-    quitPrompt(port, sampled && !recomp_netplay_menu_open() ? gamepad : nullptr);
+    // A session's own pads reach the page in netplay_session.cpp.
+    if (sampled && !recomp_quit_prompt_open() && !recomp_netplay_session_enabled())
+        recomp_pc_settings_menu_filter(port, gamepad);
+    quitPrompt(port, sampled && !recomp_netplay_menu_open() && !recomp_pc_settings_menu_open() ? gamepad : nullptr);
     if (sampled && !recomp_quit_prompt_open()) recomp_netplay_menu_filter(port, gamepad);
 }
 
@@ -118,6 +138,16 @@ bool sampleSessionInput(std::uint32_t port, RecompInputGamepad *gamepad)
     const bool sampled = bootConfig.inputSource(port, gamepad);
     filterHostPad(port, gamepad, sampled);
     return sampled;
+}
+
+// PC Settings' pads over a frozen fight, whose game polls none.
+void sampleAllPads()
+{
+    RecompInputGamepad pad;
+    for (std::uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
+        pad = RecompInputGamepad{};
+        (void)sampleSessionInput(port, &pad);
+    }
 }
 
 #ifndef RECOMP_DOAXBV_BINDINGS
@@ -241,10 +271,38 @@ void bootGuest()
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
     recomp_netplay_session_install(recomp_synctest_enabled());
     recomp_d3d_present_hook = onPresent;
-    /* The free camera and the scene freeze run only with RECOMP_FREE_CAMERA=1,
-       and never online; off, input samples and task switches go unhooked. */
+    /* PC Settings and the free camera freeze a fight's scene, never online. */
+    recomp_fiber_set_switch_hook(RECOMP_FIBER_SWITCH_SCENE_FREEZE,
+        recomp_netplay_session_enabled() || recomp_synctest_enabled() ? nullptr : recomp_scene_freeze_switch);
+    recomp_pc_settings_menu_install(recomp_synctest_enabled() || bootConfig.deterministic ? RECOMP_PC_SETTINGS_OFF
+        : recomp_netplay_session_enabled() ? RECOMP_PC_SETTINGS_ONLINE : RECOMP_PC_SETTINGS_OFFLINE, sampleAllPads);
+    /* The free camera runs only with RECOMP_FREE_CAMERA=1, and never online. */
     recomp_free_camera_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
     recomp_menu_quit_install();
+    /* The KO replay changes the guest's flow, so sessions, their replays,
+       input logs and SyncTest keep the game's own. */
+    recomp_fiber_set_switch_hook(RECOMP_FIBER_SWITCH_KO_REPLAY,
+        recomp_ko_replay_install(recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
+            bootConfig.deterministic)
+            ? recomp_ko_replay_switch : nullptr);
+    /* Versus against the CPU, random CPU costumes, Stage Select's Random
+       default and remembered picks stay off online and in input logs, where every run must pick alike. */
+    const bool fixedPicks = recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
+        bootConfig.deterministic;
+    recomp_vs_cpu_install(fixedPicks);
+    recomp_cpu_costume_install(fixedPicks);
+    recomp_stage_select_install(fixedPicks);
+    recomp_select_memory_install("private/last-picks.json", fixedPicks);
+    recomp_hud_text_install();
+    /* The combo damage, critical segment and life bar colour (combo_hud.c). */
+    recomp_combo_hud_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_COMBO_HUD] = recomp_combo_hud_overlay;
+    /* Sparring's frame data, frame meter, hold feedback and skill info (frame_data_doa3.c). */
+    recomp_frame_data_doa3_install(recomp_netplay_session_enabled() || recomp_synctest_enabled());
+    /* Online, replays, SyncTest and input logs read the disc's music bytes,
+       before the guest opens bgm.afs. */
+    recomp_jukebox_install(recomp_netplay_session_enabled() || recomp_synctest_enabled() ||
+        bootConfig.deterministic);
 
     if (!recomp_dispatch(xbe.selectedEntryPoint)) {
         std::cerr << "recomp runner: entry point is not registered\n";

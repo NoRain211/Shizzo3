@@ -2423,12 +2423,13 @@ static void attach_doa3_fog(const RecompD3dVertexLayout *layout,
    +0x8C), LIGHTING/SPECULARENABLE/LOCALVIEWER/COLORVERTEX at 0x1C04F0..FC,
    AMBIENT at 0x1C0524, TwoSidedLighting at 0x1C0564. Stage 0 is
    D3D_g_DeferredTextureState 0x1C0180. Unsupported setups keep the unlit path.
-   shortcut: no spot lights, two-sided lighting or vertex color sources; DOA3
-   fights use none of them. Stage 1 must be off or the captured fighter chain
-   below; the host adds only its diffuse. */
+   shortcut: no two-sided lighting or vertex color sources; DOA3 fights use
+   none of them. Stage 1 must be off, TFACTOR * CURRENT, or the captured
+   fighter chain below; the host adds only its diffuse. */
 static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *layout,
-    RecompD3dPresenterDrawCommand *draw)
+    RecompD3dPresenterDrawCommand *draw, RecompD3dSceneLights *scene_lights)
 {
+    if (scene_lights) memset(scene_lights, 0, sizeof *scene_lights);
     if (draw->program_count || layout->pretransformed ||
         layout->normal_offset == RECOMP_D3D_FVF_ABSENT ||
         layout->diffuse_offset != RECOMP_D3D_FVF_ABSENT ||
@@ -2444,7 +2445,7 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     const bool later_diffuse = stage[0] == 2u && stage[2] == 2u &&
         stage[32] == DOA3(13u, 14u, 14u) && stage[34] == 2u && stage[35] == 1u &&
         stage[64] == 4u && stage[66] == 0u && stage[67] == 1u && stage[96] == 1u;
-    if (stage[32] != 1u && !later_diffuse) return;
+    if (stage[32] != 1u && !later_diffuse && !draw->modulate_texture_factor) return;
     RecompD3dDirectionalLighting result = {0};
     for (uint32_t channel = 0u; channel < 2u; ++channel) {
         uint32_t op = stage[channel * 4u], arg1 = stage[channel * 4u + 2u], arg2 = stage[channel * 4u + 3u];
@@ -2458,9 +2459,13 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     const float *m = (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 0x44u);
     if (!m) return;
     for (uint32_t i = 0u; i < 17u; ++i) if (!isfinite(m[i])) return;
+    const bool specular_enabled = *recomp_memory_u32(DOA3_LIGHTING + 4u) != 0u;
     const uint32_t ambient = *recomp_memory_u32(DOA3_AMBIENT);
+    if (scene_lights) scene_lights->specular_enabled = specular_enabled;
     for (uint32_t c = 0u; c < 3u; ++c) {
-        result.ambient_emissive[c] = m[12u + c] + m[4u + c] * ((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        if (scene_lights) scene_lights->scene_ambient[c] = scene_c;
+        result.ambient_emissive[c] = m[12u + c] + m[4u + c] * scene_c;
         result.material_diffuse[c] = m[c];
     }
     result.material_diffuse[3] = m[3];
@@ -2468,20 +2473,32 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
         const float *l = (const float *)(const void *)guest_span(light, 0x90u);
         if (!l || result.count == 8u) return;
         const uint32_t type = ((const uint32_t *)l)[0], i = result.count;
-        if (type != 1u && type != 3u) return;
-        for (uint32_t k = 1u; k < 24u; ++k) if (!isfinite(l[k])) return;
+        if (type != 1u && type != 2u && type != 3u) return;
+        const uint32_t finite_count = type == 2u ? 26u : 24u;
+        for (uint32_t k = 1u; k < finite_count; ++k) if (!isfinite(l[k])) return;
         float length = sqrtf(l[16] * l[16] + l[17] * l[17] + l[18] * l[18]);
-        if (type == 3u && !(length > 0.0f)) return;
+        if ((type == 2u || type == 3u) && !(length > 0.0f)) return;
         for (uint32_t c = 0u; c < 3u; ++c) {
             result.colors[i][c] = l[1u + c];
             result.specular[i][c] = l[5u + c] * m[8u + c];
             result.ambient[i][c] = l[9u + c] * m[4u + c];
             result.positions[i][c] = l[13u + c];
-            if (type == 3u) result.directions[i][c] = -l[16u + c] / length;
+            if (type == 2u || type == 3u) result.directions[i][c] = -l[16u + c] / length;
             result.attenuation[i][c] = l[21u + c];
+            if (scene_lights) {
+                scene_lights->light_ambient[i][c] = l[9u + c];
+                scene_lights->light_specular[i][c] = specular_enabled ? l[5u + c] : 0.0f;
+            }
         }
-        result.positions[i][3] = type == 1u;
+        result.positions[i][3] = type == 2u ? 2.0f : (type == 1u ? 1.0f : 0.0f);
         result.attenuation[i][3] = l[19];
+        if (type == 2u) {
+            const float phi = fminf(fmaxf(l[25], 0.0f), 3.14159265f);
+            const float theta = fminf(fmaxf(l[24], 0.0f), phi);
+            result.directions[i][3] = cosf(theta * 0.5f);
+            result.colors[i][3] = cosf(phi * 0.5f);
+            result.ambient[i][3] = l[20] > 0.0f ? l[20] : 0.0f;
+        }
         light = ((const uint32_t *)l)[0x23];
     }
     for (uint32_t i = 0u; i <= layout->blend_weight_count; ++i) {
@@ -2493,7 +2510,7 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     }
     /* LOCALVIEWER is off in DOA3: the viewer direction is eye-space -Z in world space. */
     float view[16];
-    if (*recomp_memory_u32(DOA3_LIGHTING + 4u)) {
+    if (specular_enabled) {
         if (*recomp_memory_u32(DOA3_LIGHTING + 8u) || !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
         float length = sqrtf(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]);
         if (!(length > 0.0f)) return;
@@ -2504,6 +2521,7 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
     result.stage_mode = true;
     result.enabled = true;
     draw->directional = result;
+    if (scene_lights) scene_lights->valid = true;
 }
 
 /* Chrome materials (FUN_00156300 layer mode 0x1000000, e.g. Zack's third
@@ -2581,11 +2599,12 @@ static int doa3_beach_water(const RecompD3dVertexLayout *layout, const RecompD3d
 }
 
 /* Modern water (RECOMP_D3D_WATER=0 keeps the game's own). The Forest creek
-   is the texgen reflection with a stage-1 alpha mask; the Beach sea is the
-   layer above. The presenter shades both over a copy of the scene, so it
+   is the texgen reflection with a stage-1 alpha mask; the Beach's shallows
+   and open sea are the layers above, whose INV_SRC_ALPHA planes (Dusk's foam)
+   stay the game's. The presenter shades over a copy of the scene, so it
    needs the world matrix, the eye and the sun. The sky it mirrors is the fog
-   color. Returns true when the draw should be dropped. */
-static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layout,
+   color. */
+static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw)
 {
     static int allowed = -1;
@@ -2596,28 +2615,31 @@ static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         const char *value = getenv("RECOMP_D3D_WATER");
         allowed = !(value && value[0] == '0');
     }
-    if (!allowed) return false;
+    if (!allowed) return;
     int beach = draw->stage1_alpha ? 0 : doa3_beach_water(layout, draw);
-    /* The first sheet in a frame becomes the host film; the second only
-       doubles its ripples, so it is dropped. */
+    /* The first sheet in a frame becomes the host film; the second adds its
+       ripples on top as the game drew them. */
     static uint32_t film_frame = UINT32_MAX, sea_frame = UINT32_MAX;
     const uint32_t frame = recomp_d3d_frame_adapter_swap_counter();
     if (beach == 2) {
-        if (film_frame == frame) return true;
+        if (film_frame == frame) return;
         film_frame = frame;
     }
     /* Dusk draws no sheets, so its open sea is the first sheen after the
        shore planes; Day's film already covers that water. Earlier sheens
        with the same state are not sea. */
     if (beach == 3) {
-        if (sea_frame != frame || film_frame == frame) return false;
+        if (sea_frame != frame || film_frame == frame) return;
         sea_frame = UINT32_MAX;
     } else if (beach == 1) {
         sea_frame = frame;
+        return;
     }
     if ((!draw->stage1_alpha && !beach) ||
         !read_transform(device, D3D_TRANSFORM_WORLD, draw->water.world) ||
-        !read_transform(device, D3D_TRANSFORM_VIEW, view)) return false;
+        !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
+    /* The waves bend the scene by their tilt in the camera's axes. */
+    multiply_transform(draw->water.world, view, draw->reflection_world_view);
     /* The sun is the stage's first directional light when it shines from above. */
     for (uint32_t light = *recomp_memory_u32(device + DOA3_DEVICE_LIGHTS); light;) {
         const float *l = (const float *)(const void *)guest_span(light, 0x90u);
@@ -2642,8 +2664,7 @@ static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         draw->water.sky[axis] = draw->fog.mode ? draw->fog.color[axis] : 0.8f;
     }
     draw->water.time = (float)(recomp_d3d_frame_adapter_swap_counter() % 3600000u) / 60.0f;
-    draw->water.kind = beach == 1 ? RECOMP_D3D_WATER_SEA : beach == 2 ? RECOMP_D3D_WATER_FILM :
-        beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
+    draw->water.kind = beach == 2 ? RECOMP_D3D_WATER_FILM : beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
     /* shortcut: the creek's current is a fixed world direction, against the
        Forest round-start camera's right axis (-0.33, 0, 0.94), so it runs
        right to left on screen; tune if another stage uses it. */
@@ -2652,7 +2673,6 @@ static bool attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
     draw->water.enabled = true;
     draw->blend.src_factor = RECOMP_D3D_BLEND_ONE;
     draw->blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
-    return false;
 }
 
 /* D3D8 point lists, such as SNOW's falling snow, as quads
@@ -2851,10 +2871,11 @@ static void submit_doa3_draw(uint32_t primitive, uint32_t count,
     }
     attach_texture(stage, draw);
     attach_frame_buffer_texture(device, draw);
-    attach_doa3_lighting(device, &layout, draw);
+    RecompD3dSceneLights scene_lights = {0};
+    attach_doa3_lighting(device, &layout, draw, &scene_lights);
     attach_doa3_reflection_texgen(device, &layout, draw);
     attach_doa3_fog(&layout, draw);
-    if (attach_doa3_water(device, &layout, draw)) { ++draw_submitted; goto finished; }
+    attach_doa3_water(device, &layout, draw);
     /* XYZRHW without a diffuse field supplies white, including alpha. */
     if (layout.pretransformed && layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT &&
         recomp_d3d_texture_material_alpha_mode(
@@ -2873,7 +2894,8 @@ static void submit_doa3_draw(uint32_t primitive, uint32_t count,
             read_transform(device, D3D_TRANSFORM_PROJECTION, projection) &&
             recomp_costume_inject_draw(recomp_d3d_frame_adapter_swap_counter() + 1u,
                 vertices, world, view, projection, draw,
-                (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 68u)))
+                (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 68u),
+                scene_lights.valid ? &scene_lights : NULL))
             goto finished;
     }
     if (overlay_draw_hidden(fvf)) { ++draw_submitted; goto finished; }

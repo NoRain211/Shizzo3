@@ -331,7 +331,7 @@ int recomp_d3d_draw_model_test(void)
             }
         }
         passed &= expect_u32("water view_proj inverse", worst < 1e-5f, 1u);
-        passed &= expect_u32("water kind slot", out[23] == 4.0f, 1u);
+        passed &= expect_u32("water kind slot", out[23] == 3.0f, 1u);
         draw.water.world[5] = 0.0f;
         passed &= expect_u32("flat water untraced", recomp_d3d_water_constants(&draw, out), 0u);
     }

@@ -14,7 +14,7 @@
 
 namespace {
 
-constexpr uint32_t kVoiceCount = 257; // 256 guest voices and the reverb return
+constexpr uint32_t kVoiceCount = RECOMP_AUDIO_OUTPUT_SLOTS; // guest voices, the reverb return and the Jukebox
 constexpr uint32_t kQueueSize = 16;
 constexpr uint32_t kMaxBufferBytes = 160000;
 /* Silence queued ahead of a new or starved voice, so producer jitter (15.6 ms
@@ -160,6 +160,11 @@ bool queueBuffer(OutputVoice &voice, uint32_t slot, const uint8_t *pcm,
 extern "C" int recomp_audio_output_enabled(void)
 {
     return engine != nullptr;
+}
+
+extern "C" int recomp_audio_output_set_gain(float gain)
+{
+    return master != nullptr && SUCCEEDED(master->SetVolume(gain));
 }
 
 extern "C" void recomp_audio_output_initialize(void)

@@ -40,7 +40,9 @@ RecompD3dFrameResult recomp_d3d_frame_clear(
     uint32_t z_bits,
     uint32_t stencil)
 {
-    RecompD3dFrameResult result = {0};
+    RecompD3dFrameResult result;
+    result.command.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
+    result.command.data.clear = (RecompD3dPresenterClearCommand){0};
 
     if (state == NULL || !state->initialized) {
         result.error = RECOMP_D3D_FRAME_NOT_INITIALIZED;
@@ -65,7 +67,6 @@ RecompD3dFrameResult recomp_d3d_frame_clear(
     }
 
     result.error = RECOMP_D3D_FRAME_OK;
-    result.command.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
     /* D3D11 cannot clear individual render-target color components. Match
        Cxbx's API-level behavior by treating any Xbox target-component bit as
        a whole-target clear. */
@@ -90,7 +91,9 @@ RecompD3dFrameResult recomp_d3d_frame_clear(
 RecompD3dFrameResult recomp_d3d_frame_reset_buffers(
     const RecompD3dFrameState *state)
 {
-    RecompD3dFrameResult result = {0};
+    RecompD3dFrameResult result;
+    result.command.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
+    result.command.data.clear = (RecompD3dPresenterClearCommand){0};
 
     if (state == NULL || !state->initialized) {
         result.error = RECOMP_D3D_FRAME_NOT_INITIALIZED;
@@ -98,7 +101,6 @@ RecompD3dFrameResult recomp_d3d_frame_reset_buffers(
     }
 
     result.error = RECOMP_D3D_FRAME_OK;
-    result.command.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
     result.command.data.clear.clear_color = true;
     result.command.data.clear.clear_depth = true;
     result.command.data.clear.clear_stencil = true;
@@ -112,7 +114,9 @@ RecompD3dFrameResult recomp_d3d_frame_swap(
     RecompD3dFrameState *state,
     uint32_t flags)
 {
-    RecompD3dFrameResult result = {0};
+    RecompD3dFrameResult result;
+    result.command.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+    result.command.data.present = (RecompD3dPresenterPresentCommand){0};
 
     if (state == NULL || !state->initialized) {
         result.error = RECOMP_D3D_FRAME_NOT_INITIALIZED;
@@ -129,7 +133,6 @@ RecompD3dFrameResult recomp_d3d_frame_swap(
 
     ++state->swap_counter;
     result.error = RECOMP_D3D_FRAME_OK;
-    result.command.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
     result.command.data.present.effective_flags =
         RECOMP_D3D_SWAP_DEFAULT_FLAGS;
     result.command.data.present.swap_counter = state->swap_counter;
@@ -141,10 +144,11 @@ RecompD3dFrameResult recomp_d3d_frame_present(
     uint32_t source_rect,
     uint32_t dest_rect)
 {
-    RecompD3dFrameResult result = {0};
-
     if (source_rect != 0u || dest_rect != 0u) {
+        RecompD3dFrameResult result;
         result.error = RECOMP_D3D_FRAME_UNSUPPORTED_PRESENT_RECTS;
+        result.command.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+        result.command.data.present = (RecompD3dPresenterPresentCommand){0};
         return result;
     }
     return recomp_d3d_frame_swap(state, 0u);

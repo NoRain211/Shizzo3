@@ -17,6 +17,17 @@ derives from FreeBSD msun (fdlibm, Sun Microsystems) and from Arm's optimized
 routines log2 (MIT License, Copyright (c) 2018 Arm Limited). The notices are kept
 at the top of that file.
 
+SDL3 (libsdl-org/SDL) drives input, audio and video. The Windows ZIP carries
+the official VC build of release 3.4.16, its x64 SDL3.dll, beside Launcher.exe
+so the launcher can name a PlayStation pad's buttons. SDL3 is Copyright (C)
+1997-2026 Sam Lantinga and contributors, under the zlib license, whose text is
+in recomp-runtime/licenses/SDL3.txt.
+
+Both presenters sharpen with a port of the CasFilter of AMD FidelityFX CAS
+(GPUOpen-Effects/FidelityFX-CAS, revision
+9fabcc9a2c45f958aff55ddfda337e74ef894b7f) in recomp-runtime/d3d_cas.h, under
+its MIT license, whose text is in recomp-runtime/licenses/FidelityFX-CAS.txt.
+
 The runner links miniupnpc 2.3.3 (miniupnp/miniupnp, tag miniupnpc_2_3_3),
 Copyright (c) 2005-2025 Thomas Bernard, under the BSD 3-Clause license. The
 build fetches it; its LICENSE remains in the fetched source.
@@ -27,3 +38,7 @@ runner. shaderc is licensed under the Apache License 2.0 (Copyright 2015 The
 Shaderc Authors; https://github.com/google/shaderc). LWJGL is licensed under
 the BSD 3-Clause License (Copyright (c) 2012-present Lightweight Java Game
 Library; https://www.lwjgl.org/license).
+
+Dear ImGui v1.91.9 (ocornut/imgui, MIT License, Copyright (c) 2014-2025 Omar
+Cornut) draws the runtime's overlays and the Linux launcher's interface. The
+build fetches it; its LICENSE.txt remains in the fetched source.

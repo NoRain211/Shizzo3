@@ -6,7 +6,7 @@ otherwise. Diagnostics print to stderr.
 
 ## Player settings
 
-`Launcher.exe` and `DOA3.exe` set all but `RECOMP_D3D_FOG` and `RECOMP_D3D_WATER`, then start the game. On macOS and Linux,
+`Launcher.exe` and `DOA3.exe` set all but `RECOMP_D3D_FOG`, then start the game. On macOS and Linux,
 `launcher.sh` saves them to `private/launcher.json` and `run_game.sh` applies
 them.
 
@@ -16,10 +16,25 @@ them.
 | `RECOMP_D3D_MSAA` | MSAA sample count, clamped to 1-32. The GPU must support the count. |
 | `RECOMP_D3D_SMAA` | Any value except `0` enables SMAA. Direct3D 11 only. |
 | `RECOMP_D3D_WIDESCREEN` | Any value except `0` reports the dashboard's 16:9 setting to the game and shows it at 16:9. The 3D view widens; the HUD and menus keep their 4:3 shape in the center. `16:10`, `64:27` (2560x1080) or another `W:H` from 4:3 to 4:1 renders that shape instead. Online sessions and replays always render 16:9 and fit it to the window. |
+| `RECOMP_D3D_HUD_STRETCH` | Any value except `0` leaves the HUD, menus and subtitles as the game draws them at 16:9 on the Xbox: they fill the picture's width instead of keeping 4:3 in the center, and so do the runner's own overlays. Off by default (the launcher's HUD row, `stretch_hud`). Other widescreen shapes are filled the same way, so 64:27 stretches the 2D layer by 16/9. Movies keep the film's shape. No effect at 4:3. It changes only this side's picture, online too. |
+| `RECOMP_D3D_DISPLAY_MODE` | The launcher's Display Mode: `windowed`, `borderless` or `fullscreen` (exclusive at the monitor's mode). Unset keeps each platform's own rule: on Windows, a scaled picture fills the primary screen and a 480-line one opens in a window; on non-Steam Linux and macOS, scaled pictures stay windowed; Steam Big Picture and Steam Deck open fullscreen. F11 and Alt+Enter toggle a window with the chosen fullscreen kind without changing the setting. |
 | `RECOMP_FREE_CAMERA` | `1` lets F1, `` ` `` or the right stick's click take the camera and fly it ([Free camera](free-camera.md)); its other options are listed there. |
+| `RECOMP_KEYBOARD_PORT` | Player port the keyboard controls, `0`-`3` (`0`=P1 .. `3`=P4, default `0`). Allows playing on keyboard as P2-P4 alongside a controller on P1. |
+| `RECOMP_KEYBOARD_SETTINGS` | Path to a JSON file of keyboard button bindings (e.g. `private/keyboard.json`). |
+| `RECOMP_TITLE_CATEGORIES` | `1` condenses the main menu: Time Attack, Survival, Tag Battle, Team Battle and Sparring share one carousel slot, and Watch with mode 0xe another. The slot shows the selected mode's own label and picture; the d-pad's Up and Down pick another and the confirm launches it. Off by default, the menu is the game's. Not on Europe 3.2 (no Quit Game entry there either; see [DOA3 Europe](doa3-eur-test.md)). |
+| `RECOMP_KO_REPLAY` | `1` (or `dynamic`) replays the KO hit from three of the game's special-move cameras about 16 frames after it lands, the last shot at 85% speed, then plays the fall live and skips the game's own replay. Off by default. A stage KO (fence, hazard, fall) gets no replay, and fast game speed keeps the game's own. Never in netplay sessions, their replays, input logs or SyncTest; not on Europe 3.2 (unverified addresses). |
+| `RECOMP_COMBO_DAMAGE` | `0` hides the combo's damage, which the host draws under the game's hit counter outside Sparring (launcher.json `comboDamage`, on by default). |
+| `RECOMP_CRITICAL_STUN` | `0` leaves out the darker segment that shows a critical stun's allowance on the life bar, USA 3.0 only; Japan 3.1 and Europe 3.2 draw their own (`criticalStun`, on by default). Off online. |
+| `RECOMP_LIFE_BAR_COLOUR` | Recolours the life bars: `default`, `red`, `orange`, `gold`, `yellow`, `lime`, `green`, `teal`, `cyan`, `sky`, `blue`, `indigo`, `purple`, `magenta`, `pink`, `white`, `silver` or `custom` (`lifeBarColour`). A reddish colour turns the damage trail's far end gold. Off online. |
+| `RECOMP_LIFE_BAR_CUSTOM` | The `custom` colour as `RRGGBB`, white when missing (`lifeBarCustom`, set in `private/launcher.json`). |
+| `RECOMP_FRAME_DATA` | Any value except `0` shows each side's last move in Sparring: its startup, active and recovery frames and its frame advantage on hit or guard ([HUD text](doa3-hud-text.md#sparrings-training-readouts)). USA 3.0 only. Off online. |
+| `RECOMP_FRAME_METER` | Any value except `0` shows Sparring's frame meter: a block a frame for each side and the exchange's startup, total and advantage. USA 3.0 only. Off online. |
+| `RECOMP_HOLD_FEEDBACK` | Any value except `0` says, after P1 holds in Sparring, whether the hold caught and which hold an attack needed. USA 3.0 only. Off online. |
+| `RECOMP_SKILL_INFO` | Any value except `0` shows each side's last move kind, id and strike priority in Sparring. USA 3.0 only. Off online. |
 | `RECOMP_AUDIO_GAIN` | Master gain from 0 to 1, default 1. 0 or an invalid value mutes output. |
+| `RECOMP_JUKEBOX` | The Jukebox's folder: albums (`<album>/tracks.txt`), `doa3/names.txt` and `assignments.txt`. Default `jukebox` beside `private/`. Assignments replace the game's music from the `Z:` cache's `bgm.afs`, offline only (`recomp-runtime/jukebox.h`). |
 | `RECOMP_D3D_FOG` | `0` disables the host table-fog model, for before/after comparisons. |
-| `RECOMP_D3D_WATER` | On by default. `0` keeps the game's own Forest and Beach water instead of the host's (reflections, depth color, caustics and foam; [water](doa3-d3d-draw.md#water)). |
+| `RECOMP_D3D_WATER` | On by default. `0` (the launcher's Water on Original) keeps the game's own Forest and Beach water without the host's additions (moving waves, reflections, caustics and sun glints; [water](doa3-d3d-draw.md#water)). |
 
 The swimsuit switch reads `RECOMP_DOAXBV_DISC` and `RECOMP_COSTUME_PACK`;
 `run_game.sh`, `Launcher.exe` and `DOA3.exe` set both when a DOAXBV disc is chosen. See
@@ -30,6 +45,43 @@ The launcher does not set this one:
 | Variable | Effect |
 |---|---|
 | `RECOMP_D3D_VRR=1` | For variable-refresh displays: the game's own 60 Hz timer paces frames instead of the display's refresh. Direct3D 11 only. |
+| `RECOMP_D3D_HDR=0` | SDL_GPU on Vulkan only: keeps the SDR swapchain on a Windows HDR window instead of presenting through scRGB. Unset or any other value means on. |
+| `RECOMP_D3D_SHARPEN` | AMD FidelityFX CAS sharpening from 0 to 1, applied after anti-aliasing and before gamma. Unset or 0 turns it off. |
+
+### Select screens
+
+All three stay off online, in SyncTest
+and in input logs, where every run must pick alike
+([select map](doa3-select.md#host-hooks)).
+
+| Variable | Effect |
+|---|---|
+| `RECOMP_CPU_RANDOM_COSTUME` | `1` dresses CPU opponents in Story, Time Attack and Survival (single and tag) in a random costume from those the select screen offers, where the game would give their default one; Story's special picks stay. |
+| `RECOMP_RANDOM_STAGE_DEFAULT` | On by default: a fresh Stage Select opens on Random in every mode. `0` keeps the game's third row. |
+| `RECOMP_REMEMBER_PICKS` | `1` starts each pad's Character Select on the character and costume row it last confirmed, and Stage Select on the last stage confirmed (not Random), kept in `private/last-picks.json`. A character still locked, or a costume row not earned, keeps the game's default. |
+
+### PC Settings page
+
+PC SETTINGS in Options, QUICK SETTINGS in the pause and Sparring menus, F4, or
+Back held with Start open it in the game (`recomp-runtime/pc_settings_menu.cpp`;
+the menu rows are in [the menus that open PC Settings](doa3-settings-menus.md)).
+Its settings are one table in `recomp-runtime/pc_settings.cpp`: a row's page,
+label, `private/launcher.json` key, variable and choices, whether online play
+hides it, and how it applies while the game runs. A new setting is one row
+there; `Apply::NextStart` needs no other code.
+
+The runner reads `private/launcher.json` when it starts and sets the variables
+of the keys no launcher passes on, unless the variable is set already:
+`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3),
+`randomCpuCostumes`, `randomStageDefault`, `rememberPicks`, `koReplay`
+(`original`, `dynamic`), `titleCategories`, `comboDamage`, `criticalStun`,
+`lifeBarColour`, `lifeBarCustom`, `frameData`, `frameMeter`, `holdFeedback`
+and `skillInfo`. So a variable set by hand wins over the file.
+
+The page writes only the keys it changed and keeps the rest; it leaves a file
+it cannot parse alone and says so. It never opens in a replay, an input log or
+SyncTest. While it can open, the game gets a pad's Back press 12 input samples late,
+so Back + Start does not also act in the game.
 
 ## Test harness
 
@@ -57,6 +109,7 @@ or test one.
 | `--replay <file>` | Plays a session's `.dr3r` replay (sessions keep them in `.recomp-storage/replays`) with the same build; stops with `replay:end`. |
 | `RECOMP_ROLLBACK=loopback` | From swap `RECOMP_ROLLBACK_START`, port 0 plays generated pads that arrive `RECOMP_ROLLBACK_LAG` frames late (default 4, at most 8). |
 | `RECOMP_ROLLBACK=udp:<local port>:<peer host>:<peer port>` | The same against another runner; `RECOMP_ROLLBACK_PLAYER` (0 or 1) and `RECOMP_ROLLBACK_DELAY` must suit both sides. |
+| `RECOMP_NETPLAY_SKIP_HIDDEN_DRAWS=0` | Runs audited pure-draw game functions on frames rollback runs again, instead of skipping them. On by default. No DOA3 function is bound yet ([rollback-netcode.md](rollback-netcode.md#hidden-draw-skips)). |
 | `RECOMP_ROLLBACK_FRAMES` with `RECOMP_ROLLBACK_DUMP` | At that session frame every pad is confirmed, guest RAM goes to the file without the ranges SyncTest ignores, and the runner exits 0. Also stops lobby sessions and replays. |
 | `RECOMP_SYNCTEST=1` or `loop` | Saves the frame at each Present or Swap from swap `RECOMP_SYNCTEST_START`, runs `RECOMP_SYNCTEST_FRAMES` frames, rewinds, runs them again and compares; `loop` keeps checking. Turns on the deterministic clock. |
 

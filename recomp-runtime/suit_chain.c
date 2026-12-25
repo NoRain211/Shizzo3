@@ -43,16 +43,31 @@ static bool clear_capsule(const RecompSuitChainCollider *k, float t[3])
     const unsigned ia = ax == 0u ? 2u : 0u, ib = ax == 2u ? 1u : ax == 0u ? 1u : 2u;
     const float da = t[ia] - k->a, db = t[ib] - k->b;
     const float e = t[ax] > k->high ? t[ax] - k->high : t[ax] < k->low ? t[ax] - k->low : 0.0f;
-    const float d = sqrtf(e * e + da * da + db * db);
-    if (d >= k->radius) return false;
+    if (k->radius <= 0.0f) return false;
+    const float d2 = e * e + da * da + db * db;
+    if (d2 >= k->radius * k->radius) return false;
+    const float d = sqrtf(d2);
     const float s = d > 0.0f ? (k->radius - d) / d : 1.0f;
     t[ax] += e * s; t[ia] += da * s; t[ib] += db * s;
     return true;
 }
 
+static void prepare_inv_bones(const RecompSuitChainShape *shape, const float (*bones)[16], float inv_bones[32][16])
+{
+    uint32_t ready = 0u;
+    for (uint32_t i = 0; i < shape->collider_count; ++i) {
+        const uint32_t b = shape->collider[i].bone;
+        if (b < 32u && (ready & (1u << b)) == 0u) {
+            invert_rigid(bones[b], inv_bones[b]);
+            ready |= 1u << b;
+        }
+    }
+}
+
 /* DOAXBV 0x0005FEE0: the link's tip against each capsule in its bone's
    frame; if any moved it, the link points at the new tip, at its length. */
-static void collide(const RecompSuitChainShape *shape, const float (*bones)[16], const float p[3], float link[3])
+static void collide(const RecompSuitChainShape *shape, const float (*bones)[16],
+    const float inv_bones[32][16], const float p[3], float link[3])
 {
     float t[3];
     bool hit = false;
@@ -60,9 +75,8 @@ static void collide(const RecompSuitChainShape *shape, const float (*bones)[16],
     for (uint32_t i = 0; i < shape->collider_count; ++i) {
         const RecompSuitChainCollider *k = &shape->collider[i];
         if (k->bone >= 32u) continue;
-        float inverse[16], local[3];
-        invert_rigid(bones[k->bone], inverse);
-        point_by(t, inverse, local);
+        float local[3];
+        point_by(t, inv_bones[k->bone], local);
         if (!clear_capsule(k, local)) continue;
         point_by(local, bones[k->bone], t);
         hit = true;
@@ -94,6 +108,8 @@ void recomp_suit_chain_reset(RecompSuitChain *c, const RecompSuitChainShape *sha
     point_by(shape->root, bone, p);
     direction_by(shape->force, bone, f);
     memcpy(previous, f, sizeof previous);
+    float inv_bones[32][16];
+    prepare_inv_bones(shape, bones, inv_bones);
     const float floor = floor_y + 0.003f;
     for (uint32_t i = 0; i < shape->nodes && i < RECOMP_SUIT_CHAIN_NODES; ++i) {
         RecompSuitChainNode *n = &c->node[i];
@@ -104,7 +120,7 @@ void recomp_suit_chain_reset(RecompSuitChain *c, const RecompSuitChainShape *sha
         }
         set_length(n->link, shape->length);
         for (unsigned k = 0; k < 3u; ++k) f[k] *= shape->decay;
-        collide(shape, bones, p, n->link);
+        collide(shape, bones, inv_bones, p, n->link);
         clamp_floor(n->link, p[1], floor, shape->length);
         memcpy(n->parent, p, sizeof p);
         memcpy(previous, n->link, sizeof previous);
@@ -145,6 +161,8 @@ void recomp_suit_chain_step(RecompSuitChain *c, const RecompSuitChainShape *shap
     float p[3], f[3];
     point_by(shape->root, bone, p);
     direction_by(shape->force, bone, f);
+    float inv_bones[32][16];
+    prepare_inv_bones(shape, bones, inv_bones);
     const float g = shape->gravity * 0.5f, floor = floor_y + 0.003f;
     for (uint32_t i = 0; i < shape->nodes && i < RECOMP_SUIT_CHAIN_NODES; ++i) {
         RecompSuitChainNode *n = &c->node[i];
@@ -159,7 +177,7 @@ void recomp_suit_chain_step(RecompSuitChain *c, const RecompSuitChainShape *shap
         memcpy(n->velocity, v, sizeof v);
         for (unsigned k = 0; k < 3u; ++k) f[k] *= shape->decay;
         set_length(n->link, shape->length);
-        collide(shape, bones, p, n->link);
+        collide(shape, bones, inv_bones, p, n->link);
         clamp_floor(n->link, p[1], floor, shape->length);
         memcpy(n->parent, p, sizeof p);
         for (unsigned k = 0; k < 3u; ++k) p[k] += n->link[k];

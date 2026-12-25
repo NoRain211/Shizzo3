@@ -16,7 +16,14 @@
 #include "cri_adxm_adapter.h"
 #include "kernel_abi.h"
 #include "free_camera_adapter.h"
+#include "combo_hud.h"
+#include "hud_text.h"
 #include "menu_quit.h"
+#include "menu_settings.h"
+#include "cpu_costume.h"
+#include "select_memory.h"
+#include "stage_select.h"
+#include "vs_cpu.h"
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -147,6 +154,46 @@ void sub_001907A0(void)
 extern void sub_00027720_gen(void);
 void sub_00027720(void) { recomp_free_camera_build(sub_00027720_gen); }
 
+/* Versus against the CPU with one controller (vs_cpu.c): the main menu's mode
+   slots (0x000D6C30), the Normal/Tag screen's input (0x000D9390) and help
+   (0x000CE800), the match hand-off (0x000D5570), the fight's stage label
+   (0x00055C90) and state dispatcher (0x00072F50: the battle start, match end
+   and round end), the result menu's choice (0x00089000) and AGAIN's re-roll of
+   Random picks (0x000D5E40). */
+extern void sub_000D6C30_gen(void);
+void sub_000D6C30(void) { recomp_vs_cpu_slots(sub_000D6C30_gen); }
+extern void sub_000D9390_gen(void);
+void sub_000D9390(void) { recomp_vs_cpu_battle_type(sub_000D9390_gen); }
+extern void sub_000CE800_gen(void);
+void sub_000CE800(void) { recomp_vs_cpu_banner(sub_000CE800_gen); }
+extern void sub_000D5570_gen(void);
+void sub_000D5570(void) { recomp_vs_cpu_handoff(sub_000D5570_gen); }
+extern void sub_00055C90_gen(void);
+void sub_00055C90(void) { recomp_vs_cpu_versus(sub_00055C90_gen); }
+extern void sub_00072F50_gen(void);
+void sub_00072F50(void) { recomp_vs_cpu_fight_state(sub_00072F50_gen); }
+extern void sub_00089000_gen(void);
+void sub_00089000(void) { recomp_vs_cpu_rematch(sub_00089000_gen); }
+extern void sub_000D5E40_gen(void);
+void sub_000D5E40(void) { recomp_vs_cpu_rematch_picks(sub_000D5E40_gen); }
+
+/* The CPU opponent's costume pick, cdecl (select slot, opponent index):
+   RECOMP_CPU_RANDOM_COSTUME=1 turns its default picks random (cpu_costume.c). */
+extern void sub_00076B30_gen(void);
+void sub_00076B30(void) { recomp_cpu_costume_pick(sub_00076B30_gen); }
+
+/* Stage Select's open (0x000D8470) and row input (0x000D7930): Random by default
+   (stage_select.c). Remembered picks (select_memory.c): a pad's reset
+   (0x000CD4E0, record in ESI, cursor in AL) and the costume confirm (0x000CC760). */
+extern void sub_000D8470_gen(void);
+void sub_000D8470(void) { recomp_stage_select_open(sub_000D8470_gen); }
+extern void sub_000D7930_gen(void);
+void sub_000D7930(void) { recomp_stage_select_input(sub_000D7930_gen); }
+extern void sub_000CD4E0_gen(void);
+void sub_000CD4E0(void) { recomp_select_memory_reset(sub_000CD4E0_gen); }
+extern void sub_000CC760_gen(void);
+void sub_000CC760(void) { recomp_select_memory_confirm(sub_000CC760_gen); }
+
 /* The main menu's Quit Game entry (menu_quit.c): the entry list (0x000CDCB0),
    its reader by position (0x000CDC80), the two help line updates
    (0x000CE530, 0x000CBD00), the carousel draw (0x000CE070), the two sprite
@@ -167,6 +214,16 @@ extern void sub_0006DF70_gen(void);
 void sub_0006DF70(void) { recomp_menu_quit_draw(sub_0006DF70_gen); }
 extern void sub_000D6360_gen(void);
 void sub_000D6360(void) { recomp_menu_quit_update(sub_000D6360_gen); }
+
+/* The frame's 2D pass (hud_text_doa3.c), its argument in EAX: the runner's
+   readouts are queued into the list it flushes. */
+extern void sub_00069560_gen(void);
+void sub_00069560(void) { recomp_hud_text_frame(sub_00069560_gen); }
+
+/* The combo damage pass (combo_hud.c): the lone-hit readout reads each
+   frame's damage before the pass consumes it. */
+extern void sub_000BEDE0_gen(void);
+void sub_000BEDE0(void) { recomp_combo_hud_damage_pass(sub_000BEDE0_gen); }
 
 /* D3D8 3925 draw, binding and render-state APIs. */
 void sub_001DD950(void) { recomp_program_manual_call(0x001dd950u); }
@@ -222,9 +279,26 @@ void sub_0006BF00(void)
 
 /* Hand-written DOA3 auto-save, bracketed by the save journal (save_adapter.c). */
 
+/* Hand-written save costumes and their menu pages (costume_pages_adapter.c). */
+void sub_00086060(void) { recomp_program_manual_call(0x00086060u); }
+void sub_00086AD0(void) { recomp_program_manual_call(0x00086ad0u); }
+void sub_000CB760(void) { recomp_program_manual_call(0x000cb760u); }
+void sub_000CCC70(void) { recomp_program_manual_call(0x000ccc70u); }
+void sub_000CD7C0(void) { recomp_program_manual_call(0x000cd7c0u); }
+void sub_000D18A0(void) { recomp_program_manual_call(0x000d18a0u); }
+
 /* Japan entry point -> the address its adapter is keyed by. Only these reach
    the adapters: other USA keys can be unrelated Japan functions. */
 static const uint32_t jp_manual[][2] = {
+    /* The life bar draw callbacks (combo_hud.c). */
+    {0x0006b180u, 0x00067110u},
+    {0x0006b1c0u, 0x00067140u},
+    {0x00086060u, 0x0007e9c0u},
+    {0x00086ad0u, 0x00080a00u},
+    {0x000cb760u, 0x000c7830u},
+    {0x000ccc70u, 0x000c6290u},
+    {0x000cd7c0u, 0x000c8140u},
+    {0x000d18a0u, 0x000ca540u},
     {0x0018c934u, 0x00164f50u},
     {0x0018c9c0u, 0x00164fdcu},
     {0x0018c9d3u, 0x00164fefu},
@@ -317,3 +391,24 @@ uint32_t recomp_doa3_jp_usa_address(uint32_t guest_address)
     }
     return 0u;
 }
+
+/* The settings rows in the game's menus (menu_settings.c): Options' list
+   (0x000C9E40) and its update (0x000C0570), the pause menu's opening
+   (0x00089D80), frame (0x00089E00) and drawing (0x000574E0), Sparring's menu
+   frame (0x00189750) and drawing (0x00185790), and the help line (0x0005AC50). */
+extern void sub_000C9E40_gen(void);
+void sub_000C9E40(void) { recomp_menu_settings_options_list(sub_000C9E40_gen); }
+extern void sub_000C0570_gen(void);
+void sub_000C0570(void) { recomp_menu_settings_options_update(sub_000C0570_gen); }
+extern void sub_00089D80_gen(void);
+void sub_00089D80(void) { recomp_menu_settings_pause_begin(sub_00089D80_gen); }
+extern void sub_00089E00_gen(void);
+void sub_00089E00(void) { recomp_menu_settings_pause_frame(sub_00089E00_gen); }
+extern void sub_000574E0_gen(void);
+void sub_000574E0(void) { recomp_menu_settings_pause_draw(sub_000574E0_gen); }
+extern void sub_00189750_gen(void);
+void sub_00189750(void) { recomp_menu_settings_sparring_frame(sub_00189750_gen); }
+extern void sub_00185790_gen(void);
+void sub_00185790(void) { recomp_menu_settings_sparring_draw(sub_00185790_gen); }
+extern void sub_0005AC50_gen(void);
+void sub_0005AC50(void) { recomp_menu_settings_help(sub_0005AC50_gen); }

@@ -34,6 +34,14 @@ static inline bool recomp_widescreen(unsigned *aspect_w, unsigned *aspect_h)
     return true;
 }
 
+/* RECOMP_D3D_HUD_STRETCH: any value except 0 leaves the 2D layer as the game
+   drew it, so it fills a widescreen picture as on the Xbox. */
+static inline bool recomp_hud_stretch(void)
+{
+    const char *value = getenv("RECOMP_D3D_HUD_STRETCH");
+    return value != NULL && strcmp(value, "0") != 0;
+}
+
 /* DOA3 widens only its 3D view and its movies at 16:9; HUD, menu and
    subtitle quads keep 4:3 positions and would stretch by a third. A
    screen-space quad narrower than the centered 4:3 window is that 2D layer. */
@@ -48,14 +56,16 @@ typedef struct RecompWidescreen2dScale {
 
 /* How a widescreen screen-space quad scales about the screen center, for a
    guest target of width x height shown at aspect_w:aspect_h. The 4:3 2D
-   layer narrows to 4:3 of the screen's shape (3/4 at 16:9, 5/6 at 16:10).
+   layer narrows to 4:3 of the screen's shape (3/4 at 16:9, 5/6 at 16:10),
+   or fills it with stretch.
    Movies arrive in a centered 4:3 frame the game sized for 16:9, at least as
    tall as the screen: 540x480 guest pixels around 4:3 film, or a taller
    zoomed frame around letterboxed 16:9 film. The frame keeps its shape at
    full height, except that the zoomed frame shrinks to full width on a
    screen narrower than 16:9. Fades and backdrops keep their geometry. */
 static inline RecompWidescreen2dScale recomp_widescreen_2d_scale(float width, float height,
-    unsigned aspect_w, unsigned aspect_h, float left, float right, float top, float bottom)
+    unsigned aspect_w, unsigned aspect_h, bool stretch,
+    float left, float right, float top, float bottom)
 {
     const float wide = 16.0f * aspect_h / (9.0f * aspect_w);
     const float frame = 0.75f * width / height; /* a 4:3 frame in 16:9 guest units */
@@ -68,7 +78,7 @@ static inline RecompWidescreen2dScale recomp_widescreen_2d_scale(float width, fl
         } else {
             scale.x = wide;
         }
-    } else if (recomp_squeeze_widescreen_2d(left, right, width)) {
+    } else if (!stretch && recomp_squeeze_widescreen_2d(left, right, width)) {
         scale.x = 0.75f * wide;
     }
     return scale;

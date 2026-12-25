@@ -3,7 +3,9 @@
 #include "runner_boot.h"
 #ifdef RECOMP_FULL_PROGRAM
 #include "xapi_time_adapter.h"
+#include "afs_slots.h"
 #include "audio_output.h"
+#include "jukebox.h"
 #include "custom_music.h"
 #include "soundtrack_adapter.h"
 #include "d3d_presenter.h"
@@ -13,8 +15,10 @@
 #include "input_log.h"
 #include "input_pulse_source.h"
 #include "save_adapter.h"
+#include "screenshot.h"
 #include "guest_snapshot.h"
 #include "netplay_session.h"
+#include "pc_settings.h"
 #include "rollback.h"
 #include "sha.h"
 #include "synctest.h"
@@ -244,6 +248,8 @@ RecompInputSampleSource inputRecordedSource;
 const std::uint8_t *ramHashBase;
 std::size_t ramHashSize;
 std::uint64_t ramDumpFrame;
+// RECOMP_SCREENSHOT_AT=<frame>[,<frame>...]: frames to save, for runs with no window to press F12 in.
+std::vector<std::uint64_t> screenshotFrames;
 std::string ramDumpPath;
 
 bool sampleInputRecord(std::uint32_t port, RecompInputGamepad *gamepad)
@@ -318,10 +324,13 @@ void onPresent(std::uint32_t swap)
             static_cast<unsigned>(inputFrame), written ? "written to" : "FAILED for",
             ramDumpPath.c_str());
     }
+    if (std::find(screenshotFrames.begin(), screenshotFrames.end(), inputFrame) != screenshotFrames.end())
+        recomp_screenshot_request();
     if (inputRecordFile != nullptr) std::fflush(inputRecordFile);
     ++inputFrame;
     recomp_input_adapter_next_frame();
     recomp_netplay_session_on_swap(swap);
+    recomp_jukebox_pump();
 }
 
 namespace {
@@ -514,6 +523,15 @@ bool mapXbe(
         error = "XBE image or headers leave guest RAM";
         return false;
     }
+#ifdef RECOMP_DOA3_PP_BINDINGS
+    // DOA3++ patches .text, .rdata and .data but keeps the retail section
+    // digests, so the whole file must be the v1.49 XBE this program was
+    // lifted from (tools/build_game.py VERSIONS).
+    if (metadata.fileSha256 != "18684a439c6ced33f9e84b3647f7d7d5321595b209381b8080c6f228e4f89b60") {
+        error = "default.xbe is not DOA3++ 1.49; build again from that disc";
+        return false;
+    }
+#endif
 
     std::memcpy(
         memory.data() + metadata.header.baseAddress,
@@ -531,10 +549,13 @@ bool mapXbe(
             error = "XBE section leaves its source or guest-RAM range";
             return false;
         }
+        // DOA3++'s stale digests: the file hash above stands in for them.
+#ifndef RECOMP_DOA3_PP_BINDINGS
         if (!section.digestMatches) {
             error = "XBE section digest mismatch: " + section.name;
             return false;
         }
+#endif
 
         std::memset(
             memory.data() + section.virtualAddress,
@@ -575,6 +596,10 @@ static const char *importName(RecompImportKind kind)
 int main(int argc, char **argv)
 {
     recomp_install_host_diagnostics();
+#ifdef RECOMP_FULL_PROGRAM
+    // The settings the launchers do not pass on, before anything reads their variables.
+    recomp_pc_settings_export("private/launcher.json");
+#endif
 #ifdef _WIN32
     /* Every guest thread is a fiber on this one. At Normal priority, busy
        desktop apps left it ready but unscheduled for 20-50 ms. */
@@ -592,6 +617,7 @@ int main(int argc, char **argv)
     std::string ramHashPath;
     bool inputStartPulseEnabled = false;
     bool vsyncPresent = false;
+    int keyboardPortArg = -1;
     RecompNetplayLaunch netplayLaunch;
     std::string replayPath;
     std::vector<std::uint64_t> inputStartPulsePolls;
@@ -614,7 +640,8 @@ std::vector<AnalogPulse> inputAnalogPulses;
             arg == "--input-paused-analog-file" || arg == "--input-record" ||
             arg == "--input-replay" || arg == "--ram-hash-log" ||
             arg == "--netplay-host" || arg == "--netplay-delay" ||
-            arg == "--netplay-join" || arg == "--replay";
+            arg == "--netplay-join" || arg == "--replay" ||
+            arg == "--keyboard-port";
 
         if (wantsValue && i + 1 >= argc) {
             std::cerr << "recomp runner: " << arg << " needs a value\n";
@@ -651,6 +678,13 @@ std::vector<AnalogPulse> inputAnalogPulses;
             netplayLaunch.join = argv[++i];
         } else if (arg == "--replay") {
             replayPath = argv[++i];
+        } else if (arg == "--keyboard-port") {
+            const std::string value = argv[++i];
+            if (value.size() != 1u || value[0] < '0' || value[0] > '3') {
+                std::cerr << "recomp runner: invalid --keyboard-port '" << value << "' (expected 0-3)\n";
+                return 64;
+            }
+            keyboardPortArg = value[0] - '0';
         } else if (arg == "--input-wait-after-poll") {
             const std::string value = argv[++i];
             if (!parsePositiveU64(value, inputWaitAfterPoll) ||
@@ -928,6 +962,24 @@ std::vector<AnalogPulse> inputAnalogPulses;
             return 64;
         }
     }
+    // Empty, as a wrapper's unset variable gives, means no screenshots; empty entries are skipped.
+    if (const char *shotsAt = std::getenv("RECOMP_SCREENSHOT_AT"); shotsAt != nullptr && *shotsAt != '\0') {
+        std::string frames = shotsAt;
+        for (std::size_t start = 0u; start <= frames.size();) {
+            std::size_t end = std::min(frames.find(',', start), frames.size());
+            std::uint64_t frame = 0u;
+            if (end == start) {
+                start = end + 1u;
+                continue;
+            }
+            if (!parsePositiveU64(frames.substr(start, end - start).c_str(), frame)) {
+                std::cerr << "recomp runner: RECOMP_SCREENSHOT_AT needs frames of 1 or more, comma-separated\n";
+                return 64;
+            }
+            screenshotFrames.push_back(frame);
+            start = end + 1u;
+        }
+    }
     /* A log replays only if guest time is a function of the log alone. */
     bool deterministic = inputRecordFile != nullptr || inputReplayFile != nullptr;
     /* SyncTest compares a frame with its own replay, which needs the same. */
@@ -1043,11 +1095,25 @@ std::vector<AnalogPulse> inputAnalogPulses;
         recomp_soundtrack_shutdown(); // closes decoders before Media Foundation stops
         recomp_music_shutdown();
     });
+    {
+        // The Jukebox (jukebox.h): RECOMP_JUKEBOX, else jukebox/ beside private/
+        // (the launchers start the runner there). Every bgm.afs slot must hold
+        // its largest track; each boot's install applies the assignments.
+        recomp_afs_slots_reserve(recomp_jukebox_prepare(recomp_disc_root_path, std::getenv("RECOMP_JUKEBOX")));
+        recomp_afs_slots_install((std::string(recomp_disc_root_path) + "/bgm.afs").c_str());
+    }
+    std::atexit([] {
+        recomp_jukebox_shutdown();
+        recomp_afs_slots_shutdown();
+    });
     std::atexit(recomp_input_host_stop_vibration);
     std::atexit(recomp_netplay_session_exit);
     /* The guest Swap seam paces updates independently of the host
        monitor. --vsync additionally synchronizes presentation to scanout. */
     recomp_d3d_presenter_set_immediate_present(!vsyncPresent);
+    if (keyboardPortArg >= 0) {
+        recomp_input_host_set_keyboard_port(static_cast<std::uint32_t>(keyboardPortArg));
+    }
     RecompInputSampleSource inputSource = recomp_input_host_sample;
     if (inputStartPulseEnabled) {
         recomp_input_pulse_source_init(
@@ -1108,6 +1174,7 @@ std::vector<AnalogPulse> inputAnalogPulses;
     bootGuest();
     return 0;
 #else
+    (void)keyboardPortArg;
     // A full program initializes saves on each boot instead.
     if (!recomp_save_initialize(recomp_disc_root_path)) {
         std::cerr << "recomp runner: save recovery failed; guest not started\n";

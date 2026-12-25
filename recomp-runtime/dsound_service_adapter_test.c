@@ -31,6 +31,7 @@ uint32_t recomp_test_dsound_output(uint32_t *rate, uint32_t *channels, uint32_t 
     return output_bytes;
 }
 void recomp_audio_output_reset_voice(uint32_t slot) { (void)slot; ++output_resets; }
+int recomp_audio_output_set_gain(float gain) { (void)gain; return 0; }
 void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm,
     uint32_t bytes, uint32_t sample_rate, uint32_t channels,
     uint32_t bits_per_sample, int32_t volume_hundredth_db)

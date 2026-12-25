@@ -4,8 +4,8 @@ Dead or Alive 3 native PC port - Alpha (experimental)
 This is an early, experimental build. It contains no game
 files. You build the game yourself from your own copy of Dead or Alive 3
 for the Xbox: the Japan 3.1 disc is the main build, and the USA 3.0 disc
-still works. Other regions and versions are refused. The launcher's top
-left corner shows which versions are installed.
+still works. Other regions and versions are refused. The launcher's Game
+page shows which versions are installed.
 
 What you need (Windows 10 or 11, 64-bit):
 
@@ -20,20 +20,20 @@ Build (once, about 10-20 minutes):
 
 1. Extract this ZIP to a folder with a short path, for example C:\DOA3.
 2. Drag your ISO, or the extracted disc folder, onto Launcher.exe or onto
-   the open launcher window. Or open the GAME page, choose DOA3 Disc and pick
+   the open launcher window. Or open the Game page, choose DOA3 Disc and pick
    your ISO, or default.xbe in the extracted disc folder.
 3. Set Movies. They take 3.4 GB of the 4.5 GB disc; with Movies off the
    game skips every movie, including the intro. To get them back, build
    again from your ISO or disc folder with Movies on.
-4. Choose Build and wait for "Build complete" in the information line.
+4. Choose Build and wait for "Build complete" in the bottom line.
    The build is checked against the exact program the developers tested;
    any difference stops the build. Closing the launcher asks before it
    stops a build.
 
 Play: in Launcher.exe, pick resolution, anti-aliasing, widescreen and
-volume, then choose START GAME on the GAME page; it remembers your choices.
-Building another disc version adds it to the GAME page's Version row; START
-GAME plays the version you pick and remembers it, and each version keeps its
+volume, then choose Start Game on the Game page; it remembers your choices.
+Building another disc version adds it to the Game page's Version row; Start
+Game plays the version you pick and remembers it, and each version keeps its
 own saves and its own runner folder (build\recomp-program for USA 3.0,
 build\recomp-program-jp for Japan 3.1), so building one never replaces
 another. DOA3.exe starts the game straight away with the choices you saved and
@@ -47,7 +47,8 @@ over this folder; your private\ files stay, and the launcher restarts.
 Then choose Build again to apply the update to the game. This needs a
 release package with a VERSION file, so releases before the first one that
 has it must be updated by hand.
-Widescreen widens the 3D view; the HUD and menus stay 4:3 in the center. The first
+Widescreen widens the 3D view; the HUD and menus stay 4:3 in the center,
+or fill the width with HUD set to Stretched. The first
 boots fill the game's cache while the intro plays. Saves and the cache
 live in private\play-disc (USA 3.0) and private\play-disc-jp (Japan 3.1).
 
@@ -70,8 +71,8 @@ No DOAXBV data ships with this ZIP.
 1. Put your DOAXBV disc in this folder's private folder: the .iso (with
    "xtreme", "doax" or "beach" in its name), or its extracted folder, the
    one holding datahdd.afs and datadvd.afs. Or drop either on the launcher
-   window, or choose it under GAMEPLAY > DOAXBV Disc.
-2. Leave GAMEPLAY > Swimsuits On (the default) and choose START GAME.
+   window, or choose it under Gameplay > DOAXBV Disc.
+2. Leave Gameplay > Swimsuits On (the default) and choose Start Game.
 3. In a fight, click L3 (press in the left stick), or press Tab on the
    keyboard, to open the swimsuit menu, and again to close it. While it
    is open:
@@ -88,11 +89,11 @@ No DOAXBV data ships with this ZIP.
    only.
 
 If L3 does nothing, the disc was not found: the newest log in
-private\play-logs has no "suits in" line. GAMEPLAY > Start In Favorite
+private\play-logs has no "suits in" line. Gameplay > Start In Favorite
 starts each fighter in her first favorite. More in
 docs\doaxbv-swimsuits.md.
 
-Free camera (optional): turn on GAMEPLAY > Free Camera in the launcher,
+Free camera (optional): turn on Gameplay > Free Camera in the launcher,
 then in a fight or cutscene press F1 or click the right stick to fly the
 game's camera (WASD or the sticks to move, the arrow keys or a right-mouse
 drag to look). P or Start freezes the game, H or the left shoulder hides

@@ -7,11 +7,14 @@
 #include "input_host_win32.h"
 #include "input_pulse_source.h"
 #include "overlay_text.h"
+#include "costume_teams.h"
+#include "suit_hands.h"
 #include "suit_recipe.h"
 #include "suit_joints.h"
 #include "suit_legs.h"
 #include "suit_skirt.h"
 #include "suit_chain.h"
+#include "pc_settings_menu.h"
 #include "runtime.h"
 
 #include <SDL3/SDL.h>
@@ -28,8 +31,9 @@
    Measured in the attract demo: 0x004785D0 and 0x00478B90. Japan 3.1 moves
    the block by 0x118280: three banks from the address map, the third
    (0x005913D0, unvoted there) from the paired functions that read it. */
-/* Slots 2 and 3 are tag partners (third bank referenced by game code); they
-   wear their team's (slot & 1) costume. Banks that never match cost nothing.
+/* Slots 2 and 3 are tag partners (third bank referenced by game code) on
+   team slot & 1; each girl on a team keeps her own suit, and the team's menu
+   edits the one last on screen. Banks that never match cost nothing.
    Story cutscenes reuse these banks for other characters (Tina's intro puts
    the newspaper reader in slot 0 and Tina in slot 2); suit mode tells the
    women apart by skeleton (female_row), so extras and men keep their models. */
@@ -120,6 +124,7 @@ static struct {
     bool have_lit[FIGHTERS];
     RecompD3dDirectionalLighting lit[FIGHTERS];
     float lit_material[FIGHTERS][17];
+    RecompD3dSceneLights scene_lights[FIGHTERS];
     /* Suit mode: the fighter's own face material (from her largest opaque
        face draw lately), worn by the source's skin so the neck seam matches. */
     float skin_material[FIGHTERS][17];
@@ -137,6 +142,9 @@ static struct {
     RecompSuitSkirt *skirt[FIGHTERS];
     RecompSuitChain *chain[FIGHTERS];
     uint32_t skirt_serial[FIGHTERS];
+    /* Suit mode: each hand bone's shift onto the suit's wrist this present
+       (recomp_suit_hand_shift), for seating the fighter's own hands. */
+    float hand_shift[FIGHTERS][2][3];
 } inject;
 
 /* DOAX bone-local -> DOA3 bone-local rotation, row vectors (v3 = vX * C).
@@ -721,9 +729,7 @@ static struct {
     uint64_t pending_ms[TEAMS];
     uint32_t key_present;
     uint64_t overlay_until; /* show the suit names until then (ms) */
-    /* Each team's fighter, as a DOAX girl (-1 unknown or not one of hers);
-       a team with a fixed asset (RECOMP_COSTUME_INJECT_P*) ignores it. */
-    int team_girl[TEAMS];
+    /* A team with a fixed asset (RECOMP_COSTUME_INJECT_P*) ignores teams. */
     bool fixed[TEAMS];
     bool fav_only[TEAMS];   /* scrolling visits only the girl's favorites */
     char favorites_path[1024];
@@ -731,6 +737,10 @@ static struct {
     /* The swimsuit menu is open on some pad: the panel shows both players and the controls. */
     bool modifier_held;
 } pool;
+
+/* Each bank's girl, as a DOAX girl, and each girl's suit on her team
+   (choice[team][girl]: a pool index, -1 stock). */
+static RecompCostumeTeams teams;
 
 /* DOA3's women by their DOAX names; Kasumi and Ayane share a skeleton. */
 static const char *const girls[] = {"christie", "hitomi", "tina", "kasumi", "helena", "leifang", "ayane"};
@@ -832,16 +842,28 @@ static const char *suit_label(int index)
     return pool.name[index] ? pool.name[index] : base_name(pool.path[index]);
 }
 
+static void reset_fighter_hands(unsigned fighter);
+
+static void wear(unsigned slot, Asset *a)
+{
+    inject.fighter_asset[slot] = a;
+    inject.have_lit[slot] = false;
+    inject.scene_lights[slot].valid = false;
+    reset_fighter_hands(slot);
+    free(inject.soft_state[slot]);
+    inject.soft_state[slot] = NULL;
+    inject.history_count[slot] = 0;
+}
+
+/* The team's girl (teams.team_girl) wears suit index; her partner keeps hers. */
 static void choose(unsigned f, int index)
 {
     pool.choice[f] = pool.pending[f] = index;
+    const int g = teams.team_girl[f];
+    if (g >= 0) teams.choice[f][g] = index;
     Asset *a = pool_get(index);
-    for (unsigned slot = f; slot < FIGHTERS; slot += TEAMS) {
-        inject.fighter_asset[slot] = a;
-        free(inject.soft_state[slot]);
-        inject.soft_state[slot] = NULL;
-        inject.history_count[slot] = 0;
-    }
+    for (unsigned slot = f; slot < FIGHTERS; slot += TEAMS)
+        if (pool.fixed[f] || g < 0 || teams.bank_girl[slot] == g) wear(slot, a);
     fprintf(stderr, "recomp costume inject: P%u -> %s\n", f + 1, suit_label(index));
 }
 
@@ -849,7 +871,7 @@ static void choose(unsigned f, int index)
 static void scroll(unsigned f, int steps, uint64_t now)
 {
     if (!steps || pool.fixed[f]) return;
-    const int g = pool.team_girl[f];
+    const int g = teams.team_girl[f];
     if (g < 0) return;
     /* Stock, then the girl's suits in file (suit number) order. */
     static int list[POOL + 1];
@@ -954,7 +976,7 @@ static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
     pad_state[port].y = g->analog_buttons[RECOMP_INPUT_ANALOG_Y] != 0u;
     pad_state[port].b = g->analog_buttons[RECOMP_INPUT_ANALOG_B] != 0u;
     const bool l3 = (g->buttons & 0x0040u) != 0;             /* stick clicks */
-    if (l3 && !pad_state[port].l3) pad_state[port].open = !pad_state[port].open;
+    if (l3 && !pad_state[port].l3 && !recomp_pc_settings_menu_open()) pad_state[port].open = !pad_state[port].open;
     pad_state[port].l3 = l3;
     pad_state[port].r3 = (g->buttons & 0x0080u) != 0;
     return pad_state[port].open;
@@ -1056,10 +1078,10 @@ bool recomp_costume_inject_enabled(void)
         }
         const char *names[TEAMS] = {"RECOMP_COSTUME_INJECT_P1", "RECOMP_COSTUME_INJECT_P2"};
         for (unsigned f = 0; f < FIGHTERS; ++f) inject.injected_present[f] = UINT32_MAX;
+        recomp_costume_teams_init(&teams);
         for (unsigned f = 0; f < TEAMS; ++f) {
             inject.injected_present[f] = UINT32_MAX;
             pool.choice[f] = pool.pending[f] = -1;
-            pool.team_girl[f] = -1;
             const char *path = getenv(names[f]);
             if (!path || !*path) path = both;
             if (!path || !*path || !(inject.fighter_mask & (1u << f))) continue;
@@ -1091,7 +1113,7 @@ static void adjust_opacity(unsigned f, int steps)
 /* One player's swimsuit for the overlay: "P1  12 / 307  Acacia  *". */
 static void suit_line(unsigned f, char *line, size_t size)
 {
-    const int i = pool.pending[f], g = pool.team_girl[f];
+    const int i = pool.pending[f], g = teams.team_girl[f];
     int pos = 0, total = 0;
     for (uint32_t k = 0; k < pool.count; ++k)
         if (g >= 0 && pool.girl[k] == g && (!pool.fav_only[f] || pool.fav[k])) { ++total; if ((int)k == i) pos = total; }
@@ -1229,13 +1251,26 @@ static void rotate_axis(float v[3], const float k[3], float angle)
 /* How closed each fighter's own hands are (measure_hands), and the fist and
    flat amounts for the part being skinned (submit_fighter). */
 static struct {
-    uint32_t present[TEAMS][2], vertices[TEAMS][2];
-    float length[TEAMS][2];
-    float fist[TEAMS][2], flat[TEAMS][2];
+    uint32_t present[FIGHTERS][2];
+    bool seen[FIGHTERS][2];
+    float lo[FIGHTERS][2], hi[FIGHTERS][2];
+    float fist[FIGHTERS][2], flat[FIGHTERS][2];
 } hands;
 static float skin_hand[2];
 
 static float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
+
+static void reset_fighter_hands(unsigned fighter)
+{
+    for (unsigned h = 0; h < 2; ++h) {
+        hands.present[fighter][h] = 0u;
+        hands.seen[fighter][h] = false;
+        hands.lo[fighter][h] = 1e9f;
+        hands.hi[fighter][h] = -1e9f;
+        hands.fist[fighter][h] = 0.0f;
+        hands.flat[fighter][h] = 0.0f;
+    }
+}
 
 /* Suit mode keeps DOA3's head, rigid on its head bone. DOAXBV's head joint
    sits about 7 cm higher in the face than DOA3's, so the suit's neck, where
@@ -1538,16 +1573,31 @@ static float ratio(float value, float template_term, float part_term)
     return fabsf(template_term) > 1e-4f ? value / template_term * part_term : part_term * 0.0f;
 }
 
-static void relight(RecompD3dDirectionalLighting *l, const float *t, const float *material)
+static void relight(RecompD3dDirectionalLighting *l, const float *t,
+    const RecompD3dSceneLights *raw, const float *material)
 {
-    if (!l->enabled || !t || !material) return;
-    for (unsigned c = 0; c < 3; ++c) {
-        float scene = fabsf(t[4 + c]) > 1e-4f ? (l->ambient_emissive[c] - t[12 + c]) / t[4 + c] : 0.0f;
-        l->ambient_emissive[c] = material[12 + c] + material[4 + c] * scene;
-        for (unsigned i = 0; i < l->count; ++i)
-            l->ambient[i][c] = ratio(l->ambient[i][c], t[4 + c], material[4 + c]);
-        for (unsigned i = 0; i < l->count; ++i)
-            l->specular[i][c] = ratio(l->specular[i][c], t[8 + c], material[8 + c]);
+    if (!l->enabled || !material) return;
+    if (raw && raw->valid) {
+        for (unsigned c = 0; c < 3; ++c) {
+            l->ambient_emissive[c] = material[12 + c] + material[4 + c] * raw->scene_ambient[c];
+            for (unsigned i = 0; i < l->count; ++i) {
+                l->ambient[i][c] = raw->light_ambient[i][c] * material[4 + c];
+                l->specular[i][c] = raw->specular_enabled ? raw->light_specular[i][c] * material[8 + c] : 0.0f;
+            }
+        }
+        l->view[3] = raw->specular_enabled ? (material[16] > 0.0f ? material[16] : 1e-6f) : 0.0f;
+    } else if (t) {
+        for (unsigned c = 0; c < 3; ++c) {
+            const float scene = fabsf(t[4 + c]) > 1e-4f ? (l->ambient_emissive[c] - t[12 + c]) / t[4 + c] : 0.0f;
+            l->ambient_emissive[c] = material[12 + c] + material[4 + c] * scene;
+            for (unsigned i = 0; i < l->count; ++i) {
+                l->ambient[i][c] = ratio(l->ambient[i][c], t[4 + c], material[4 + c]);
+                l->specular[i][c] = ratio(l->specular[i][c], t[8 + c], material[8 + c]);
+            }
+        }
+        if (l->view[3] > 0.0f) l->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
+    } else {
+        return;
     }
     memcpy(l->material_diffuse, material, 4 * sizeof(float));
 }
@@ -1591,7 +1641,7 @@ static FILE *neck_dump(uint32_t present, unsigned fighter)
     char key[32]; snprintf(key, sizeof key, ",%u,", present);
     if (present != neck_dump_forced && (!at[0] || !strstr(at, key))) return NULL;
     char path[1024]; snprintf(path, sizeof path, "%s/neck-%u-f%u-%s.bin", dir, present, fighter,
-        fighter < TEAMS && pool.team_girl[fighter] >= 0 ? girls[pool.team_girl[fighter]] : "other");
+        teams.bank_girl[fighter] >= 0 ? girls[teams.bank_girl[fighter]] : "other");
     FILE *f = fopen(path, "rb");
     const bool fresh = !f;
     if (f) fclose(f);
@@ -1612,6 +1662,13 @@ static bool head_part(const Part *p)
     const uint32_t b = p->bones[0];
     if (p->world_count == 1 && (b == 1 || b == 17 || b == 21)) return true;
     return p->world_count == 1 && b == 0 && p->soft && p->soft_params[0] < 100.0f;
+}
+
+/* Suit mode skips the source girl's hands (single-bound body parts on bones
+   5 and 11), keeping the two-bone wrist joints and any cloth accessories. */
+static bool hand_part(const Part *p)
+{
+    return p->world_count == 1u && !(p->flags & 16u) && (p->bones[0] == 5u || p->bones[0] == 11u);
 }
 
 /* One damped spring per soft part, in its bone's frame, pushed opposite to
@@ -1974,6 +2031,16 @@ static void move_skirts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
     for (uint32_t i = 0; i < a->part_count && i < 256u; ++i) if (moved[i]) moved_normals(&a->parts[i]);
 }
 
+/* Suit mode keeps the fighter's own animated hands, seated on the suit's
+   wrists, in place of the suit's (RECOMP_COSTUME_NATIVE_HANDS=0 draws the
+   suit's hands, which follow DOA3's fists and flat hands). */
+static bool native_hands(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *t = getenv("RECOMP_COSTUME_NATIVE_HANDS"); on = !(t && *t == '0'); }
+    return inject.keep_head && on;
+}
+
 /* Poses every part the fighter draws: joints, legs, hands and skinning,
    then cloth onto the skin. */
 static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
@@ -1982,10 +2049,11 @@ static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
         Part *p = &a->parts[i];
         if (!p->vertex_count || !p->index_count) continue;
         if (inject.keep_head && head_part(p)) continue;
+        if (native_hands() && hand_part(p)) continue;
         if (p->joint) bend_joint(p, bank);
         if (p->leg_count) place_leg(a, p, bank);
         skin_hand[0] = skin_hand[1] = 0.0f;
-        if (p->fist && fighter < TEAMS) {
+        if (p->fist) {
             const unsigned h = p->hand_bone == 11u ? 1u : 0u;
             skin_hand[0] = hands.fist[fighter][h]; skin_hand[1] = hands.flat[fighter][h];
         }
@@ -1995,7 +2063,9 @@ static void pose_parts(unsigned fighter, Asset *a, float bank[DOAX_BONES][16])
     move_skirts(fighter, a, bank);
 }
 
-static void submit_fighter(unsigned fighter, Asset *a, const float *template_material, float bank[DOAX_BONES][16], const float view[16], const float projection[16],
+static void submit_fighter(unsigned fighter, Asset *a, const float *template_material,
+    const RecompD3dSceneLights *scene_lights, float bank[DOAX_BONES][16],
+    const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw)
 {
     float view_projection[16];
@@ -2022,6 +2092,7 @@ static void submit_fighter(unsigned fighter, Asset *a, const float *template_mat
         Part *p = &a->parts[i];
         if (!p->vertex_count || !p->index_count) continue;
         if (inject.keep_head && head_part(p)) continue;
+        if (native_hands() && hand_part(p)) continue;
         const bool cloth = (p->flags & 16u) != 0, faded = cloth && opacity < 100;
         if (faded != (pass == 1) || (faded && opacity <= 0)) continue;
         /* Debug: RECOMP_COSTUME_SKIP=a-b leaves out asset-file parts a..b (bisecting a bad part). */
@@ -2119,7 +2190,9 @@ static void submit_fighter(unsigned fighter, Asset *a, const float *template_mat
         if (d->directional.enabled) {
             memcpy(d->directional.world_transforms[0], identity, sizeof identity);
             memcpy(d->directional.normal_transforms[0], identity, sizeof identity);
-            relight(&d->directional, template_material, skin_part(p) && inject.skin_indices[fighter] ? inject.skin_material[fighter] : p->has_material ? p->material : NULL);
+            const float *material = skin_part(p) && inject.skin_indices[fighter] ? inject.skin_material[fighter] :
+                p->has_material ? p->material : NULL;
+            relight(&d->directional, template_material, scene_lights, material);
         }
         d->has_alpha_mask = false;
         d->has_reflection = false;
@@ -2248,42 +2321,58 @@ static void note_span(unsigned f, uint32_t present, uint32_t vertex_data)
    smallest draw (over 100 vertices) on her hand bone; its length sets how
    far the suit's hand goes toward the girl's fist or flat hand. */
 
+static bool hand_debug(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RECOMP_HAND_DEBUG") != NULL;
+    return on != 0;
+}
+
 static void measure_hands(uint32_t present, uint32_t vertex_data, const float world[16], const RecompD3dPresenterDrawCommand *draw)
 {
     (void)vertex_data;
-    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count <= 100u || draw->vertex_stride < 12u) return;
-    for (unsigned f = 0; f < TEAMS; ++f) {
+    if (!draw->vertex_bytes || !draw->index_bytes || draw->vertex_count == 0u || draw->vertex_stride < 12u) return;
+    for (unsigned f = 0; f < FIGHTERS; ++f) {
         for (unsigned h = 0; h < 2; ++h) {
             float bone[16];
             recomp_guest_load(bone, bank_base[f] + (h ? 11u : 5u) * 64u, sizeof bone);
             if (memcmp(bone, world, 64) != 0) continue;
             if (hands.present[f][h] != present) {
                 /* The last present's hand decides this one's blend. */
-                if (hands.vertices[f][h]) {
-                    const float x = hands.length[f][h];
+                if (hands.seen[f][h] && hands.hi[f][h] > hands.lo[f][h]) {
+                    const float x = hands.hi[f][h] - hands.lo[f][h];
                     const float was_fist = hands.fist[f][h], was_flat = hands.flat[f][h];
                     hands.fist[f][h] = clamp01((0.160f - x) / (0.160f - 0.095f));
                     hands.flat[f][h] = clamp01((x - 0.172f) / (0.180f - 0.172f));
                     /* Debug: RECOMP_HAND_DEBUG=1 reports hands crossing half closed or half flat. */
-                    static int debug = -1;
-                    if (debug < 0) debug = getenv("RECOMP_HAND_DEBUG") != NULL;
-                    if (debug && ((was_fist < 0.5f) != (hands.fist[f][h] < 0.5f) || (was_flat < 0.5f) != (hands.flat[f][h] < 0.5f)))
+                    if (hand_debug() && ((was_fist < 0.5f) != (hands.fist[f][h] < 0.5f) || (was_flat < 0.5f) != (hands.flat[f][h] < 0.5f)))
                         fprintf(stderr, "hand: present %u fighter %u hand %u length %.3f fist %.2f flat %.2f\n", present, f,
                             h ? 11u : 5u, x, hands.fist[f][h], hands.flat[f][h]);
                 }
                 hands.present[f][h] = present;
-                hands.vertices[f][h] = 0;
+                hands.seen[f][h] = false;
+                hands.lo[f][h] = 1e9f;
+                hands.hi[f][h] = -1e9f;
             }
-            if (hands.vertices[f][h] && draw->vertex_count >= hands.vertices[f][h]) return;
+            /* A hand can be split across several material draws sharing its
+               vertex buffer; union every draw's local X bounds this frame so
+               fingers are not dropped after the first material. */
             const uint16_t *index = draw->index_bytes;
-            float lo = 1e9f, hi = -1e9f;
+            float lo = hands.lo[f][h], hi = hands.hi[f][h];
+            bool any = false;
             for (uint32_t i = 0; i < draw->index_count; ++i) {
                 if (index[i] >= draw->vertex_count) continue;
                 float x;
                 memcpy(&x, (const uint8_t *)draw->vertex_bytes + (size_t)index[i] * draw->vertex_stride, 4);
-                lo = x < lo ? x : lo; hi = x > hi ? x : hi;
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+                any = true;
             }
-            if (hi > lo) { hands.vertices[f][h] = draw->vertex_count; hands.length[f][h] = hi - lo; }
+            if (any) {
+                hands.lo[f][h] = lo;
+                hands.hi[f][h] = hi;
+                hands.seen[f][h] = true;
+            }
             return;
         }
     }
@@ -2292,30 +2381,40 @@ static void measure_hands(uint32_t present, uint32_t vertex_data, const float wo
 bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const float world[16],
     const float view[16], const float projection[16],
     const RecompD3dPresenterDrawCommand *template_draw,
-    const float *template_material)
+    const float *template_material,
+    const RecompD3dSceneLights *scene_lights)
 {
     if (!recomp_costume_inject_enabled()) return false;
-    measure_hands(present, vertex_data, world, template_draw);
+    if (!native_hands() || hand_debug()) measure_hands(present, vertex_data, world, template_draw);
     poll_keys(present);
     for (unsigned f = 0; f < FIGHTERS; ++f) {
         float bones[DOA3_BONES][16];
         recomp_guest_load(bones, bank_base[f], sizeof bones);
         const int row = female_row(bones);
-        /* The team's girl, from her skeleton (and hair for Kasumi / Ayane).
-           A new girl in the slot starts in her stock costume. */
-        if (f < TEAMS && inject.keep_head && !pool.fixed[f] && row >= 0) {
-            if (row_girl[row] == GIRL_KASUMI && memcmp(bones[1], world, 64) == 0) hair_sample(f, template_draw, present);
-            const int g = row_girl[row] == GIRL_KASUMI && hair[f].ayane ? GIRL_AYANE : row_girl[row];
-            if (g != pool.team_girl[f]) {
-                pool.team_girl[f] = g;
-                /* RECOMP_COSTUME_START_FAVORITE=1: start in her first favorite. */
-                static int start_fav = -1;
-                if (start_fav < 0) { const char *t = getenv("RECOMP_COSTUME_START_FAVORITE"); start_fav = t && *t == '1'; }
-                const int first = start_fav ? first_favorite(g) : -1;
-                if (first >= 0) choose(f, first);
-                else { if (pool.choice[f] >= 0) choose(f, -1); pool.pending[f] = -1; }
-                fprintf(stderr, "recomp costume inject: P%u is %s\n", f + 1, girls[g]);
+        /* The bank's girl, from her skeleton (and hair for Kasumi / Ayane),
+           wears her suit on the team. A new girl starts in her stock costume. */
+        const unsigned team = f % TEAMS;
+        if (inject.keep_head && !pool.fixed[team]) {
+            const bool head = row >= 0 && memcmp(bones[1], world, 64) == 0;
+            const bool twins = row >= 0 && row_girl[row] == GIRL_KASUMI;
+            if (head && twins) hair_sample(f, template_draw, present);
+            const int g = row < 0 ? -1 : twins && hair[f].ayane ? GIRL_AYANE : row_girl[row];
+            const int twin = !twins ? -1 : g == GIRL_AYANE ? GIRL_KASUMI : GIRL_AYANE;
+            if (recomp_costume_teams_note(&teams, f, g, twin, head, present)) {
+                if (teams.choice[team][g] == RECOMP_COSTUME_UNSET) {
+                    /* RECOMP_COSTUME_START_FAVORITE=1: start in her first favorite. */
+                    static int start_fav = -1;
+                    if (start_fav < 0) { const char *t = getenv("RECOMP_COSTUME_START_FAVORITE"); start_fav = t && *t == '1'; }
+                    teams.choice[team][g] = start_fav ? first_favorite(g) : -1;
+                }
+                wear(f, pool_get(teams.choice[team][g]));
+                fprintf(stderr, "recomp costume inject: P%u%s is %s in %s\n", team + 1, f < TEAMS ? "" : " partner", girls[g],
+                    suit_label(teams.choice[team][g]));
             }
+            /* The menu shows the suit of the girl it now edits. */
+            const int on = teams.team_girl[team];
+            if (on >= 0 && teams.choice[team][on] != RECOMP_COSTUME_UNSET && pool.choice[team] != teams.choice[team][on])
+                pool.choice[team] = pool.pending[team] = teams.choice[team][on];
         }
         if (!inject.fighter_asset[f]) continue;
         if (inject.keep_head && row < 0) continue;
@@ -2403,25 +2502,47 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
                 fclose(nd);
             }
         }
-        if (template_draw->directional.enabled && template_material) {
+        if (template_draw->directional.enabled && (template_material || (scene_lights && scene_lights->valid))) {
             inject.lit[f] = template_draw->directional;
-            memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
+            if (template_material) memcpy(inject.lit_material[f], template_material, sizeof inject.lit_material[f]);
+            else memset(inject.lit_material[f], 0, sizeof inject.lit_material[f]);
+            if (scene_lights && scene_lights->valid) inject.scene_lights[f] = *scene_lights;
+            else inject.scene_lights[f].valid = false;
             inject.have_lit[f] = true;
         }
+        const RecompD3dPresenterDrawCommand *original = template_draw;
         if (inject.injected_present[f] != present) {
             inject.injected_present[f] = present;
             RecompD3dPresenterDrawCommand lit_template;
+            const RecompD3dSceneLights *pass_lights = scene_lights;
             if (!template_draw->directional.enabled && inject.have_lit[f]) {
                 lit_template = *template_draw;
                 lit_template.directional = inject.lit[f];
                 template_draw = &lit_template;
                 template_material = inject.lit_material[f];
+                pass_lights = inject.scene_lights[f].valid ? &inject.scene_lights[f] : NULL;
             }
             float bank[DOAX_BONES][16];
             doax_bank(inject.fighter_asset[f], bones, bank);
             if (inject.keep_head) attach_head(inject.fighter_asset[f], bones, bank);
+            for (unsigned h = 0; h < 2u; ++h) recomp_suit_hand_shift(bones[h ? 11u : 5u], bank[h ? 11u : 5u], inject.hand_shift[f][h]);
             step_soft(f, inject.fighter_asset[f], bank, present);
-            submit_fighter(f, inject.fighter_asset[f], template_material, bank, view, projection, template_draw);
+            submit_fighter(f, inject.fighter_asset[f], template_material, pass_lights, bank, view, projection, template_draw);
+        }
+        /* Suit mode: the fighter's own hand (every piece DOA3 draws on the
+           hand bone, rigid and morphed by DOA3 into fists and open hands),
+           moved onto the suit's wrist. The bones keep DOA3's rotations, so
+           only the position changes; normals and lighting directions hold. */
+        if (native_hands() && original->blend_weight_count == 0u && (matched_bone == 5 || matched_bone == 11)) {
+            const float *s = inject.hand_shift[f][matched_bone == 11];
+            const float shift[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, s[0],s[1],s[2],1};
+            RecompD3dPresenterCommand command;
+            memset(&command, 0, sizeof command);
+            command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+            command.data.draw = *original;
+            multiply(shift, original->transform, command.data.draw.transform);
+            if (command.data.draw.directional.enabled) multiply(shift, world, command.data.draw.directional.world_transforms[0]);
+            recomp_d3d_frame_adapter_submit(&command);
         }
         return true;
     }

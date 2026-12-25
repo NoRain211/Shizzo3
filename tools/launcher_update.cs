@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The launcher's UPDATE page. tools\update.py, which the other launchers share, does the work:
+// The launcher's Updates page. tools\update.py, which the other launchers share, does the work:
 // the last line it prints is the message to show, and its exit code says what happened.
 // Keep to C# 5, as in tools/launcher.cs.
 using System;
@@ -69,6 +69,12 @@ partial class LauncherForm
             : "Choose Check to look for a newer release";
     }
 
+    void RefreshUpdate()
+    {
+        updateRow.Info = pages[UpdatePage].Info = UpdateStatus();
+        updateRow.Detail = pending ? "Update available" : Updater.Available ? null : "Source checkout";
+    }
+
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
@@ -83,7 +89,7 @@ partial class LauncherForm
         if (build != null && !quiet) { notice = "Wait for the build to finish"; return; }
         if (!Updater.Available) { notice = UpdateStatus(); return; }
         work = pending ? UpdateWork.Installing : UpdateWork.Checking;
-        if (!quiet) notice = Installing ? "Downloading the update" : "Checking for updates";
+        if (!quiet && !Installing) notice = "Checking for updates"; // an install shows the progress strip
         string command = Installing ? "install" : "check";
         new Thread(delegate ()
         {
@@ -99,7 +105,7 @@ partial class LauncherForm
     {
         work = UpdateWork.Idle;
         if (result != UpdateResult.Failed) pending = result == UpdateResult.Available;
-        updateRow.Info = pages[UpdatePage].Info = UpdateStatus();
+        RefreshUpdate();
         if (result == UpdateResult.Installed)
         {
             MessageBox.Show(message, "DOA3 launcher");

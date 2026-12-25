@@ -3,14 +3,18 @@
 picks which installed version plays."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from build_game import MOVIE_STUB
 from package_test import build_launchers
-from run_game import chosen_version, installed_versions, keyboard_map, main, runner
+from run_game import (adx_encoder, chosen_version, installed_versions, keyboard_map, launcher_settings, main,
+                      rebuild_after_update, runner)
 
 
 class KeyboardMapTests(unittest.TestCase):
@@ -58,7 +62,7 @@ class KeyboardMapTests(unittest.TestCase):
             keyboard_map()
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
-    def test_launcher_arrows_move_rows_change_values_and_reach_the_tabs(self):
+    def test_launcher_keys_move_change_and_reset_rows(self):
         script = r'''
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -71,10 +75,16 @@ $keyDown = $type.GetMethod('OnKeyDown', $flags)
 function Press($key) { $keyDown.Invoke($form, @([Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::$key))) }
 $resolution = $type.GetField('resolution', $flags).GetValue($form)
 $resolution.Index = 2
-Press E; Press Right; Press Down
+Press E; Press Right; $afterRight = $resolution.Index; Press Down
 $afterDown = $type.GetField('row', $flags).GetValue($form)
-Press Up; Press Up; Press Right
-"$($resolution.Index) $afterDown $($type.GetField('inPage', $flags).GetValue($form)) $($type.GetField('menu', $flags).GetValue($form))"
+Press Up; Press Up
+$afterUp = $type.GetField('row', $flags).GetValue($form)
+$msaa = $type.GetField('msaa', $flags).GetValue($form)
+$msaa.Index = 3
+Press R; $afterOne = $msaa.Index; Press R
+"$afterRight $afterDown $afterUp $afterOne $($msaa.Index)"
+Press Escape; Press Down
+"$($type.GetField('inPage', $flags).GetValue($form)) $($type.GetField('menu', $flags).GetValue($form))"
 '''
         with tempfile.TemporaryDirectory() as folder:
             build_launchers(Path(folder))
@@ -83,9 +93,27 @@ Press Up; Press Up; Press Right
                                      "-ExecutionPolicy", "Bypass", "-Command", script],
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
-            # E opened VIDEO, Right stepped 1080p to 1440p, Down moved to MSAA,
-            # Up twice reached the tabs, where Right turned to AUDIO.
-            self.assertEqual(result.stdout.split(), ["3", "1", "False", "2"])
+            # E opened Video, Right stepped 1080p to 1440p, Down and Up moved and wrapped to the last row.
+            # Reset Defaults waits for a second press. Escape reached the rail, where Down turned to Audio.
+            self.assertEqual(result.stdout.split(), ["3", "1", "7", "3", "0", "False", "2"])
+
+class LauncherSettingsTests(unittest.TestCase):
+    def test_water_is_enhanced_until_the_launcher_picks_original(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            saved = Path(folder) / "private" / "launcher.json"
+            saved.parent.mkdir()
+            for text, expected in (("{}", "1"), ('{"enhanced_water": true}', "1"), ('{"enhanced_water": false}', "0")):
+                saved.write_text(text, encoding="utf-8")
+                self.assertEqual(launcher_settings()["RECOMP_D3D_WATER"], expected)
+
+    def test_hud_stretches_only_when_the_launcher_picks_it(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            saved = Path(folder) / "private" / "launcher.json"
+            saved.parent.mkdir()
+            for text, expected in (("{}", "0"), ('{"stretch_hud": false}', "0"), ('{"stretch_hud": true}', "1")):
+                saved.write_text(text, encoding="utf-8")
+                self.assertEqual(launcher_settings()["RECOMP_D3D_HUD_STRETCH"], expected)
+
 
 class InstalledVersionTests(unittest.TestCase):
     """The versions private/build.json lists, most recently built last, and the pick."""
@@ -173,6 +201,129 @@ class InstalledVersionTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         self.assertEqual(calls[1][0], str(runner(usa)))
 
+    def test_the_jukebox_importer_and_the_builds_encoder_reach_the_game(self):
+        usa = self.install("USA 3.0", "play-disc", "build/recomp-program")
+        environments = []
+
+        def run(command, **kwargs):
+            environments.append(kwargs["env"])
+            return subprocess.CompletedProcess(command, 0)
+
+        def play():
+            for log in (self.root / "private" / "play-logs").glob("*"):
+                log.unlink()  # a log is named by the second and the process: a second play would collide
+            with patch("sys.argv", ["run_game.py"]), patch("run_game.subprocess.run", run),                     patch("run_game.play_disc", lambda version: self.root / "private" / version["play_disc"]),                     patch("builtins.print"):
+                self.assertEqual(main(), 0)
+            return environments[-1]
+
+        with patch.dict(os.environ):
+            os.environ.pop("RECOMP_ADX_ENCODE", None)
+            env = play()
+            self.assertEqual(env["RECOMP_PYTHON"], sys.executable)
+            self.assertEqual(env["RECOMP_SOUNDTRACK_IMPORT"], str(self.root / "tools/import_soundtrack.py"))
+            self.assertNotIn("RECOMP_ADX_ENCODE", env, "the runtime has no encoder until it is built")
+            self.assertIsNone(adx_encoder(runner(usa)))
+            encoder = runner(usa).with_name("recomp_adx_encode.exe" if sys.platform == "win32" else "recomp_adx_encode")
+            encoder.write_text("", encoding="utf-8")
+            self.assertEqual(adx_encoder(runner(usa)), encoder)
+            self.assertEqual(play()["RECOMP_ADX_ENCODE"], str(encoder))
+
     def test_nothing_built_plays_nothing(self):
         self.assertIsNone(chosen_version())
         self.assertIsNone(chosen_version("USA 3.0"))
+
+
+class UpdateRebuildTests(unittest.TestCase):
+    """An update replaces the runtime source, so the chosen version is built again
+    from its own play folder before it plays."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "private" / "play-disc").mkdir(parents=True)
+        patcher = patch("run_game.ROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.version = {"version": "USA 3.0", "play_disc": "play-disc", "xbe": "default.xbe",
+                        "build_dir": "build/recomp-program"}
+
+    def record(self, release):
+        entry = dict(self.version, release=release)
+        (self.root / "private" / "build.json").write_text(
+            json.dumps({"version": "USA 3.0", "installed": [entry]}), encoding="utf-8")
+
+    def test_an_older_build_is_built_again_from_its_play_folder(self):
+        self.record("0.8.2")
+        (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+        with patch("run_game.on_steamos", return_value=False), patch("run_game.subprocess.call") as call:
+            call.return_value = 0
+            rebuild_after_update(self.version)
+        command = call.call_args.args[0]
+        self.assertEqual(command, [str(self.root / "build_game.sh"),
+                                   str(self.root / "private" / "play-disc"), "--movies"])
+        self.assertEqual(call.call_args.kwargs["cwd"], self.root)
+
+    def test_steamos_builds_in_its_container(self):
+        self.record("0.8.2")
+        (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+        with patch("run_game.on_steamos", return_value=True), \
+                patch("run_game.subprocess.call", return_value=0) as call:
+            rebuild_after_update(self.version)
+        self.assertEqual(call.call_args.args[0][0], str(self.root / "build_steamdeck.sh"))
+
+    def test_a_build_without_movies_stays_without_them(self):
+        self.record("0.8.2")
+        (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+        (self.root / "private" / "play-disc" / "intro.sfd").write_bytes(b"x" * MOVIE_STUB)
+        with patch("run_game.on_steamos", return_value=False), \
+                patch("run_game.subprocess.call", return_value=0) as call:
+            rebuild_after_update(self.version)
+        self.assertIn("--no-movies", call.call_args.args[0])
+
+    def test_the_same_release_or_a_source_checkout_starts_nothing(self):
+        with patch("run_game.on_steamos", return_value=False), patch("run_game.subprocess.call") as call:
+            call.return_value = 0
+            rebuild_after_update(self.version)  # no VERSION: a source checkout
+            call.assert_not_called()
+            (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+            rebuild_after_update(self.version)  # no record to compare
+            call.assert_not_called()
+            self.record("0.9.0")
+            rebuild_after_update(self.version)  # built from this release
+            call.assert_not_called()
+            self.record(None)  # built before the record kept one
+            rebuild_after_update(self.version)
+            call.assert_called_once()
+
+    def test_a_failed_rebuild_says_so(self):
+        self.record("0.8.2")
+        (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+        with patch("run_game.on_steamos", return_value=False), \
+                patch("run_game.subprocess.call", return_value=1), \
+                self.assertRaisesRegex(ValueError, "update to 0.9.0 failed"):
+            rebuild_after_update(self.version)
+
+    def test_a_missing_play_folder_plays_the_earlier_build_or_says_so(self):
+        self.record("0.8.2")
+        (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+        shutil.rmtree(self.root / "private" / "play-disc")
+        with patch("run_game.subprocess.call") as call:
+            with self.assertRaisesRegex(ValueError, "missing"):
+                rebuild_after_update(self.version)
+            runner(self.version).parent.mkdir(parents=True)
+            runner(self.version).write_text("", encoding="utf-8")
+            with patch("builtins.print") as shown:
+                rebuild_after_update(self.version)
+            call.assert_not_called()
+        self.assertTrue(any("earlier build" in c.args[0] for c in shown.call_args_list))
+
+    def test_a_failed_rebuild_plays_the_earlier_build(self):
+        self.record("0.8.2")
+        (self.root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+        runner(self.version).parent.mkdir(parents=True)
+        runner(self.version).write_text("", encoding="utf-8")
+        with patch("run_game.on_steamos", return_value=False), \
+                patch("run_game.subprocess.call", return_value=1), patch("builtins.print") as shown:
+            rebuild_after_update(self.version)
+        self.assertTrue(any("earlier build" in call.args[0] for call in shown.call_args_list))

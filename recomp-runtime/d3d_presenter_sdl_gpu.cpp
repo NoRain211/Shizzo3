@@ -3,7 +3,10 @@
 #include "input_keyboard_win32.h"
 #include "overlay_sdl_gpu.h"
 #include "screenshot.h"
+#include "d3d_cas.h"
 #include "d3d_draw_model.h"
+#include "d3d_hdr_state.h"
+#include "d3d_sdl_gpu_state.h"
 #include "d3d_texture_model.h"
 #include "d3d_vertex_program.h"
 #include "widescreen.h"
@@ -33,6 +36,7 @@ constexpr uint32_t kPaletteBytes = 256u * 4u;
 constexpr uint64_t kTargetByteLimit = 64u * 1024u * 1024u;
 constexpr uint32_t kInitialVertexCapacity = 32u * 1024u * 1024u; // 32 MB
 constexpr uint32_t kInitialIndexCapacity = 16u * 1024u * 1024u;  // 16 MB
+constexpr uint32_t kTextureStagingBytes = 8u * 1024u * 1024u;   // larger uploads get their own transfer buffer
 // TransformUniforms in floats: the header every draw pushes, then the
 // fixed-function lighting block. SDL's Vulkan backend binds 4 KB per uniform
 // slot, so vertex program constants live in their own slot.
@@ -193,74 +197,6 @@ struct DepthTargetEntry {
     uint64_t bytes = 0;      // charged to the offscreen budget
     bool host_main = false;  // created at the scaled/MSAA main target size
 };
-
-SDL_GPUBlendFactor hostBlendFactor(RecompD3dBlendFactor factor, bool alpha_channel)
-{
-    switch (factor) {
-    case RECOMP_D3D_BLEND_ZERO: return SDL_GPU_BLENDFACTOR_ZERO;
-    case RECOMP_D3D_BLEND_ONE: return SDL_GPU_BLENDFACTOR_ONE;
-    case RECOMP_D3D_BLEND_SRC_COLOR:
-        return alpha_channel ? SDL_GPU_BLENDFACTOR_SRC_ALPHA : SDL_GPU_BLENDFACTOR_SRC_COLOR;
-    case RECOMP_D3D_BLEND_INV_SRC_COLOR:
-        return alpha_channel ? SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_COLOR;
-    case RECOMP_D3D_BLEND_SRC_ALPHA: return SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-    case RECOMP_D3D_BLEND_INV_SRC_ALPHA: return SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-    case RECOMP_D3D_BLEND_DST_ALPHA: return SDL_GPU_BLENDFACTOR_DST_ALPHA;
-    case RECOMP_D3D_BLEND_INV_DST_ALPHA: return SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_ALPHA;
-    case RECOMP_D3D_BLEND_DST_COLOR:
-        return alpha_channel ? SDL_GPU_BLENDFACTOR_DST_ALPHA : SDL_GPU_BLENDFACTOR_DST_COLOR;
-    case RECOMP_D3D_BLEND_INV_DST_COLOR:
-        return alpha_channel ? SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_ALPHA : SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_COLOR;
-    case RECOMP_D3D_BLEND_SRC_ALPHA_SATURATE: return SDL_GPU_BLENDFACTOR_SRC_ALPHA_SATURATE;
-    case RECOMP_D3D_BLEND_CONSTANT_COLOR:
-    case RECOMP_D3D_BLEND_CONSTANT_ALPHA: return SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
-    case RECOMP_D3D_BLEND_INV_CONSTANT_COLOR:
-    case RECOMP_D3D_BLEND_INV_CONSTANT_ALPHA: return SDL_GPU_BLENDFACTOR_ONE_MINUS_CONSTANT_COLOR;
-    default: return SDL_GPU_BLENDFACTOR_ONE;
-    }
-}
-
-SDL_GPUBlendOp hostBlendOp(RecompD3dBlendOp op)
-{
-    switch (op) {
-    case RECOMP_D3D_BLEND_OP_MIN: return SDL_GPU_BLENDOP_MIN;
-    case RECOMP_D3D_BLEND_OP_MAX: return SDL_GPU_BLENDOP_MAX;
-    case RECOMP_D3D_BLEND_OP_SUBTRACT: return SDL_GPU_BLENDOP_SUBTRACT;
-    case RECOMP_D3D_BLEND_OP_REVERSE_SUBTRACT: return SDL_GPU_BLENDOP_REVERSE_SUBTRACT;
-    case RECOMP_D3D_BLEND_OP_ADD:
-    default: return SDL_GPU_BLENDOP_ADD;
-    }
-}
-
-SDL_GPUCompareOp hostCompareOp(RecompD3dCompareFunc func)
-{
-    switch (func) {
-    case RECOMP_D3D_COMPARE_NEVER: return SDL_GPU_COMPAREOP_NEVER;
-    case RECOMP_D3D_COMPARE_LESS: return SDL_GPU_COMPAREOP_LESS;
-    case RECOMP_D3D_COMPARE_EQUAL: return SDL_GPU_COMPAREOP_EQUAL;
-    case RECOMP_D3D_COMPARE_LESS_EQUAL: return SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-    case RECOMP_D3D_COMPARE_GREATER: return SDL_GPU_COMPAREOP_GREATER;
-    case RECOMP_D3D_COMPARE_NOT_EQUAL: return SDL_GPU_COMPAREOP_NOT_EQUAL;
-    case RECOMP_D3D_COMPARE_GREATER_EQUAL: return SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
-    case RECOMP_D3D_COMPARE_ALWAYS: return SDL_GPU_COMPAREOP_ALWAYS;
-    default: return SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-    }
-}
-
-SDL_GPUStencilOp hostStencilOp(RecompD3dStencilOp op)
-{
-    switch (op) {
-    case RECOMP_D3D_STENCIL_KEEP: return SDL_GPU_STENCILOP_KEEP;
-    case RECOMP_D3D_STENCIL_ZERO: return SDL_GPU_STENCILOP_ZERO;
-    case RECOMP_D3D_STENCIL_REPLACE: return SDL_GPU_STENCILOP_REPLACE;
-    case RECOMP_D3D_STENCIL_INCRSAT: return SDL_GPU_STENCILOP_INCREMENT_AND_CLAMP;
-    case RECOMP_D3D_STENCIL_DECRSAT: return SDL_GPU_STENCILOP_DECREMENT_AND_CLAMP;
-    case RECOMP_D3D_STENCIL_INVERT: return SDL_GPU_STENCILOP_INVERT;
-    case RECOMP_D3D_STENCIL_INCRWRAP: return SDL_GPU_STENCILOP_INCREMENT_AND_WRAP;
-    case RECOMP_D3D_STENCIL_DECRWRAP: return SDL_GPU_STENCILOP_DECREMENT_AND_WRAP;
-    default: return SDL_GPU_STENCILOP_KEEP;
-    }
-}
 
 SDL_GPUSamplerAddressMode hostAddressMode(uint32_t mode)
 {
@@ -439,7 +375,9 @@ struct PipelineKeyHash {
 } // namespace
 
 struct RecompD3dPresenter {
-    RecompD3dPresenterConfig config{};
+    RecompD3dPresenterConfig config{};  // its programs point at the copies below
+    RecompD3dBootProgram programs[RECOMP_D3D_BOOT_PROGRAMS] = {};
+    uint32_t program_count = 0u;
     std::thread::id owner_thread;
     SDL_Window *window = nullptr;
     SDL_GPUDevice *device = nullptr;
@@ -452,6 +390,7 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *frontbuffer_copy = nullptr;
     SDL_GPUTexture *present_texture = nullptr;  // the shown picture with mips, for a smaller window
     bool present_texture_failed = false;  // creation failed once; blit from mip 0 from then on
+    HdrPresent hdr;
     SDL_GPUTexture *dummy_texture = nullptr;
     uint32_t msaa_count = 1u;
     SDL_GPUSampleCount msaa_samples = SDL_GPU_SAMPLECOUNT_1;
@@ -467,10 +406,12 @@ struct RecompD3dPresenter {
     SDL_GPUBuffer *draw_index_buffer = nullptr;
     SDL_GPUTransferBuffer *draw_vertex_transfer = nullptr;
     SDL_GPUTransferBuffer *draw_index_transfer = nullptr;
+    SDL_GPUTransferBuffer *texture_transfer = nullptr; // one staging buffer for texture uploads
     uint32_t draw_vertex_capacity = kInitialVertexCapacity;
     uint32_t draw_index_capacity = kInitialIndexCapacity;
     uint32_t draw_vertex_used = 0u;
     uint32_t draw_index_used = 0u;
+    uint32_t texture_used = 0u;
 
     // Current segment batch
     DrawSegment segment;
@@ -500,6 +441,8 @@ struct RecompD3dPresenter {
     uint64_t target_bytes = 0u;
 
     bool close_requested = false;
+    // The display mode shown, F11's fullscreen kind, and the request applied.
+    unsigned display_mode = 0u, preferred_fullscreen = 1u, display_mode_applied = 0u;
     uint32_t present_count = 0u;
     uint32_t draw_count = 0u;
 
@@ -512,10 +455,12 @@ struct RecompD3dPresenter {
     float scale = 1.0f;
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
+    bool hud_stretch = false; // the 2D layer fills a widescreen picture, from RECOMP_D3D_HUD_STRETCH
 
     // SetGammaRamp applies when a frame is shown; guest reads stay uncorrected.
     bool gamma_enabled = false;
     float gamma_ramp[256][4]{};
+    float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
     SDL_GPUGraphicsPipeline *gamma_pipeline = nullptr;
     SDL_GPUTexture *gamma_target = nullptr;
     unsigned frame_dump_count = 0u;
@@ -558,7 +503,7 @@ inline uint32_t mainWidth(const RecompD3dPresenter *p) {
 inline RecompWidescreen2dScale widescreen2dScale(const RecompD3dPresenter *p,
     float left, float right, float top, float bottom) {
     return recomp_widescreen_2d_scale(static_cast<float>(p->config.width),
-        static_cast<float>(p->config.height), p->aspect_w, p->aspect_h,
+        static_cast<float>(p->config.height), p->aspect_w, p->aspect_h, p->hud_stretch,
         left, right, top, bottom);
 }
 
@@ -566,6 +511,62 @@ namespace {
 
 RecompD3dPresenter *active_presenter = nullptr;
 bool immediate_present_setting = false;
+
+/* The display mode requests: their count << 2 | the mode, 0 before the first.
+   They may arrive from any thread. */
+std::atomic<unsigned> mode_request{0u};
+
+/* 0 a window, 1 borderless over its display, 2 exclusive at the display's own
+   mode. Exclusive falls back to borderless when SDL refuses it. A hidden
+   (headless) window stays as made. */
+void setWindowMode(RecompD3dPresenter *presenter, unsigned mode)
+{
+    SDL_Window *window = presenter->window;
+    if (window == nullptr || (SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) != 0) return;
+    if (mode == 2u) {
+        const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(display);
+        SDL_DisplayMode own{};
+        if (desktop == nullptr || !SDL_GetClosestFullscreenDisplayMode(display, desktop->w, desktop->h,
+                desktop->refresh_rate, true, &own) ||
+            !SDL_SetWindowFullscreenMode(window, &own) || !SDL_SetWindowFullscreen(window, true)) {
+            std::fprintf(stderr, "recomp d3d presenter: exclusive fullscreen unavailable; borderless: %s\n",
+                SDL_GetError());
+            mode = 1u;
+        }
+    }
+    if (mode != 2u) {
+        SDL_SetWindowFullscreenMode(window, nullptr);
+        if (!SDL_SetWindowFullscreen(window, mode != 0u)) {
+            std::fprintf(stderr, "recomp d3d presenter: fullscreen %u: %s\n", mode, SDL_GetError());
+            return;
+        }
+    }
+    presenter->display_mode = mode;
+    if (mode != 0u) presenter->preferred_fullscreen = mode;
+}
+
+/* Applies a request between frames, as applyQuality does. */
+void applyDisplayMode(RecompD3dPresenter *presenter)
+{
+    const unsigned request = mode_request;
+    if (request == presenter->display_mode_applied) return;
+    presenter->display_mode_applied = request;
+    setWindowMode(presenter, request & 3u);
+}
+
+// RECOMP_D3D_DISPLAY_MODE: "windowed", "borderless" or "fullscreen", the
+// launcher's Display Mode row; -1 keeps the startup rule below.
+int readDisplayModeSetting()
+{
+    const char *setting = std::getenv("RECOMP_D3D_DISPLAY_MODE");
+    if (setting == nullptr) return -1;
+    if (std::strcmp(setting, "windowed") == 0) return 0;
+    if (std::strcmp(setting, "fullscreen") == 0) return 2;
+    if (std::strcmp(setting, "borderless") != 0)
+        std::fprintf(stderr, "recomp d3d presenter: unknown display mode \"%s\"; borderless\n", setting);
+    return 1;
+}
 
 // The guest paces itself to 60 Hz. On Linux (gamescope on Steam Deck),
 // MAILBOX presents without a second wait for the swapchain.
@@ -604,8 +605,12 @@ void pumpEvents(RecompD3dPresenter *presenter)
         // F11 and Alt+Enter switch fullscreen and never reach the game.
         if (event.type == SDL_EVENT_KEY_DOWN && (event.key.key == SDLK_F11 ||
                 ((event.key.mod & SDL_KMOD_ALT) != 0 && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)))) {
-            if (!event.key.repeat)
-                SDL_SetWindowFullscreen(presenter->window, (SDL_GetWindowFlags(presenter->window) & SDL_WINDOW_FULLSCREEN) == 0);
+            // Not saved: the setting keeps its mode for the next launch.
+            if (!event.key.repeat) {
+                const bool fullscreen = presenter->window != nullptr &&
+                    (SDL_GetWindowFlags(presenter->window) & SDL_WINDOW_FULLSCREEN) != 0;
+                setWindowMode(presenter, fullscreen ? 0u : presenter->preferred_fullscreen);
+            }
             continue;
         }
         if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
@@ -617,8 +622,14 @@ void pumpEvents(RecompD3dPresenter *presenter)
         } else if (event.type == SDL_EVENT_TEXT_INPUT) {
             for (const char *c = event.text.text; *c != '\0'; ++c)
                 recomp_input_keyboard_char(static_cast<unsigned char>(*c));
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            if (event.button.button == SDL_BUTTON_LEFT) recomp_input_keyboard_click(event.button.x, event.button.y);
         } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             recomp_input_keyboard_reset();
+        } else if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+                (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && presenter->hdr.suspended)) {
+            presenter->hdr.suspended = false;
+            presenter->hdr.changed = true;
         } else if (event.type == SDL_EVENT_QUIT) {
             presenter->close_requested = true;
         } else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -676,13 +687,13 @@ const char *frameDumpPath(RecompD3dPresenter *presenter, uint32_t present_count,
 }
 
 /* Writes BGRA rows, top row first, as a bottom-up 24-bit BMP. */
-void writeBmp(const char *path, const uint8_t *pixels, uint32_t width, uint32_t height)
+bool writeBmp(const char *path, const uint8_t *pixels, uint32_t width, uint32_t height)
 {
     const uint32_t row_bytes = width * 3u;
     const uint32_t padded = (row_bytes + 3u) & ~3u;
     const uint32_t image_bytes = padded * height;
     FILE *file = std::fopen(path, "wb");
-    if (file == nullptr) return;
+    if (file == nullptr) return false;
     uint8_t header[54]{};
     const uint32_t total = 54u + image_bytes, offset = 54u, info_size = 40u;
     const uint16_t planes = 1u, bpp = 24u;
@@ -703,7 +714,7 @@ void writeBmp(const char *path, const uint8_t *pixels, uint32_t width, uint32_t 
         for (uint32_t x = 0u; x < width; ++x) std::memcpy(&row[x * 3u], src + x * 4u, 3u);
         std::fwrite(row.data(), 1, padded, file);
     }
-    std::fclose(file);
+    return std::fclose(file) == 0;
 }
 
 SDL_GPUCommandBuffer *getCommandBuffer(RecompD3dPresenter *presenter)
@@ -996,6 +1007,52 @@ bool ensureDynamicBuffers(RecompD3dPresenter *presenter, uint32_t req_vbytes, ui
 
 void flushSegment(RecompD3dPresenter *presenter);
 
+struct TextureUpload {
+    SDL_GPUTransferBuffer *transfer = nullptr;
+    uint32_t offset = 0u;
+    uint32_t size = 0u;
+    bool staged = false;
+};
+
+/* Reserves room for one texture upload. Uploads up to 8 MiB share a staging
+   buffer, cycled when it is full; a stage change uploads hundreds of mip
+   levels in one frame, and a transfer buffer for each took time to make and,
+   two presents later, a long submit to free. */
+bool reserveTextureUpload(RecompD3dPresenter *presenter, uint32_t size, TextureUpload &upload)
+{
+    const bool staged = size <= kTextureStagingBytes;
+    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+        staged ? kTextureStagingBytes : size, 0};
+    if (staged && presenter->texture_transfer == nullptr) {
+        presenter->texture_transfer = SDL_CreateGPUTransferBuffer(presenter->device, &info);
+    }
+    upload.transfer = staged ? presenter->texture_transfer
+                             : SDL_CreateGPUTransferBuffer(presenter->device, &info);
+    upload.size = size;
+    upload.staged = staged;
+    if (upload.transfer == nullptr) return false;
+    // D3D12 copies texels from 512-byte offsets; SDL moves any other upload to a temporary buffer.
+    uint32_t offset = staged ? (presenter->texture_used + 511u) & ~511u : 0u;
+    if (offset + size > info.size) offset = 0u;
+    upload.offset = offset;
+    return true;
+}
+
+/* Maps the upload's room. cycle starts the staging buffer again, keeping the
+   bytes that recorded uploads still read. */
+void *mapTextureUpload(RecompD3dPresenter *presenter, const TextureUpload &upload, bool &cycle)
+{
+    cycle = upload.staged && upload.offset == 0u;
+    return SDL_MapGPUTransferBuffer(presenter->device, upload.transfer, cycle);
+}
+
+void finishTextureUpload(RecompD3dPresenter *presenter, TextureUpload &upload, bool mapped)
+{
+    // A failed map at offset 0 did not cycle, so the next upload must start again too.
+    if (upload.staged && mapped) presenter->texture_used = upload.offset + upload.size;
+    else if (!upload.staged) SDL_ReleaseGPUTransferBuffer(presenter->device, upload.transfer);
+}
+
 SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw)
 {
     const RecompD3dTextureDesc &desc = draw.texture;
@@ -1071,27 +1128,27 @@ SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPre
                 // Queued draws sampled the old contents; record them before the upload.
                 if (!presenter->segment.draws.empty()) flushSegment(presenter);
                 const uint32_t tbuf_size = desc.width * desc.height * 4u;
-                SDL_GPUTransferBufferCreateInfo tbuf_info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, tbuf_size, 0};
-                SDL_GPUTransferBuffer *tbuf = SDL_CreateGPUTransferBuffer(presenter->device, &tbuf_info);
-                if (tbuf) {
-                    void *map = SDL_MapGPUTransferBuffer(presenter->device, tbuf, false);
+                TextureUpload upload;
+                if (reserveTextureUpload(presenter, tbuf_size, upload)) {
+                    bool cycle = false;
+                    void *map = mapTextureUpload(presenter, upload, cycle);
                     if (map) {
                         const auto *src = static_cast<const uint8_t *>(draw.texture_bytes);
-                        auto *dst = static_cast<uint8_t *>(map);
+                        auto *dst = static_cast<uint8_t *>(map) + upload.offset;
                         for (uint32_t y = 0u; y < desc.height; ++y) {
                             std::memcpy(dst + y * (desc.width * 4u), src + y * desc.pitch, desc.width * 4u);
                         }
-                        SDL_UnmapGPUTransferBuffer(presenter->device, tbuf);
+                        SDL_UnmapGPUTransferBuffer(presenter->device, upload.transfer);
                         SDL_GPUCommandBuffer *cmdbuf = getCommandBuffer(presenter);
                         SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cmdbuf);
                         if (cpass) {
-                            SDL_GPUTextureTransferInfo src_info{tbuf, 0, desc.width, desc.height};
+                            SDL_GPUTextureTransferInfo src_info{upload.transfer, upload.offset, desc.width, desc.height};
                             SDL_GPUTextureRegion dst_reg{entry.texture, 0, 0, 0, 0, 0, desc.width, desc.height, 1};
                             SDL_UploadToGPUTexture(cpass, &src_info, &dst_reg, false);
                             SDL_EndGPUCopyPass(cpass);
                         }
                     }
-                    SDL_ReleaseGPUTransferBuffer(presenter->device, tbuf);
+                    finishTextureUpload(presenter, upload, map != nullptr);
                 }
             }
             return entry.texture;
@@ -1157,17 +1214,17 @@ SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPre
     SDL_GPUTexture *gpu_tex = SDL_CreateGPUTexture(presenter->device, &tex_info);
     if (!gpu_tex) return nullptr;
 
-    SDL_GPUTransferBufferCreateInfo tbuf_info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, upload_size, 0};
-    SDL_GPUTransferBuffer *tbuf = SDL_CreateGPUTransferBuffer(presenter->device, &tbuf_info);
-    if (!tbuf) {
+    TextureUpload upload;
+    if (!reserveTextureUpload(presenter, upload_size, upload)) {
         SDL_ReleaseGPUTexture(presenter->device, gpu_tex);
         return nullptr;
     }
 
-    void *map = SDL_MapGPUTransferBuffer(presenter->device, tbuf, false);
+    bool cycle = false;
+    void *map = mapTextureUpload(presenter, upload, cycle);
     if (map) {
-        std::memcpy(map, upload_bytes, upload_size);
-        SDL_UnmapGPUTransferBuffer(presenter->device, tbuf);
+        std::memcpy(static_cast<uint8_t *>(map) + upload.offset, upload_bytes, upload_size);
+        SDL_UnmapGPUTransferBuffer(presenter->device, upload.transfer);
 
         SDL_GPUCommandBuffer *cmdbuf = getCommandBuffer(presenter);
         SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cmdbuf);
@@ -1176,7 +1233,7 @@ SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPre
                 const uint32_t block_bytes = (desc.format_byte == RECOMP_D3D_TEXTURE_FORMAT_DXT1) ? 8u : 16u;
                 uint32_t cur_w = desc.width, cur_h = desc.height, cur_offset = 0u;
                 for (uint32_t lvl = 0; lvl < levels; ++lvl) {
-                    SDL_GPUTextureTransferInfo src_info{tbuf, cur_offset, 0, 0};
+                    SDL_GPUTextureTransferInfo src_info{upload.transfer, upload.offset + cur_offset, 0, 0};
                     SDL_GPUTextureRegion dst_reg{gpu_tex, lvl, 0, 0, 0, 0, cur_w, cur_h, 1};
                     SDL_UploadToGPUTexture(cpass, &src_info, &dst_reg, false);
 
@@ -1186,14 +1243,14 @@ SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPre
                     cur_h = cur_h > 1u ? cur_h / 2u : 1u;
                 }
             } else {
-                SDL_GPUTextureTransferInfo src_info{tbuf, 0, desc.width, desc.height};
+                SDL_GPUTextureTransferInfo src_info{upload.transfer, upload.offset, desc.width, desc.height};
                 SDL_GPUTextureRegion dst_reg{gpu_tex, 0, 0, 0, 0, 0, desc.width, desc.height, 1};
                 SDL_UploadToGPUTexture(cpass, &src_info, &dst_reg, false);
             }
             SDL_EndGPUCopyPass(cpass);
         }
     }
-    SDL_ReleaseGPUTransferBuffer(presenter->device, tbuf);
+    finishTextureUpload(presenter, upload, map != nullptr);
 
     const uint32_t slot = presenter->next_texture_slot;
     TextureEntry &entry = presenter->textures[slot];
@@ -1358,6 +1415,14 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
             s += "                float denominator = dot(u.light_attenuation[i].xyz, float3(1.0, d, d * d));\n";
             s += "                atten = (d <= u.light_attenuation[i].w && denominator > 0.0) ? 1.0 / denominator : 0.0;\n";
             s += "                l = d > 0.0 ? l / d : float3(0.0);\n";
+            s += "                if (u.light_positions[i].w > 1.5) {\n";
+            s += "                    float rho = dot(l, u.directional_directions[i].xyz);\n";
+            s += "                    float cos_theta = u.directional_directions[i].w;\n";
+            s += "                    float cos_phi = u.directional_colors[i].w;\n";
+            s += "                    float t = saturate((rho - cos_phi) / max(cos_theta - cos_phi, 1e-6));\n";
+            s += "                    float spot = rho >= cos_theta ? 1.0 : (rho <= cos_phi ? 0.0 : (u.light_ambient[i].w > 0.0 ? pow(max(t, 1e-6), u.light_ambient[i].w) : 1.0));\n";
+            s += "                    atten *= spot;\n";
+            s += "                }\n";
             s += "            }\n";
             s += "            float ndotl = dot(n, l);\n";
             s += "            rgb += (u.directional_material.rgb * u.directional_colors[i].rgb * max(0.0, ndotl) + u.light_ambient[i].rgb) * atten;\n";
@@ -1454,9 +1519,9 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "    float3 water_n = float3(0.0, 1.0, 0.0), water_v = float3(0.0, 1.0, 0.0), water_spec = float3(0.0), water_scatter = float3(0.0);\n";
     s += "    float water_footprint = length(fwidth(in.water_pos.xz));\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5;\n";
+    s += "        bool beach = u.water_sun.w > 1.5;\n";
     s += "        float4 w = water_surface(in.water_pos.xz, u.water_eye.w, water_footprint, u.water_flow.xy,\n";
-    s += "            sea ? 1.6 : 7.0, sea ? 0.05 : 0.03);\n";
+    s += "            beach ? 1.6 : 7.0, beach ? 0.05 : 0.03);\n";
     s += "        w.xy -= in.water_tilt;\n";
     s += "        water_n = normalize(float3(-w.x, 1.0, -w.y));\n";
     s += "        water_v = normalize(u.water_eye.xyz - in.water_pos);\n";
@@ -1472,7 +1537,7 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "        water_crest = saturate(w.z);\n";
     s += "        water_scatter = u.water_sun_color.rgb * (water_crest * water_crest * (0.3 + 0.7 * back));\n";
     s += "        float3 r = (u.water_view * float4(reflect(-water_v, water_n), 0.0)).xyz;\n";
-    s += "        in.texcoord = (u.reflection_transform * float4(r, 1.0)).xy;\n";
+    s += "        if (!beach) in.texcoord = (u.reflection_transform * float4(r, 1.0)).xy;\n";
     s += "    }\n";
     s += "    if (u.reflection_flags.x > 0.5 && u.reflection_flags.x < 2.5) {\n";
     s += "        float4 base = guest_texture.sample(guest_sampler, in.texcoord);\n";
@@ -1542,42 +1607,70 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "        if (!alpha_pass) discard_fragment();\n";
     s += "    }\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5, film = u.water_sun.w > 2.5 && u.water_sun.w < 3.5;\n";
-    s += "        float cover = film ? saturate(in.color.a * 3.0) : u.water_sun.w > 3.5 ?\n";
-    s += "            saturate((in.color.a - 0.2) * 5.0) : sea ? 1.0 : saturate(shaded.a);\n";
     s += "        float3 r = reflect(-water_v, water_n);\n";
+    // Steep ripple normals can bounce the view ray under the surface.
     s += "        r = normalize(float3(r.x, max(r.y, 0.02), r.z));\n";
-    s += "        float3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * float3(0.55, 0.7, 1.0), saturate(r.y));\n";
-    s += "        float3 mirror = sea ? sky : shaded.rgb * 0.9;\n";
-    s += "        float3 absorb = sea ? float3(0.9, 0.16, 0.11) : float3(1.2, 0.55, 0.7);\n";
-    s += "        float3 body = dot(u.water_sky.rgb, float3(0.333)) * (sea ? float3(0.02, 0.3, 0.34) : float3(0.02, 0.05, 0.04));\n";
-    s += "        float3 under = body;\n";
-    s += "        float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
-    s += "        if (u.water_scene.x > 0.5) {\n";
-    s += "            float2 uv = in.position.xy * u.water_flow.zw;\n";
-    s += "            float3 bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u);\n";
-    s += "            depth = film ? 0.02 + 0.12 * cover : in.water_pos.y - bed.y;\n";
-    s += "            float2 bent = uv + water_n.xz * 0.03 * saturate(depth);\n";
-    s += "            float3 bent_bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
-    s += "            if (!film && bent_bed.y > in.water_pos.y) { bent = uv; bent_bed = bed; }\n";
-    s += "            float3 bed_color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
-    s += "            if (sea) bed_color *= 1.0 + 1.5 * water_caustic(bent_bed.xz, u.water_eye.w) *\n";
-    s += "                exp(-1.5 * depth) * u.water_sun_color.rgb * saturate(2.0 * u.water_sun.y);\n";
-    s += "            float3 through = exp(-absorb * (film ? depth / max(water_v.y, 0.1) : distance(bent_bed, in.water_pos)));\n";
-    s += "            under = bed_color * through + body * (1.0 - through);\n";
+    s += "        float2 uv = in.position.xy * u.water_flow.zw;\n";
+    s += "        if (u.water_sun.w > 1.5 && u.water_scene.x < 0.5) {\n";
+    // Without the scene copy the beach keeps the game's additive layer.
+    s += "            shaded = float4(shaded.rgb * shaded.a, 0.0);\n";
+    s += "        } else if (u.water_sun.w > 1.5) {\n";
+    // The beach keeps the game's picture. What lies under the surface (the
+    // sand by day, the mirrored rocks and sun at dusk) shows through, bent by
+    // the waves; the layer's own ripple texture goes on top.
+    s += "            bool film = u.water_sun.w < 2.5;\n";
+    s += "            float cover = saturate(in.color.a * (film ? 3.0 : 4.0));\n";
+    s += "            float3 tilt = (u.water_view * float4(water_n.x, 0.0, water_n.z, 0.0)).xyz;\n";
+    s += "            float2 bent = uv + float2(tilt.x, -tilt.y - 0.6 * tilt.z) * (film ? 0.06 : 0.3) * cover;\n";
+    s += "            float3 bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
+    s += "            if (bed.y > in.water_pos.y + 0.02) { bent = uv; bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u); }\n";
+    s += "            float3 color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
     s += "            float hit;\n";
     s += "            float3 traced = water_trace(in.water_pos, r, in.position.xy, hit, u, scene_color, scene_sampler, scene_depth);\n";
-    s += "            mirror = mix(mirror, traced, hit);\n";
-    s += "            opacity = 1.0;\n";
+    s += "            float light = dot(color, float3(0.333)), glint = 0.5 * light;\n";
+    s += "            if (film) {\n";
+    s += "                color *= 1.0 + 1.5 * water_caustic(bed.xz, u.water_eye.w) * u.water_sun_color.rgb;\n";
+    s += "                color *= exp(-float3(0.3, 0.06, 0.04) * (0.02 + 0.12 * cover) / max(water_v.y, 0.15));\n";
+    s += "                float3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * float3(0.55, 0.7, 1.0), saturate(r.y));\n";
+    s += "                color = mix(color, mix(sky, traced, hit), min(water_fresnel, 0.14));\n";
+    s += "                glint = 0.4;\n";
+    s += "            } else {\n";
+    // The mirrored scene is already a reflection: only what it lacks,
+    // such as the fighters, is added where it is dark.
+    s += "                color = mix(color, traced, hit * clamp(water_fresnel, 0.1, 0.6) * saturate(1.0 - light));\n";
+    s += "            }\n";
+    s += "            color += min(water_spec, float3(0.8)) * glint;\n";
+    s += "            shaded = float4(color * cover + shaded.rgb * shaded.a, cover);\n";
+    s += "        } else {\n";
+    s += "            float cover = saturate(shaded.a);\n";
+    s += "            float3 mirror = shaded.rgb * 0.9;\n";
+    s += "            float3 body = dot(u.water_sky.rgb, float3(0.333)) * float3(0.02, 0.05, 0.04);\n";
+    s += "            float3 under = body;\n";
+    s += "            float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
+    s += "            if (u.water_scene.x > 0.5) {\n";
+    s += "                float3 bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u);\n";
+    s += "                depth = in.water_pos.y - bed.y;\n";
+    s += "                float2 bent = uv + water_n.xz * 0.03 * saturate(depth);\n";
+    s += "                float3 bent_bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
+    s += "                if (bent_bed.y > in.water_pos.y) { bent = uv; bent_bed = bed; }\n";
+    s += "                float3 bed_color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
+    s += "                float3 through = exp(-float3(1.2, 0.55, 0.7) * distance(bent_bed, in.water_pos));\n";
+    s += "                under = bed_color * through + body * (1.0 - through);\n";
+    s += "                float hit;\n";
+    s += "                float3 traced = water_trace(in.water_pos, r, in.position.xy, hit, u, scene_color, scene_sampler, scene_depth);\n";
+    s += "                mirror = mix(mirror, traced, hit);\n";
+    s += "                opacity = 1.0;\n";
+    s += "            }\n";
+    // Still water seen from a fighting-game camera reflects more
+    // than a rippled Schlick term gives; the floor stands in for
+    // the calmer surface between waves.
+    s += "            float reflectance = max(water_fresnel, 0.55);\n";
+    s += "            float3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
+    s += "            float foam = saturate(1.0 - depth / 0.06) * saturate(0.4 + water_crest);\n";
+    s += "            color = mix(color, dot(u.water_sky.rgb, float3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
+    s += "            float alpha = cover * max(opacity * saturate(depth / 0.02), 0.8 * foam);\n";
+    s += "            shaded = float4(color * alpha, alpha);\n";
     s += "        }\n";
-    s += "        float reflectance = max(water_fresnel, sea ? 0.04 : 0.55);\n";
-    s += "        float3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
-    s += "        float foam = film || u.water_sun.w > 3.5\n";
-    s += "            ? saturate(1.0 - cover / 0.3) * saturate(cover / 0.05) * saturate(0.3 + water_crest)\n";
-    s += "            : saturate(1.0 - depth / 0.06) * saturate(0.4 + water_crest);\n";
-    s += "        color = mix(color, dot(u.water_sky.rgb, float3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
-    s += "        float alpha = cover * max(opacity * saturate(depth / 0.02), 0.8 * foam);\n";
-    s += "        shaded = float4(color * alpha, alpha);\n";
     s += "    }\n";
     s += "    return shaded;\n";
     s += "}\n";
@@ -1887,6 +1980,14 @@ std::string buildGlslVertexShader(const RecompD3dVertexLayout &layout, uint32_t 
             s += "                float denominator = dot(u.light_attenuation[i].xyz, vec3(1.0, d, d * d));\n";
             s += "                atten = (d <= u.light_attenuation[i].w && denominator > 0.0) ? 1.0 / denominator : 0.0;\n";
             s += "                l = d > 0.0 ? l / d : vec3(0.0);\n";
+            s += "                if (u.light_positions[i].w > 1.5) {\n";
+            s += "                    float rho = dot(l, u.directional_directions[i].xyz);\n";
+            s += "                    float cos_theta = u.directional_directions[i].w;\n";
+            s += "                    float cos_phi = u.directional_colors[i].w;\n";
+            s += "                    float t = clamp((rho - cos_phi) / max(cos_theta - cos_phi, 1e-6), 0.0, 1.0);\n";
+            s += "                    float spot = rho >= cos_theta ? 1.0 : (rho <= cos_phi ? 0.0 : (u.light_ambient[i].w > 0.0 ? pow(max(t, 1e-6), u.light_ambient[i].w) : 1.0));\n";
+            s += "                    atten *= spot;\n";
+            s += "                }\n";
             s += "            }\n";
             s += "            float ndotl = dot(n, l);\n";
             s += "            rgb += (u.directional_material.rgb * u.directional_colors[i].rgb * max(0.0, ndotl) + u.light_ambient[i].rgb) * atten;\n";
@@ -2004,9 +2105,9 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "    vec3 water_n = vec3(0.0, 1.0, 0.0), water_v = vec3(0.0, 1.0, 0.0), water_spec = vec3(0.0), water_scatter = vec3(0.0);\n";
     s += "    float water_footprint = length(fwidth(v_water_pos.xz));\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5;\n";
+    s += "        bool beach = u.water_sun.w > 1.5;\n";
     s += "        vec4 w = water_surface(v_water_pos.xz, u.water_eye.w, water_footprint, u.water_flow.xy,\n";
-    s += "            sea ? 1.6 : 7.0, sea ? 0.05 : 0.03);\n";
+    s += "            beach ? 1.6 : 7.0, beach ? 0.05 : 0.03);\n";
     s += "        w.xy -= v_water_tilt;\n";
     s += "        water_n = normalize(vec3(-w.x, 1.0, -w.y));\n";
     s += "        water_v = normalize(u.water_eye.xyz - v_water_pos);\n";
@@ -2022,7 +2123,7 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "        water_crest = clamp(w.z, 0.0, 1.0);\n";
     s += "        water_scatter = u.water_sun_color.rgb * (water_crest * water_crest * (0.3 + 0.7 * back));\n";
     s += "        vec3 r = (u.water_view * vec4(reflect(-water_v, water_n), 0.0)).xyz;\n";
-    s += "        tc = (u.reflection_transform * vec4(r, 1.0)).xy;\n";
+    s += "        if (!beach) tc = (u.reflection_transform * vec4(r, 1.0)).xy;\n";
     s += "    }\n";
     s += "    if (u.reflection_flags.x > 0.5 && u.reflection_flags.x < 2.5) {\n";
     s += "        vec4 base = texture(guest_texture, tc);\n";
@@ -2091,42 +2192,70 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "        if (!alpha_pass) discard;\n";
     s += "    }\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool sea = u.water_sun.w > 1.5, film = u.water_sun.w > 2.5 && u.water_sun.w < 3.5;\n";
-    s += "        float cover = film ? clamp(v_color.a * 3.0, 0.0, 1.0) : u.water_sun.w > 3.5 ?\n";
-    s += "            clamp((v_color.a - 0.2) * 5.0, 0.0, 1.0) : sea ? 1.0 : clamp(shaded.a, 0.0, 1.0);\n";
     s += "        vec3 r = reflect(-water_v, water_n);\n";
+    // Steep ripple normals can bounce the view ray under the surface.
     s += "        r = normalize(vec3(r.x, max(r.y, 0.02), r.z));\n";
-    s += "        vec3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * vec3(0.55, 0.7, 1.0), clamp(r.y, 0.0, 1.0));\n";
-    s += "        vec3 mirror = sea ? sky : shaded.rgb * 0.9;\n";
-    s += "        vec3 absorb = sea ? vec3(0.9, 0.16, 0.11) : vec3(1.2, 0.55, 0.7);\n";
-    s += "        vec3 body = dot(u.water_sky.rgb, vec3(0.333)) * (sea ? vec3(0.02, 0.3, 0.34) : vec3(0.02, 0.05, 0.04));\n";
-    s += "        vec3 under = body;\n";
-    s += "        float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
-    s += "        if (u.water_scene.x > 0.5) {\n";
-    s += "            vec2 uv = gl_FragCoord.xy * u.water_flow.zw;\n";
-    s += "            vec3 bed = water_world_at(uv, water_depth_at(uv));\n";
-    s += "            depth = film ? 0.02 + 0.12 * cover : v_water_pos.y - bed.y;\n";
-    s += "            vec2 bent = uv + water_n.xz * 0.03 * clamp(depth, 0.0, 1.0);\n";
-    s += "            vec3 bent_bed = water_world_at(bent, water_depth_at(bent));\n";
-    s += "            if (!film && bent_bed.y > v_water_pos.y) { bent = uv; bent_bed = bed; }\n";
-    s += "            vec3 bed_color = textureLod(scene_color, bent, 0.0).rgb;\n";
-    s += "            if (sea) bed_color *= 1.0 + 1.5 * water_caustic(bent_bed.xz, u.water_eye.w) *\n";
-    s += "                exp(-1.5 * depth) * u.water_sun_color.rgb * clamp(2.0 * u.water_sun.y, 0.0, 1.0);\n";
-    s += "            vec3 through = exp(-absorb * (film ? depth / max(water_v.y, 0.1) : distance(bent_bed, v_water_pos)));\n";
-    s += "            under = bed_color * through + body * (1.0 - through);\n";
+    s += "        vec2 uv = gl_FragCoord.xy * u.water_flow.zw;\n";
+    s += "        if (u.water_sun.w > 1.5 && u.water_scene.x < 0.5) {\n";
+    // Without the scene copy the beach keeps the game's additive layer.
+    s += "            shaded = vec4(shaded.rgb * shaded.a, 0.0);\n";
+    s += "        } else if (u.water_sun.w > 1.5) {\n";
+    // The beach keeps the game's picture. What lies under the surface (the
+    // sand by day, the mirrored rocks and sun at dusk) shows through, bent by
+    // the waves; the layer's own ripple texture goes on top.
+    s += "            bool film = u.water_sun.w < 2.5;\n";
+    s += "            float cover = clamp(v_color.a * (film ? 3.0 : 4.0), 0.0, 1.0);\n";
+    s += "            vec3 tilt = (u.water_view * vec4(water_n.x, 0.0, water_n.z, 0.0)).xyz;\n";
+    s += "            vec2 bent = uv + vec2(tilt.x, -tilt.y - 0.6 * tilt.z) * (film ? 0.06 : 0.3) * cover;\n";
+    s += "            vec3 bed = water_world_at(bent, water_depth_at(bent));\n";
+    s += "            if (bed.y > v_water_pos.y + 0.02) { bent = uv; bed = water_world_at(uv, water_depth_at(uv)); }\n";
+    s += "            vec3 color = textureLod(scene_color, bent, 0.0).rgb;\n";
     s += "            float hit;\n";
     s += "            vec3 traced = water_trace(v_water_pos, r, gl_FragCoord.xy, hit);\n";
-    s += "            mirror = mix(mirror, traced, hit);\n";
-    s += "            opacity = 1.0;\n";
+    s += "            float light = dot(color, vec3(0.333)), glint = 0.5 * light;\n";
+    s += "            if (film) {\n";
+    s += "                color *= 1.0 + 1.5 * water_caustic(bed.xz, u.water_eye.w) * u.water_sun_color.rgb;\n";
+    s += "                color *= exp(-vec3(0.3, 0.06, 0.04) * (0.02 + 0.12 * cover) / max(water_v.y, 0.15));\n";
+    s += "                vec3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * vec3(0.55, 0.7, 1.0), clamp(r.y, 0.0, 1.0));\n";
+    s += "                color = mix(color, mix(sky, traced, hit), min(water_fresnel, 0.14));\n";
+    s += "                glint = 0.4;\n";
+    s += "            } else {\n";
+    // The mirrored scene is already a reflection: only what it lacks,
+    // such as the fighters, is added where it is dark.
+    s += "                color = mix(color, traced, hit * clamp(water_fresnel, 0.1, 0.6) * clamp(1.0 - light, 0.0, 1.0));\n";
+    s += "            }\n";
+    s += "            color += min(water_spec, 0.8) * glint;\n";
+    s += "            shaded = vec4(color * cover + shaded.rgb * shaded.a, cover);\n";
+    s += "        } else {\n";
+    s += "            float cover = clamp(shaded.a, 0.0, 1.0);\n";
+    s += "            vec3 mirror = shaded.rgb * 0.9;\n";
+    s += "            vec3 body = dot(u.water_sky.rgb, vec3(0.333)) * vec3(0.02, 0.05, 0.04);\n";
+    s += "            vec3 under = body;\n";
+    s += "            float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
+    s += "            if (u.water_scene.x > 0.5) {\n";
+    s += "                vec3 bed = water_world_at(uv, water_depth_at(uv));\n";
+    s += "                depth = v_water_pos.y - bed.y;\n";
+    s += "                vec2 bent = uv + water_n.xz * 0.03 * clamp(depth, 0.0, 1.0);\n";
+    s += "                vec3 bent_bed = water_world_at(bent, water_depth_at(bent));\n";
+    s += "                if (bent_bed.y > v_water_pos.y) { bent = uv; bent_bed = bed; }\n";
+    s += "                vec3 bed_color = textureLod(scene_color, bent, 0.0).rgb;\n";
+    s += "                vec3 through = exp(-vec3(1.2, 0.55, 0.7) * distance(bent_bed, v_water_pos));\n";
+    s += "                under = bed_color * through + body * (1.0 - through);\n";
+    s += "                float hit;\n";
+    s += "                vec3 traced = water_trace(v_water_pos, r, gl_FragCoord.xy, hit);\n";
+    s += "                mirror = mix(mirror, traced, hit);\n";
+    s += "                opacity = 1.0;\n";
+    s += "            }\n";
+    // Still water seen from a fighting-game camera reflects more
+    // than a rippled Schlick term gives; the floor stands in for
+    // the calmer surface between waves.
+    s += "            float reflectance = max(water_fresnel, 0.55);\n";
+    s += "            vec3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
+    s += "            float foam = clamp(1.0 - depth / 0.06, 0.0, 1.0) * clamp(0.4 + water_crest, 0.0, 1.0);\n";
+    s += "            color = mix(color, dot(u.water_sky.rgb, vec3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
+    s += "            float alpha = cover * max(opacity * clamp(depth / 0.02, 0.0, 1.0), 0.8 * foam);\n";
+    s += "            shaded = vec4(color * alpha, alpha);\n";
     s += "        }\n";
-    s += "        float reflectance = max(water_fresnel, sea ? 0.04 : 0.55);\n";
-    s += "        vec3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
-    s += "        float foam = film || u.water_sun.w > 3.5\n";
-    s += "            ? clamp(1.0 - cover / 0.3, 0.0, 1.0) * clamp(cover / 0.05, 0.0, 1.0) * clamp(0.3 + water_crest, 0.0, 1.0)\n";
-    s += "            : clamp(1.0 - depth / 0.06, 0.0, 1.0) * clamp(0.4 + water_crest, 0.0, 1.0);\n";
-    s += "        color = mix(color, dot(u.water_sky.rgb, vec3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
-    s += "        float alpha = cover * max(opacity * clamp(depth / 0.02, 0.0, 1.0), 0.8 * foam);\n";
-    s += "        shaded = vec4(color * alpha, alpha);\n";
     s += "    }\n";
     s += "    out_color = shaded;\n";
     s += "}\n";
@@ -2357,12 +2486,22 @@ void precompileBootShaders(RecompD3dPresenter *p)
         if (!recomp_d3d_fvf_layout(fvf, &layout)) continue;
         getOrCreateShaderPair(p, layout, fvf, 0u, nullptr);
     }
+    // The guest vertex programs, exactly as their first draw builds them.
+    for (uint32_t i = 0u; i < p->config.program_count; ++i) {
+        if (p->precompile_stop.load()) return;
+        const RecompD3dBootProgram &program = p->config.programs[i];
+        if (program.count > RECOMP_D3D_PROGRAM_TOKENS) continue;
+        RecompD3dVertexLayout layout{};
+        if (!recomp_d3d_fvf_layout(program.fvf, &layout)) continue;
+        getOrCreateShaderPair(p, layout, program.fvf, program.count, program.tokens);
+    }
 }
 
-/* The D3D11 presenter's gamma pass: each channel indexes its own ramp. */
+/* The output pass: CAS sharpening (d3d_cas.h), then the game's gamma ramp.
+   The HLSL and GLSL constants lay out as RecompOutputPass. */
 constexpr char kGammaMsl[] = R"(#include <metal_stdlib>
 using namespace metal;
-struct GammaRamp { float4 ramp[256]; };
+struct OutputPass { uint4 ramp[64]; float4 pass; };
 struct GammaOut { float4 position [[position]]; };
 vertex GammaOut gamma_vs(uint id [[vertex_id]]) {
     float2 p = float2(float((id << 1u) & 2u), float(id & 2u));
@@ -2370,11 +2509,37 @@ vertex GammaOut gamma_vs(uint id [[vertex_id]]) {
     out.position = float4(p * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     return out;
 }
+float3 casLoad(texture2d<float> pixels, int2 p, int2 offset, int2 last) {
+    return pixels.read(uint2(clamp(p + offset, int2(0), last))).rgb;
+}
+float rampValue(uint4 value, uint component, uint shift) {
+    return float((value[component] >> shift) & 255u) / 255.0;
+}
 fragment float4 gamma_ps(GammaOut in [[stage_in]], texture2d<float> pixels [[texture(0)]],
-                         sampler pixel_sampler [[sampler(0)]], constant GammaRamp &g [[buffer(0)]]) {
-    float4 c = pixels.read(uint2(in.position.xy));
-    uint3 i = uint3(saturate(c.rgb) * 255.0 + 0.5);
-    return float4(g.ramp[i.r].r, g.ramp[i.g].g, g.ramp[i.b].b, c.a);
+                         sampler pixel_sampler [[sampler(0)]], constant OutputPass &op [[buffer(0)]]) {
+    int2 p = int2(in.position.xy);
+    float4 c = pixels.read(uint2(p));
+    if (op.pass.x != 0.0) {
+        int2 last = int2(op.pass.zw);
+        float3 a = casLoad(pixels, p, int2(-1, -1), last), b = casLoad(pixels, p, int2(0, -1), last);
+        float3 cc = casLoad(pixels, p, int2(1, -1), last), d = casLoad(pixels, p, int2(-1, 0), last);
+        float3 f = casLoad(pixels, p, int2(1, 0), last), g = casLoad(pixels, p, int2(-1, 1), last);
+        float3 hh = casLoad(pixels, p, int2(0, 1), last), i = casLoad(pixels, p, int2(1, 1), last);
+        float3 mn = min(min(min(d, c.rgb), min(f, b)), hh);
+        float3 mx = max(max(max(d, c.rgb), max(f, b)), hh);
+        mn += min(min(min(mn, a), min(cc, g)), i);
+        mx += max(max(max(mx, a), max(cc, g)), i);
+        float3 amp = sqrt(saturate(min(mn, 2.0 - mx) / max(mx, 1.0e-5)));
+        float3 weight = amp * op.pass.x;
+        c.rgb = saturate(((b + d + f + hh) * weight + c.rgb) / (1.0 + 4.0 * weight));
+    }
+    if (op.pass.y != 0.0) {
+        uint3 index = uint3(saturate(c.rgb) * 255.0 + 0.5);
+        c.rgb = float3(rampValue(op.ramp[index.r >> 2], index.r & 3u, 0u),
+            rampValue(op.ramp[index.g >> 2], index.g & 3u, 8u),
+            rampValue(op.ramp[index.b >> 2], index.b & 3u, 16u));
+    }
+    return c;
 }
 )";
 
@@ -2387,12 +2552,38 @@ void main() {
 
 constexpr char kGammaGlslFragment[] = R"(#version 450
 layout(set = 2, binding = 0) uniform sampler2D pixels;
-layout(set = 3, binding = 0, std140) uniform GammaRamp { vec4 ramp[256]; } g;
+layout(set = 3, binding = 0, std140) uniform OutputPass { uvec4 ramp[64]; vec4 pass; } op;
 layout(location = 0) out vec4 out_color;
+vec3 casLoad(ivec2 p, ivec2 offset, ivec2 last) {
+    return texelFetch(pixels, clamp(p + offset, ivec2(0), last), 0).rgb;
+}
+float rampValue(uvec4 value, uint component, uint shift) {
+    return float((value[component] >> shift) & 255u) / 255.0;
+}
 void main() {
-    vec4 c = texelFetch(pixels, ivec2(gl_FragCoord.xy), 0);
-    uvec3 i = uvec3(clamp(c.rgb, 0.0, 1.0) * 255.0 + 0.5);
-    out_color = vec4(g.ramp[i.r].r, g.ramp[i.g].g, g.ramp[i.b].b, c.a);
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 c = texelFetch(pixels, p, 0);
+    if (op.pass.x != 0.0) {
+        ivec2 last = ivec2(op.pass.zw);
+        vec3 a = casLoad(p, ivec2(-1, -1), last), b = casLoad(p, ivec2(0, -1), last);
+        vec3 cc = casLoad(p, ivec2(1, -1), last), d = casLoad(p, ivec2(-1, 0), last);
+        vec3 f = casLoad(p, ivec2(1, 0), last), g = casLoad(p, ivec2(-1, 1), last);
+        vec3 hh = casLoad(p, ivec2(0, 1), last), i = casLoad(p, ivec2(1, 1), last);
+        vec3 mn = min(min(min(d, c.rgb), min(f, b)), hh);
+        vec3 mx = max(max(max(d, c.rgb), max(f, b)), hh);
+        mn += min(min(min(mn, a), min(cc, g)), i);
+        mx += max(max(max(mx, a), max(cc, g)), i);
+        vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1.0e-5)), 0.0, 1.0));
+        vec3 weight = amp * op.pass.x;
+        c.rgb = clamp(((b + d + f + hh) * weight + c.rgb) / (1.0 + 4.0 * weight), 0.0, 1.0);
+    }
+    if (op.pass.y != 0.0) {
+        uvec3 index = uvec3(clamp(c.rgb, 0.0, 1.0) * 255.0 + 0.5);
+        c.rgb = vec3(rampValue(op.ramp[index.r >> 2], index.r & 3u, 0u),
+            rampValue(op.ramp[index.g >> 2], index.g & 3u, 8u),
+            rampValue(op.ramp[index.b >> 2], index.b & 3u, 16u));
+    }
+    out_color = c;
 }
 )";
 
@@ -2461,6 +2652,8 @@ bool ensureGammaPass(RecompD3dPresenter *p)
     return p->gamma_pipeline != nullptr;
 }
 
+#include "d3d_hdr_sdl.h"
+
 SDL_GPUGraphicsPipeline *getOrCreatePipeline(RecompD3dPresenter *presenter,
                                              const RecompD3dPresenterDrawCommand &draw,
                                              const RecompD3dVertexLayout &layout,
@@ -2484,9 +2677,9 @@ SDL_GPUGraphicsPipeline *getOrCreatePipeline(RecompD3dPresenter *presenter,
     pkey.color_format = color_fmt;
     pkey.depth_format = depth_fmt;
     pkey.sample_count = sample_count;
-    // Modern water's alpha is its opacity, already blended; coverage would thin it twice.
+    // A blended draw's alpha already thins it, as does modern water's; coverage would thin it twice.
     pkey.alpha_to_coverage = sample_count != SDL_GPU_SAMPLECOUNT_1 && draw.depth.alpha_test_enable &&
-        !draw.water.enabled;
+        !draw.blend.blend_enable && !draw.water.enabled;
 
     pkey.depth_test_enable = draw.depth.depth_test_enable;
     pkey.depth_write_enable = draw.depth.depth_write_enable;
@@ -3048,16 +3241,27 @@ RecompD3dPresenterError submitShape(RecompD3dPresenter *p, const RecompD3dPresen
     p->backbuffer_copy = created.copy;
     p->frontbuffer_copy = created.front;
     p->copy_mips = created.copy_levels > 1u;
-    // PRESENT draws into gamma_target whenever a ramp is on; only GAMMA would rebuild it.
-    if (p->gamma_enabled && !ensureGammaPass(p)) {
-        p->gamma_enabled = false;  // PRESENT branches on it alone; show the picture without the ramp
-        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    // PRESENT draws into gamma_target whenever a ramp or sharpening is on; only GAMMA would rebuild it.
+    if ((p->gamma_enabled || p->sharpen > 0.0f) && !ensureGammaPass(p)) {
+        const bool gamma_was_enabled = p->gamma_enabled;
+        p->gamma_enabled = false;
+        p->sharpen = 0.0f;  // show the picture without the pass
+        if (gamma_was_enabled) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     std::fprintf(stderr, "[presenter] shape %s resolution=%ux%u\n",
         shape.widescreen ? "wide" : "4:3", mainWidth(p), mainHeight(p));
     return RECOMP_D3D_PRESENTER_OK;
 }
 } // namespace
+
+/* Tests: wait for the boot precompile and report its draw shaders. Destroy
+   then has nothing to join. */
+unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *p)
+{
+    if (p->precompile_thread.joinable()) p->precompile_thread.join();
+    std::lock_guard<std::mutex> lock(p->shader_mutex);
+    return static_cast<unsigned>(p->shader_cache.size());
+}
 
 // Saves the game's frame as shown (after gamma), without the overlay drawn on
 // the window, and submits the command buffer. The download waits for the GPU,
@@ -3177,10 +3381,16 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     // As with Direct3D 11, a scaled window covers the primary screen.
     fullscreen = fullscreen || scale != 1.0f;
 #endif
+    /* The launcher's Display Mode row, else Steam or a scaled picture keeps its
+       rule; exclusive needs the window, so it is entered after creation. */
+    const unsigned request = mode_request;
+    const int setting = request != 0u ? -1 : readDisplayModeSetting();
+    const unsigned display_mode = request != 0u ? request & 3u
+        : setting >= 0 ? static_cast<unsigned>(setting) : fullscreen ? 1u : 0u;
     SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE;
     if (headless) {
         win_flags |= SDL_WINDOW_HIDDEN;
-    } else if (fullscreen) {
+    } else if (display_mode != 0u) {
         win_flags |= SDL_WINDOW_FULLSCREEN;
     }
 
@@ -3226,6 +3436,8 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
 
     MainTextures main_textures;
     if (!createMainTextures(device, main_w, main_h, sample_count, scale != 1.0f, main_textures)) {
+        std::fprintf(stderr, "[presenter] main texture create failed: %s\n",
+            SDL_GetError());
         SDL_ReleaseWindowFromGPUDevice(device, window);
         SDL_DestroyWindow(window);
         SDL_DestroyGPUDevice(device);
@@ -3309,6 +3521,8 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
 
     if (!vb || !ib || !vtb || !itb || !dummy_texture ||
         !filter_sampler || !program_mask_sampler || !point_sampler) {
+        std::fprintf(stderr, "[presenter] resource create failed: %s\n",
+            SDL_GetError());
         if (vb) SDL_ReleaseGPUBuffer(device, vb);
         if (ib) SDL_ReleaseGPUBuffer(device, ib);
         if (vtb) SDL_ReleaseGPUTransferBuffer(device, vtb);
@@ -3352,15 +3566,27 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     }
 
     p->config = *config;
+    // The caller's programs need not outlive this call; keep at most the limit.
+    p->program_count = config->programs
+        ? (std::min)(config->program_count, static_cast<uint32_t>(RECOMP_D3D_BOOT_PROGRAMS)) : 0u;
+    if (p->program_count != 0u) std::copy_n(config->programs, p->program_count, p->programs);
+    p->config.programs = p->programs;
+    p->config.program_count = p->program_count;
     p->scale = scale;
+    p->sharpen = recomp_cas_env_sharpness();
     p->widescreen = widescreen;
     p->aspect_w = aspect_w;
     p->aspect_h = aspect_h;
+    p->hud_stretch = recomp_hud_stretch();
     p->use_spirv = (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
     p->owner_thread = std::this_thread::get_id();
     const char *performance = std::getenv("RECOMP_PERF_COUNTER");
     p->performance_counter = performance != nullptr && std::strcmp(performance, "1") == 0;
     p->window = window;
+    p->display_mode = display_mode;
+    p->display_mode_applied = request;
+    if (display_mode != 0u) p->preferred_fullscreen = display_mode;
+    if (display_mode == 2u) setWindowMode(p, 2u);
     p->device = device;
     p->backbuffer_color = backbuffer_color;
     p->backbuffer_depth = backbuffer_depth;
@@ -3378,6 +3604,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     p->draw_index_buffer = ib;
     p->draw_vertex_transfer = vtb;
     p->draw_index_transfer = itb;
+    startHdr(p);
 
     std::fprintf(stderr, "[presenter] initialized driver=%s scale=%.2f resolution=%ux%u window=%ux%u widescreen=%d msaa=%ux\n",
         SDL_GetGPUDeviceDriver(device), scale, main_w, main_h, win_w, win_h, widescreen ? 1 : 0, msaa_count);
@@ -3497,10 +3724,13 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         if (presenter->close_requested) {
             return RECOMP_D3D_PRESENTER_CLOSED;
         }
+        if (presenter->hdr.changed) updateHdr(presenter);
 
         SDL_GPUCommandBuffer *cmdbuf = getCommandBuffer(presenter);
         SDL_GPUTexture *shown = presenter->backbuffer_resolve;
-        if (presenter->gamma_enabled) {
+        // The same pass sharpens with CAS, with or without a ramp.
+        if (presenter->sharpen > 0.0f && !ensureGammaPass(presenter)) presenter->sharpen = 0.0f;
+        if (presenter->gamma_enabled || presenter->sharpen > 0.0f) {
             SDL_GPUColorTargetInfo gamma_target{};
             gamma_target.texture = presenter->gamma_target;
             gamma_target.load_op = SDL_GPU_LOADOP_DONT_CARE;
@@ -3509,7 +3739,9 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
                 SDL_BindGPUGraphicsPipeline(pass, presenter->gamma_pipeline);
                 const SDL_GPUTextureSamplerBinding pixels{presenter->backbuffer_resolve, presenter->point_sampler};
                 SDL_BindGPUFragmentSamplers(pass, 0, &pixels, 1);
-                SDL_PushGPUFragmentUniformData(cmdbuf, 0, presenter->gamma_ramp, sizeof presenter->gamma_ramp);
+                const RecompOutputPass constants = recomp_output_pass(presenter->gamma_ramp,
+                    presenter->gamma_enabled, presenter->sharpen, mainWidth(presenter), mainHeight(presenter));
+                SDL_PushGPUFragmentUniformData(cmdbuf, 0, &constants, sizeof constants);
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(pass);
                 shown = presenter->gamma_target;
@@ -3519,9 +3751,22 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         Uint32 swap_w = 0, swap_h = 0;
         if (SDL_WaitAndAcquireGPUSwapchainTexture(
                 cmdbuf, presenter->window, &swapchain_tex, &swap_w, &swap_h)) {
-            if (swapchain_tex && swap_w > 0 && swap_h > 0) {
+            SDL_GPUTexture *window_image = swapchain_tex;
+            if (window_image && hdrActive(presenter) && swap_w > 0 && swap_h > 0)
+                window_image = hdrImage(presenter, swap_w, swap_h);
+            if (swapchain_tex && !window_image) {
+                // No scRGB image this frame: show black, not an unwritten swapchain image.
+                SDL_GPUColorTargetInfo black{};
+                black.texture = swapchain_tex;
+                black.clear_color.a = 1.0f;
+                black.load_op = SDL_GPU_LOADOP_CLEAR;
+                black.store_op = SDL_GPU_STOREOP_STORE;
+                if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmdbuf, &black, 1, nullptr))
+                    SDL_EndGPURenderPass(pass);
+            }
+            if (swapchain_tex && window_image && swap_w > 0 && swap_h > 0) {
                 SDL_GPUBlitInfo blit{};
-                blit.destination.texture = swapchain_tex;
+                blit.destination.texture = window_image;
 
                 const float src_aspect = static_cast<float>(
                     presentClientWidth(presenter, mainHeight(presenter))) / mainHeight(presenter);
@@ -3572,8 +3817,9 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
                 // buffer.
                 RecompOverlayText overlay;
                 recomp_overlay_take(&overlay);
-                recomp_overlay_sdl_gpu_draw(presenter->device, presenter->window, cmdbuf,
-                    swapchain_tex, swap_w, swap_h, &overlay);
+                recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, cmdbuf,
+                    window_image, swap_w, swap_h, &overlay);
+                if (window_image != swapchain_tex) hdrPresent(presenter, cmdbuf, window_image, swapchain_tex);
             }
         }
 
@@ -3617,10 +3863,12 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
                 SDL_ReleaseGPUFence(presenter->device, fence);
                 if (const auto *pixels = static_cast<const uint8_t *>(
                         SDL_MapGPUTransferBuffer(presenter->device, dump, false))) {
-                    writeBmp(dump_path, pixels, dump_w, dump_h);
+                    const bool wrote = writeBmp(dump_path, pixels, dump_w, dump_h);
                     SDL_UnmapGPUTransferBuffer(presenter->device, dump);
-                    std::fprintf(stderr, "recomp d3d presenter: frame dump path=%s size=%ux%u present=%u\n",
-                        dump_path, dump_w, dump_h, presenter->present_count + 1u);
+                    if (wrote) {
+                        std::fprintf(stderr, "recomp d3d presenter: frame dump path=%s size=%ux%u present=%u\n",
+                            dump_path, dump_w, dump_h, presenter->present_count + 1u);
+                    }
                 }
             }
             SDL_ReleaseGPUTransferBuffer(presenter->device, dump);
@@ -3634,7 +3882,7 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         presenter->water_depth_live = false;
 
         if (presenter->performance_counter) reportPerformance(presenter);
-
+        applyDisplayMode(presenter);
         return RECOMP_D3D_PRESENTER_OK;
     }
 
@@ -3835,7 +4083,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             constants[13] = 1.0f;
             constants[14] = 0.0f;
             constants[15] = 1.0f;
-            if (presenter->widescreen && !draw.program_count && !draw.target.offscreen) {
+            if (presenter->widescreen && !draw.host_overlay && !draw.program_count &&
+                !draw.target.offscreen) {
                 float left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
                 for (uint32_t i = 0u; i < draw.vertex_count; ++i) {
                     float xy[2];
@@ -4173,6 +4422,8 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(
     p->pipelines.clear();
     if (p->gamma_pipeline) SDL_ReleaseGPUGraphicsPipeline(p->device, p->gamma_pipeline);
     if (p->gamma_target) SDL_ReleaseGPUTexture(p->device, p->gamma_target);
+    if (p->hdr.pipeline) SDL_ReleaseGPUGraphicsPipeline(p->device, p->hdr.pipeline);
+    if (p->hdr.image) SDL_ReleaseGPUTexture(p->device, p->hdr.image);
 
     // Release compiled shaders
     for (auto &pair : p->shader_cache) {
@@ -4186,6 +4437,7 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(
     if (p->draw_index_buffer) SDL_ReleaseGPUBuffer(p->device, p->draw_index_buffer);
     if (p->draw_vertex_transfer) SDL_ReleaseGPUTransferBuffer(p->device, p->draw_vertex_transfer);
     if (p->draw_index_transfer) SDL_ReleaseGPUTransferBuffer(p->device, p->draw_index_transfer);
+    if (p->texture_transfer) SDL_ReleaseGPUTransferBuffer(p->device, p->texture_transfer);
     p->draw_vertex_used = 0u;
     p->draw_index_used = 0u;
 
@@ -4237,7 +4489,17 @@ void recomp_d3d_presenter_set_immediate_present(bool enabled)
             ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
         SDL_SetGPUSwapchainParameters(
             active_presenter->device, active_presenter->window,
-            SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
+            active_presenter->hdr.composition, mode);
+    }
+}
+
+/* Any thread: one request's count and mode change together. Out of range is
+   borderless. */
+void recomp_d3d_presenter_set_display_mode(unsigned mode)
+{
+    const unsigned chosen = mode > 2u ? 1u : mode;
+    unsigned old = mode_request.load();
+    while (!mode_request.compare_exchange_weak(old, ((old & ~3u) + 4u) | chosen)) {
     }
 }
 

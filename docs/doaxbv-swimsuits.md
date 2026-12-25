@@ -25,15 +25,16 @@ _Dead or Alive Xtreme Beach Volleyball_ disc.
    _xtreme_, _doax_ or _beach_ in its name) or the extracted folder in
    DOA3's `private/` folder. A `doaxbv-re` checkout next to this one
    (`..\doaxbv-re`) is found too, with nothing to copy. Otherwise:
-   - **Windows:** drop the `.iso`, the folder or its `datahdd.afs` on the
-     launcher window, or open **GAMEPLAY** > **DOAXBV Disc** and choose it;
-   - **macOS:** **Choose DOAXBV disc...** in the launcher;
+   - **Windows and Linux:** drop the folder, its `datahdd.afs` or an `.iso` named
+     as above on the launcher window, or open **Gameplay** > **DOAXBV Disc** and
+     choose any `.iso`;
+   - **macOS:** open **Gameplay** > **DOAXBV Disc** and choose it;
    - **any platform:** write its path on the first line of
      `private/doaxbv-path.txt`, or set `RECOMP_DOAXBV_DISC`.
 
    The first start remembers the disc it found in `private/doaxbv-path.txt`.
-3. **Leave Swimsuits on** in the launcher (**GAMEPLAY** page on Windows; it
-   is on by default) and start the game.
+3. **Leave Swimsuits on** in the launcher (**Gameplay** page; it is on
+   by default) and start the game.
 4. **In a fight with a woman, click L3** and press **LB** (see
    [In a fight](#in-a-fight)). The first time a suit is chosen it is built
    from the disc, in a few milliseconds.
@@ -80,7 +81,8 @@ it is held. A box under the life bars shows each player's swimsuit number and
 name while switching, with `*` after a favorite and `fav` after the player
 while browsing favorites only. The list for each fighter runs from her DOA3 costume
 through every DOAXBV swimsuit she can wear. A new fighter in a slot starts in
-her DOA3 costume.
+her DOA3 costume. In Tag Battle each partner keeps her own swimsuit through
+every tag, and the switch changes the partner on screen.
 
 Favorites are kept per girl in `private/suit-favorites.txt` (one
 `<girl> <suit number>` per line) and last between sessions. Tick **Start in a
@@ -115,10 +117,7 @@ DOAXBV's own joint maths in `body_joints.c`, from doaxbv-re's
 `docs/body-joints.md`): each joint's rings and their frames come from the
 girl's body on the disc, where the joint list follows her geometry entry.
 `suit_joints_check` checks the reader and the bend against vertices DOAXBV
-itself wrote. Hands close into fists and open flat with the fighter's own:
-DOAXBV blends each hand between stored shapes, the girl's fist and flat hand
-are read from her body, and the suit's hand follows how closed DOA3's hand
-is (`suit_hands.c`). The suit's skeleton is retargeted
+itself wrote. The suit's skeleton is retargeted
 onto the DOA3 fighter's: DOA3's rotations, DOAXBV's bone lengths. Suit mode
 then joins the two heads and bodies:
 
@@ -142,6 +141,13 @@ then joins the two heads and bodies:
 - **Skin.** DOAXBV skin wears the fighter's own face material each frame,
   specular included (DOA3 lights its own bodies with it), so the seam matches
   under any stage's lights.
+- **Hands.** The fighter keeps her own hands, which DOA3 animates into
+  fists, open and flat hands. Every piece DOA3 draws on a hand bone is
+  moved, along the bone's own axes, onto the suit's wrist: the suit's bones
+  keep DOA3's rotations and take DOAXBV's lengths, so only the position
+  changes (`recomp_suit_hand_shift` in `suit_hands.c`). The suit's own
+  hands are not drawn; its wrist joints still are, and meet the fighter's
+  hand.
 - **Neckwear.** DOA3 chokers, collars and neck skin on the head bone are
   hidden.
 - **Chest.** Tops move with the chest as far as they lie over the breast;
@@ -186,7 +192,11 @@ one, so the hair colour of the head draws decides.
   40 degrees the top of the chest turns a little with it.
 - At steep toes-up a slight hump can show behind the ankle, where the
   straightened back of the leg meets the heel.
-- Fingers keep DOAXBV's relaxed rest pose.
+- A DOA3 costume with gloves keeps them: the glove is part of the
+  fighter's hand.
+- With `RECOMP_COSTUME_NATIVE_HANDS=0`, the suit approximates hand poses
+  by blending toward a fist or a flat hand rather than reproducing every
+  DOA3 pose.
 - Cloth highlights are a little strong under some stages' lights.
 
 ## Runtime options
@@ -197,6 +207,7 @@ one, so the hair colour of the head draws decides.
 | `RECOMP_COSTUME_PACK` | The unpacked recipe pack. `run_game.sh` and the Windows launcher unpack `recipes/doaxbv-suits.pack.gz` into `private/`. |
 | `RECOMP_COSTUME_FAVORITES` | The favorites file. Default: `suit-favorites.txt` beside the recipe pack. |
 | `RECOMP_COSTUME_START_FAVORITE=1` | Each fighter starts in her first favorite (the launcher's **Start in a favorite**). |
+| `RECOMP_COSTUME_NATIVE_HANDS=0` | Draws the suit's own hands instead of the fighter's. DOAXBV blends each hand between stored shapes, the girl's fist and flat hand are read from her body, and the suit's hand follows how closed DOA3's hand is (`suit_hands.c`). |
 | `RECOMP_COSTUME_SKIN_MATCH=0` | Keeps DOAXBV's own skin colour. |
 | `RECOMP_CHEST_PLACE=0` | Leaves the chest where DOAXBV's spine puts it. |
 | `RECOMP_NECK_FOLLOW=0` | Skins the neck as DOAXBV does, without carrying it to the head. |

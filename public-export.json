@@ -33,8 +33,11 @@
     "docs/building.md",
     "docs/doa2u-costumes.md",
     "docs/doa3-audio.md",
+    "docs/doa2u-catchup.md",
+    "docs/doa3-costumes.md",
     "docs/doa3-d3d-draw.md",
     "docs/doa3-fibers.md",
+    "docs/doa3-hud-text.md",
     "docs/doa3-input.md",
     "docs/doaxbv-swimsuits.md",
     "docs/free-camera.md",
@@ -59,6 +62,7 @@
     "tools/launcher-background.jpg",
     "tools/launcher-background.png",
     "tools/package_test.py",
+    "tools/test_package_test.py",
     "tools/play.ps1",
     "tools/launcher_macos.swift",
     "tools/build_linux_launcher.sh",
@@ -73,13 +77,28 @@
     "tools/update.py",
     "tools/test_update.py",
     "tools/xbe_info.py",
+    "tools/desync_diff.py",
+    "tools/test_desync_diff.py",
+    "tools/test_xbe_info.py",
+    "tools/build_prerequisites.py",
+    "tools/test_build_prerequisites.py",
+    "tools/disc_source.py",
+    "tools/xact.py",
+    "tools/test_xact.py",
+    "tools/import_soundtrack.py",
+    "tools/test_import_soundtrack.py",
+    "tools/jukebox_editor.cs",
+    "tools/test_jukebox_editor.py",
     "tools/xboxrecomp",
     "tools/dsp_bench/**",
     "xbe/**",
     "docs/doa3-d3d-frame.md",
     "docs/doa3-d3d-symbols.md",
     "docs/doa3-jp-test.md",
+    "docs/doa3-pp.md",
     "docs/doa3-eur-test.md",
+    "docs/doa3-select.md",
+    "docs/doa3-settings-menus.md",
     "docs/rollback-netcode.md",
     "tools/doa3/manual_functions.json",
     "tools/doa3/seed_functions.json",
@@ -150,6 +169,10 @@
       "reason": "The four-byte LNK block tag that tools/doa2u_costume.py checks, written into a synthetic cat by test_doa2u_costume.py's face-animation test."
     },
     {
+      "sha256": "3f3cf4397ee73087e6acbff0799e127fc2a50e34a86653a4791ad717776190a6",
+      "reason": "Synthetic ADX header (encoding 3, 18-byte frames, 4 bits, stereo, cutoff 500 Hz, 40 samples, the public (c)CRI signature) in adx_decoder_test.c, copied from DOA2U's public source; field layout from public ADX documentation, not retail bytes."
+    },
+    {
       "sha256": "3678064993b9a107c5cd38e2cd987029c88ad69b623c1d0e77efb39613a22e4a",
       "reason": "The default matchmaker's host:port XORed with 0x5a in netplay_menu.cpp; the runner's own server setting, not retail data."
     },
@@ -202,8 +225,8 @@
     },
     {
       "path": "tools/launcher-background.png",
-      "sha256": "2df2429f1b9d3c7607dcf8d9ec1aefadf379f1baad06abd64d3eee8d8447b38b",
-      "reason": "The same backdrop at 640x400 for the SDL launcher, which loads PNG but not JPEG. Update the hash with the file."
+      "sha256": "7f697b5dfa341a679c83449071b0b8e4b9960b3f9ebf815d00a6116008840136",
+      "reason": "The same backdrop at 960x540 for the SDL launcher, which loads PNG but not JPEG. Update the hash with the file."
     }
   ]
 }

@@ -1,4 +1,5 @@
 #include "d3d_presenter_d3d11_backend.h"
+#include "d3d_cas.h"
 #include "d3d_draw_model.h"
 #include "d3d_vblank.h"
 #include "d3d_vertex_program.h"
@@ -546,7 +547,9 @@ struct DepthTargetEntry {
 } // namespace
 
 struct RecompD3dPresenter {
-    RecompD3dPresenterConfig config{};
+    RecompD3dPresenterConfig config{};  // its programs point at the copies below
+    RecompD3dBootProgram programs[RECOMP_D3D_BOOT_PROGRAMS] = {};
+    uint32_t program_count = 0u;
     DWORD owner_thread = 0;
     HINSTANCE instance = nullptr;
     bool owns_window_class = false;
@@ -554,8 +557,16 @@ struct RecompD3dPresenter {
     bool close_requested = false;
     bool fullscreen = false;           // borderless over the monitor; F11 and Alt+Enter toggle it
     WINDOWPLACEMENT windowed_placement{}; // where leaving fullscreen returns; length 0 = unset
+    /* The display mode shown (0 windowed, 1 borderless, 2 exclusive), the kind
+       F11 returns to, and the request generation it reflects. */
+    unsigned display_mode = 0u;
+    unsigned preferred_fullscreen = 1u;
+    bool exclusive = false;            // the swap chain is in DXGI exclusive fullscreen
+    bool toggle_requested = false;     // F11 or Alt+Enter, applied after the next present
+    unsigned display_mode_applied = 0u;
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
+    bool hud_stretch = false; // the 2D layer fills a widescreen picture, from RECOMP_D3D_HUD_STRETCH
     float scale = 1.0f;         // RECOMP_D3D_SCALE: main target height multiplier
     uint32_t msaa = 1u;         // RECOMP_D3D_MSAA: main target sample count
     float target_scale_x = 1.0f, target_scale_y = 1.0f; // bound target / guest size
@@ -580,6 +591,10 @@ struct RecompD3dPresenter {
     ID3D11PixelShader *gamma_pixel_shader = nullptr;
     ID3D11Buffer *gamma_buffer = nullptr;
     bool gamma_enabled = false;
+    float gamma_ramp[256][4]{};
+    float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
+    RecompOutputPass gamma_constants{};     // what gamma_uploaded holds
+    ID3D11Buffer *gamma_uploaded = nullptr; // gamma_buffer when gamma_constants went to it
     ID3D11Texture2D *back_buffer_copy = nullptr;
     ID3D11ShaderResourceView *back_buffer_sample = nullptr;
     ID3D11Texture2D *previous_frame = nullptr;
@@ -662,6 +677,34 @@ namespace {
 
 RecompD3dPresenter *active_presenter;
 
+/* The display mode, set from the game thread before the window exists or while
+   the game runs, and applied by the presenter (applyDisplayMode). */
+constexpr unsigned kDisplayModeUnset = ~0u;
+std::mutex display_mode_lock;
+unsigned display_mode_request = kDisplayModeUnset; // 0 windowed, 1 borderless, 2 exclusive
+unsigned display_mode_generation = 0u;
+
+/* The requested mode, or kDisplayModeUnset; generation gets the request's. */
+unsigned requestedDisplayMode(unsigned *generation)
+{
+    std::lock_guard<std::mutex> lock(display_mode_lock);
+    if (generation != nullptr) *generation = display_mode_generation;
+    return display_mode_request;
+}
+
+/* RECOMP_D3D_DISPLAY_MODE: "windowed", "borderless" or "fullscreen", the
+   launcher's Display Mode row. kDisplayModeUnset keeps the startup rule. */
+unsigned readDisplayModeSetting()
+{
+    const char *setting = std::getenv("RECOMP_D3D_DISPLAY_MODE");
+    if (setting == nullptr) return kDisplayModeUnset;
+    if (std::strcmp(setting, "windowed") == 0) return 0u;
+    if (std::strcmp(setting, "fullscreen") == 0) return 2u;
+    if (std::strcmp(setting, "borderless") != 0)
+        std::fprintf(stderr, "recomp d3d presenter: unknown display mode \"%s\"; borderless\n", setting);
+    return 1u;
+}
+
 static bool immediate_present;
 
 /* kernel_config.c reports the Xbox widescreen video flag only when
@@ -680,7 +723,7 @@ RecompWidescreen2dScale widescreen2dScale(const RecompD3dPresenter *presenter,
 {
     return recomp_widescreen_2d_scale(static_cast<float>(presenter->config.width),
         static_cast<float>(presenter->config.height), presenter->aspect_w,
-        presenter->aspect_h, left, right, top, bottom);
+        presenter->aspect_h, presenter->hud_stretch, left, right, top, bottom);
 }
 
 /* A scaled main target renders at the display aspect, so the anamorphic guest
@@ -696,19 +739,33 @@ uint32_t mainWidth(const RecompD3dPresenter *presenter)
         ? presenter->config.width : presentClientWidth(presenter, mainHeight(presenter));
 }
 
-/* A scaled window covers the primary screen, whatever its aspect; scale 1
-   keeps a 480-line window. */
+/* A fullscreen window covers its monitor; a windowed one is its picture's size,
+   at most the work area's, so a scaled picture still fits. */
+RECT windowedWorkArea()
+{
+    RECT area{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
+        area = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    return area;
+}
+
 uint32_t windowWidth(const RecompD3dPresenter *presenter)
 {
-    return presenter->scale == 1.0f
-        ? presentClientWidth(presenter, presenter->config.height)
-        : static_cast<uint32_t>(GetSystemMetrics(SM_CXSCREEN));
+    if (presenter->fullscreen) return static_cast<uint32_t>(GetSystemMetrics(SM_CXSCREEN));
+    const uint32_t picture = presenter->scale == 1.0f
+        ? presentClientWidth(presenter, presenter->config.height) : mainWidth(presenter);
+    const RECT area = windowedWorkArea();
+    const uint32_t work = static_cast<uint32_t>(area.right - area.left);
+    return (std::min)(picture, work > 80u ? work - 80u : work); // 80 pixels stay for the decorations
 }
 
 uint32_t windowHeight(const RecompD3dPresenter *presenter)
 {
-    return presenter->scale == 1.0f
-        ? presenter->config.height : static_cast<uint32_t>(GetSystemMetrics(SM_CYSCREEN));
+    if (presenter->fullscreen) return static_cast<uint32_t>(GetSystemMetrics(SM_CYSCREEN));
+    const uint32_t picture = presenter->scale == 1.0f ? presenter->config.height : mainHeight(presenter);
+    const RECT area = windowedWorkArea();
+    const uint32_t work = static_cast<uint32_t>(area.bottom - area.top);
+    return (std::min)(picture, work > 80u ? work - 80u : work);
 }
 
 /* VRR needs direct flip. */
@@ -728,20 +785,31 @@ D3D11_VIEWPORT fitViewport(const RecompD3dPresenter *presenter, UINT width, UINT
     return {std::floor((width - w) / 2.0f), std::floor((height - h) / 2.0f), w, h, 0.0f, 1.0f};
 }
 
-/* Borderless fullscreen on the window's monitor. A window that started
-   fullscreen (scale > 1) leaves it for a centered window. */
-void toggleFullscreen(RecompD3dPresenter *presenter)
+/* Borderless fullscreen over the window's monitor. The swap chain follows the
+   client size on the next present. */
+void fillMonitor(RecompD3dPresenter *presenter)
 {
+    MONITORINFO monitor{sizeof monitor};
+    GetMonitorInfoW(MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST), &monitor);
+    SetWindowLongPtrW(presenter->window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+    SetWindowPos(presenter->window, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
+        monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+        SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+}
+
+/* Borderless true fills the window's monitor, false restores the placement it
+   had. A window that started fullscreen leaves it for a centered window of its
+   picture. */
+void setBorderless(RecompD3dPresenter *presenter, bool on)
+{
+    if (presenter->fullscreen == on) return;
     HWND window = presenter->window;
-    if (!presenter->fullscreen) {
-        MONITORINFO monitor{sizeof monitor};
+    if (on) {
         GetWindowPlacement(window, &presenter->windowed_placement);
-        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
-        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowPos(window, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
-            monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
-            SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        fillMonitor(presenter);
     } else {
+        // Not fullscreen any more, so windowWidth and windowHeight are the picture's.
+        presenter->fullscreen = false;
         WINDOWPLACEMENT &placement = presenter->windowed_placement;
         if (placement.length == 0u) {
             MONITORINFO monitor{sizeof monitor};
@@ -752,8 +820,8 @@ void toggleFullscreen(RecompD3dPresenter *presenter)
                 monitor.rcWork = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
                 origin = {};
             }
-            RECT rect = {0, 0, static_cast<LONG>(presentClientWidth(presenter, presenter->config.height)),
-                static_cast<LONG>(presenter->config.height)};
+            RECT rect = {0, 0, static_cast<LONG>(windowWidth(presenter)),
+                static_cast<LONG>(windowHeight(presenter))};
             AdjustWindowRectEx(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0u);
             const LONG width = rect.right - rect.left, height = rect.bottom - rect.top;
             const LONG left = (monitor.rcWork.left + monitor.rcWork.right - width) / 2 - origin.left;
@@ -767,7 +835,172 @@ void toggleFullscreen(RecompD3dPresenter *presenter)
         SetWindowPos(window, nullptr, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
-    presenter->fullscreen = !presenter->fullscreen;
+    presenter->fullscreen = on;
+}
+
+/* Resizes the back buffers to width x height and remakes the view PRESENT draws
+   into. A mode change and a resized window both come through here. */
+bool resizeSwapChain(RecompD3dPresenter *presenter, UINT width, UINT height)
+{
+    DXGI_SWAP_CHAIN_DESC chain{};
+    if (FAILED(presenter->swap_chain->GetDesc(&chain))) return false;
+    presenter->context->ClearState();
+    releaseCom(presenter->present_target_view);
+    presenter->context->Flush();
+    ID3D11Texture2D *back_buffer = nullptr;
+    const bool resized = SUCCEEDED(presenter->swap_chain->ResizeBuffers(0u, width, height,
+            DXGI_FORMAT_UNKNOWN, chain.Flags)) &&
+        SUCCEEDED(presenter->swap_chain->GetBuffer(0u, IID_PPV_ARGS(&back_buffer))) &&
+        SUCCEEDED(presenter->device->CreateRenderTargetView(
+            back_buffer, nullptr, &presenter->present_target_view));
+    releaseCom(back_buffer);
+    if (!resized) std::fprintf(stderr, "recomp d3d presenter: swap chain %ux%u failed\n", width, height);
+    return resized;
+}
+
+/* The DXGI output on the window's monitor, for exclusive fullscreen. */
+IDXGIOutput *outputForWindow(RecompD3dPresenter *presenter)
+{
+    IDXGIDevice *device = nullptr;
+    IDXGIAdapter *adapter = nullptr;
+    IDXGIOutput *found = nullptr;
+    if (FAILED(presenter->device->QueryInterface(IID_PPV_ARGS(&device)))) return nullptr;
+    if (FAILED(device->GetAdapter(&adapter))) {
+        releaseCom(device);
+        return nullptr;
+    }
+    const HMONITOR monitor = MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST);
+    for (UINT index = 0u; found == nullptr; ++index) {
+        IDXGIOutput *output = nullptr;
+        if (adapter->EnumOutputs(index, &output) == DXGI_ERROR_NOT_FOUND || output == nullptr) break;
+        DXGI_OUTPUT_DESC desc{};
+        if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor == monitor)
+            found = output;
+        else
+            releaseCom(output);
+    }
+    releaseCom(adapter);
+    releaseCom(device);
+    return found;
+}
+
+/* Replaces a waitable or tearing swap chain with one DXGI allows in exclusive
+   fullscreen, leaving the device and all GPU resources intact. */
+bool ensureExclusiveSwapChain(RecompD3dPresenter *presenter)
+{
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (FAILED(presenter->swap_chain->GetDesc(&desc))) return false;
+    const UINT incompatible = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    if ((desc.Flags & incompatible) == 0u) return true;
+    desc.Flags &= ~incompatible;
+    desc.Windowed = TRUE;
+    IDXGIFactory *factory = nullptr;
+    if (FAILED(presenter->swap_chain->GetParent(IID_PPV_ARGS(&factory)))) return false;
+    presenter->context->ClearState();
+    releaseCom(presenter->present_target_view);
+    presenter->context->Flush();
+    IDXGISwapChain *fresh = nullptr;
+    HRESULT result = factory->CreateSwapChain(presenter->device, &desc, &fresh);
+    if (SUCCEEDED(result)) {
+        factory->MakeWindowAssociation(presenter->window, DXGI_MWA_NO_ALT_ENTER);
+        if (!immediatePresent(presenter)) {
+            IDXGIDevice1 *dxgi_device = nullptr;
+            if (SUCCEEDED(presenter->device->QueryInterface(IID_PPV_ARGS(&dxgi_device))))
+                dxgi_device->SetMaximumFrameLatency(1u);
+            releaseCom(dxgi_device);
+        }
+        releaseCom(presenter->swap_chain);
+        presenter->swap_chain = fresh;
+    }
+    releaseCom(factory);
+    return SUCCEEDED(result);
+}
+
+/* Exclusive fullscreen at the output's mode, over the borderless window that
+   setBorderless left covering the monitor, so leaving it has a placement to
+   return to. False when DXGI refuses it, leaving the window as it was. */
+bool enterExclusive(RecompD3dPresenter *presenter)
+{
+    IDXGIOutput *output = outputForWindow(presenter);
+    if (output == nullptr) return false;
+    if (!ensureExclusiveSwapChain(presenter)) {
+        releaseCom(output);
+        return false;
+    }
+    HRESULT result = presenter->swap_chain->SetFullscreenState(TRUE, output);
+    /* The chain is now the output's own mode and the window covers exactly its
+       pixels, so the buffers are resized here rather than at the next present. */
+    RECT client{};
+    if (SUCCEEDED(result) && GetClientRect(presenter->window, &client) &&
+        client.right > 0 && client.bottom > 0 &&
+        !resizeSwapChain(presenter, static_cast<UINT>(client.right), static_cast<UINT>(client.bottom)))
+        result = E_FAIL;
+    releaseCom(output);
+    if (FAILED(result)) {
+        presenter->swap_chain->SetFullscreenState(FALSE, nullptr);
+        return false;
+    }
+    presenter->exclusive = true;
+    return true;
+}
+
+/* Leaves exclusive fullscreen before anything that cannot run inside it: a
+   mode change or a released swap chain. */
+void leaveExclusive(RecompD3dPresenter *presenter)
+{
+    if (!presenter->exclusive) return;
+    presenter->exclusive = false;
+    if (presenter->swap_chain != nullptr) presenter->swap_chain->SetFullscreenState(FALSE, nullptr);
+}
+
+/* Puts the window in mode: 0 a window, 1 borderless over its monitor, 2
+   exclusive. Exclusive is entered last, over the borderless window, so leaving
+   it has a placement to return to. */
+void enterDisplayMode(RecompD3dPresenter *presenter, unsigned mode)
+{
+    const unsigned requested = mode;
+    leaveExclusive(presenter);
+    if (mode == 2u) {
+        setBorderless(presenter, true);
+        if (!enterExclusive(presenter)) {
+            std::fprintf(stderr, "recomp d3d presenter: exclusive fullscreen unavailable; borderless\n");
+            mode = 1u;
+        }
+    } else {
+        setBorderless(presenter, mode != 0u);
+    }
+    presenter->display_mode = mode;
+    if (requested != 0u) presenter->preferred_fullscreen = requested;
+}
+
+/* F11 and Alt+Enter: a window, or the kind of fullscreen the player chose. A
+   toggle is not saved: the setting keeps its kind for the next launch. */
+void toggleDisplayMode(RecompD3dPresenter *presenter)
+{
+    enterDisplayMode(presenter, presenter->display_mode != 0u ? 0u : presenter->preferred_fullscreen);
+}
+
+/* Applies display mode between frames. A window that started exclusive enters
+   it at its first present, when it is visible: DXGI refuses a fullscreen
+   transition on a hidden window. */
+void applyDisplayMode(RecompD3dPresenter *presenter)
+{
+    if (presenter->toggle_requested) {
+        presenter->toggle_requested = false;
+        toggleDisplayMode(presenter);
+    }
+    unsigned generation = 0u;
+    const unsigned requested = requestedDisplayMode(&generation);
+    unsigned mode;
+    if (generation != presenter->display_mode_applied) {
+        presenter->display_mode_applied = generation;
+        mode = requested > 2u ? 1u : requested;
+    } else if (presenter->display_mode == 2u && !presenter->exclusive) {
+        mode = 2u;
+    } else {
+        return;
+    }
+    enterDisplayMode(presenter, mode);
 }
 
 LRESULT CALLBACK presenterWindowProc(
@@ -786,15 +1019,29 @@ LRESULT CALLBACK presenterWindowProc(
         (message == WM_SYSKEYDOWN && wparam == VK_RETURN);
     if (toggle || (message == WM_KEYUP && wparam == VK_F11) || (message == WM_SYSCHAR && wparam == VK_RETURN)) {
         auto *presenter = reinterpret_cast<RecompD3dPresenter *>(GetWindowLongPtrW(window, GWLP_USERDATA));
-        if (toggle && (lparam & (1 << 30)) == 0 && presenter != nullptr && presenter->window != nullptr)
-            toggleFullscreen(presenter); // not a key repeat
+        // Not a key repeat. Messages arrive between packets, inside a frame: applyDisplayMode toggles after the present.
+        if (toggle && (lparam & (1 << 30)) == 0 && presenter != nullptr)
+            presenter->toggle_requested = !presenter->toggle_requested;
         return 0;
     }
     if (message == WM_KEYDOWN || message == WM_KEYUP)
         recomp_input_keyboard_event(static_cast<uint32_t>(wparam), message == WM_KEYDOWN);
+    if (message == WM_LBUTTONDOWN)
+        recomp_input_keyboard_click(static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)));
     if (message == WM_CHAR) recomp_input_keyboard_char(static_cast<uint32_t>(wparam)); // netplay menu text
     if (message == WM_KILLFOCUS || message == WM_DESTROY)
         recomp_input_keyboard_reset();
+    /* A lost focus leaves exclusive fullscreen for the borderless window it was
+       over: DXGI minimizes a fullscreen chain's window when it loses focus, and
+       the display would stay in the game's mode behind an icon. */
+    if (message == WM_KILLFOCUS) {
+        auto *presenter = reinterpret_cast<RecompD3dPresenter *>(
+            GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (presenter != nullptr && presenter->exclusive) {
+            leaveExclusive(presenter);
+            presenter->display_mode = 1u;
+        }
+    }
     if (message == WM_CLOSE) {
         auto *presenter = reinterpret_cast<RecompD3dPresenter *>(
             GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -844,6 +1091,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     releaseCom(presenter->gamma_vertex_shader);
     releaseCom(presenter->gamma_pixel_shader);
     releaseCom(presenter->gamma_buffer);
+    presenter->gamma_uploaded = nullptr;
     releaseSmaa(presenter);
     for (auto &state : presenter->draw_rasterizer_states) releaseCom(state);
     releaseCom(presenter->draw_constant_buffer);
@@ -919,6 +1167,9 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     releaseCom(presenter->back_buffer_copy);
     releaseCom(presenter->previous_frame_sample);
     releaseCom(presenter->previous_frame);
+    /* Exclusive fullscreen left with the chain would leave the display in the
+       game's mode with the desktop unpainted. */
+    leaveExclusive(presenter);
     releaseCom(presenter->swap_chain);
     releaseCom(presenter->context);
     if (keep_device) presenter->device = nullptr;
@@ -945,6 +1196,18 @@ void releasePresenter(RecompD3dPresenter *presenter, bool keep_device = false)
 bool createWindow(RecompD3dPresenter *presenter)
 {
     WNDCLASSEXW window_class{};
+    unsigned generation = 0u;
+    const unsigned requested = requestedDisplayMode(&generation);
+    const unsigned setting = requested == kDisplayModeUnset
+        ? readDisplayModeSetting() : kDisplayModeUnset;
+    presenter->display_mode_applied = generation;
+    /* A requested fullscreen mode fills the monitor from the first frame; until
+       one is asked for, a scaled window does, as it did before the setting. */
+    const unsigned startup = requested != kDisplayModeUnset ? requested : setting;
+    presenter->display_mode = startup == kDisplayModeUnset
+        ? (presenter->scale > 1.0f ? 1u : 0u) : (startup > 2u ? 1u : startup);
+    presenter->fullscreen = presenter->display_mode != 0u;
+    if (presenter->fullscreen) presenter->preferred_fullscreen = presenter->display_mode;
     const uint32_t client_width = windowWidth(presenter);
     RECT window_rect = {
         0,
@@ -952,9 +1215,8 @@ bool createWindow(RecompD3dPresenter *presenter)
         static_cast<LONG>(client_width),
         static_cast<LONG>(windowHeight(presenter)),
     };
-    /* A scaled window fills the screen; decorations would not fit. */
-    const DWORD style = presenter->scale > 1.0f ? WS_POPUP : WS_OVERLAPPEDWINDOW;
-    presenter->fullscreen = style == WS_POPUP;
+    /* Decorations would not fit a window that fills the screen. */
+    const DWORD style = presenter->fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW;
 
     presenter->instance = GetModuleHandleW(nullptr);
     window_class.cbSize = sizeof window_class;
@@ -998,11 +1260,16 @@ bool createWindow(RecompD3dPresenter *presenter)
     }
 
     RECT client_rect{};
-    return GetClientRect(presenter->window, &client_rect) &&
-        client_rect.right - client_rect.left ==
-            static_cast<LONG>(client_width) &&
-        client_rect.bottom - client_rect.top ==
-            static_cast<LONG>(windowHeight(presenter));
+    if (!GetClientRect(presenter->window, &client_rect) ||
+        client_rect.right - client_rect.left != static_cast<LONG>(client_width) ||
+        client_rect.bottom - client_rect.top != static_cast<LONG>(windowHeight(presenter))) {
+        return false;
+    }
+    /* Fullscreen from the first frame, without keeping this default placement as
+       where leaving it returns: a window that starts fullscreen leaves it for a
+       centered window of its picture. */
+    if (presenter->fullscreen) fillMonitor(presenter);
+    return true;
 }
 
 HRESULT createDeviceWithDriver(
@@ -1019,8 +1286,7 @@ HRESULT createDeviceWithDriver(
     D3D_FEATURE_LEVEL selected_feature_level{};
 
     swap_chain_desc.BufferDesc.Width = windowWidth(presenter);
-    swap_chain_desc.BufferDesc.Height = windowHeight(presenter);
-    swap_chain_desc.BufferDesc.RefreshRate.Numerator = 0u;
+    swap_chain_desc.BufferDesc.Height = windowHeight(presenter);    swap_chain_desc.BufferDesc.RefreshRate.Numerator = 0u;
     swap_chain_desc.BufferDesc.RefreshRate.Denominator = 1u;
     swap_chain_desc.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     swap_chain_desc.SampleDesc.Count = 1u;
@@ -1031,8 +1297,9 @@ HRESULT createDeviceWithDriver(
     swap_chain_desc.Windowed = TRUE;
     swap_chain_desc.SwapEffect = immediate
         ? DXGI_SWAP_EFFECT_DISCARD : DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    swap_chain_desc.Flags = immediate ? 0u : DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    if (presenter->vrr) swap_chain_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    const bool waitable = !immediate && presenter->display_mode != 2u;
+    swap_chain_desc.Flags = waitable ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
+    if (presenter->vrr && presenter->display_mode != 2u) swap_chain_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
     HRESULT result = D3D11CreateDeviceAndSwapChain(
         nullptr,
@@ -1054,12 +1321,19 @@ HRESULT createDeviceWithDriver(
             factory->MakeWindowAssociation(presenter->window, DXGI_MWA_NO_ALT_ENTER);
         releaseCom(factory);
     }
-    // Flip chains use the per-chain limit; immediate presents retain the default.
+    // Flip chains use the per-chain limit when waitable; exclusive-compatible chains use IDXGIDevice1.
     if (SUCCEEDED(result) && !immediate) {
-        IDXGISwapChain2 *chain = nullptr;
-        result = presenter->swap_chain->QueryInterface(IID_PPV_ARGS(&chain));
-        if (SUCCEEDED(result)) result = chain->SetMaximumFrameLatency(1u);
-        releaseCom(chain);
+        if (waitable) {
+            IDXGISwapChain2 *chain = nullptr;
+            result = presenter->swap_chain->QueryInterface(IID_PPV_ARGS(&chain));
+            if (SUCCEEDED(result)) result = chain->SetMaximumFrameLatency(1u);
+            releaseCom(chain);
+        } else {
+            IDXGIDevice1 *dxgi_device = nullptr;
+            result = presenter->device->QueryInterface(IID_PPV_ARGS(&dxgi_device));
+            if (SUCCEEDED(result)) result = dxgi_device->SetMaximumFrameLatency(1u);
+            releaseCom(dxgi_device);
+        }
     }
     return result;
 }
@@ -1705,6 +1979,14 @@ bool drawShaderSource(
             "                float denominator = dot(light_attenuation[i].xyz,float3(1,d,d*d));\n"
             "                atten = d <= light_attenuation[i].w && denominator > 0 ? 1/denominator : 0;\n"
             "                l = d > 0 ? l/d : float3(0,0,0);\n"
+            "                if (light_positions[i].w > 1.5f) {\n"
+            "                    float rho = dot(l,directional_directions[i].xyz);\n"
+            "                    float cos_theta = directional_directions[i].w;\n"
+            "                    float cos_phi = directional_colors[i].w;\n"
+            "                    float t = saturate((rho - cos_phi) / max(cos_theta - cos_phi, 1e-6f));\n"
+            "                    float spot = rho >= cos_theta ? 1.0f : (rho <= cos_phi ? 0.0f : (light_ambient[i].w > 0.0f ? pow(max(t, 1e-6f), light_ambient[i].w) : 1.0f));\n"
+            "                    atten *= spot;\n"
+            "                }\n"
             "            }\n"
             "            rgb += (directional_material.rgb * directional_colors[i].rgb * max(0,dot(n,l)) + light_ambient[i].rgb) * atten;\n"
             "            if (light_view.w > 0 && dot(n,l) > 0)\n"
@@ -1749,9 +2031,9 @@ bool drawShaderSource(
                 "    float3 water_n = float3(0, 1, 0), water_v = float3(0, 1, 0), water_spec = 0, water_scatter = 0;\n"
                 "    float water_footprint = length(fwidth(input.water_pos.xz));\n"
                 "    if (water_sun.w > 0.5f) {\n"
-                "        bool sea = water_sun.w > 1.5f;\n"
+                "        bool beach = water_sun.w > 1.5f;\n"
                 "        float4 w = water_surface(input.water_pos.xz, water_eye.w, water_footprint, water_flow.xy,\n"
-                "            sea ? 1.6f : 7.0f, sea ? 0.05f : 0.03f);\n"
+                "            beach ? 1.6f : 7.0f, beach ? 0.05f : 0.03f);\n"
                 "        w.xy -= input.water_tilt;\n"
                 "        water_n = normalize(float3(-w.x, 1.0f, -w.y));\n"
                 "        water_v = normalize(water_eye.xyz - input.water_pos);\n"
@@ -1767,52 +2049,76 @@ bool drawShaderSource(
                 "        water_crest = saturate(w.z);\n"
                 "        water_scatter = water_sun_color.rgb * (water_crest * water_crest * (0.3f + 0.7f * back));\n"
                 "        float3 r = mul(float4(reflect(-water_v, water_n), 0), water_view).xyz;\n"
-                "        input.texcoord = mul(float4(r, 1), reflection_transform).xy;\n"
+                "        if (!beach) input.texcoord = mul(float4(r, 1), reflection_transform).xy;\n"
                 "    }\n")) return false;
         const auto done = compiled_source.find("    return shaded;\n");
         if (done == std::string::npos) return false;
         compiled_source.insert(done,
                 "    if (water_sun.w > 0.5f) {\n"
-                "        bool sea = water_sun.w > 1.5f, film = water_sun.w > 2.5f && water_sun.w < 3.5f;\n"
-                /* The shore sheen's vertex alpha rises from the waterline out to sea. */
-                "        float cover = film ? saturate(input.color.a * 3.0f) : water_sun.w > 3.5f ?\n"
-                "            saturate((input.color.a - 0.2f) * 5.0f) : sea ? 1.0f : saturate(shaded.a);\n"
-                /* Steep ripple normals can bounce the view ray under the surface. */
                 "        float3 r = reflect(-water_v, water_n);\n"
+                /* Steep ripple normals can bounce the view ray under the surface. */
                 "        r = normalize(float3(r.x, max(r.y, 0.02f), r.z));\n"
-                "        float3 sky = lerp(water_sky.rgb, water_sky.rgb * float3(0.55f, 0.7f, 1.0f), saturate(r.y));\n"
-                "        float3 mirror = sea ? sky : shaded.rgb * 0.9f;\n"
-                "        float3 absorb = sea ? float3(0.9f, 0.16f, 0.11f) : float3(1.2f, 0.55f, 0.7f);\n"
-                "        float3 body = dot(water_sky.rgb, 0.333f) * (sea ? float3(0.02f, 0.3f, 0.34f) : float3(0.02f, 0.05f, 0.04f));\n"
-                "        float3 under = body;\n"
-                "        float depth = 10.0f, opacity = 0.5f + 0.5f * water_fresnel;\n"
-                "        if (water_scene.x > 0.5f) {\n"
-                "            float2 uv = input.position.xy * water_flow.zw;\n"
-                "            float3 bed = water_world_at(uv, water_depth_at(uv));\n"
-                "            depth = film ? 0.02f + 0.12f * cover : input.water_pos.y - bed.y;\n"
-                "            float2 bent = uv + water_n.xz * 0.03f * saturate(depth);\n"
-                "            float3 bent_bed = water_world_at(bent, water_depth_at(bent));\n"
-                "            if (!film && bent_bed.y > input.water_pos.y) { bent = uv; bent_bed = bed; }\n"
-                "            float3 bed_color = scene_color.SampleLevel(scene_sampler, bent, 0).rgb;\n"
-                "            if (sea) bed_color *= 1.0f + 1.5f * water_caustic(bent_bed.xz, water_eye.w) *\n"
-                "                exp(-1.5f * depth) * water_sun_color.rgb * saturate(2.0f * water_sun.y);\n"
-                "            float3 through = exp(-absorb * (film ? depth / max(water_v.y, 0.1f) : distance(bent_bed, input.water_pos)));\n"
-                "            under = bed_color * through + body * (1.0f - through);\n"
+                "        float2 uv = input.position.xy * water_flow.zw;\n"
+                "        if (water_sun.w > 1.5f && water_scene.x < 0.5f) {\n"
+                /* Without the scene copy the beach keeps the game's additive layer. */
+                "            shaded = float4(shaded.rgb * shaded.a, 0.0f);\n"
+                "        } else if (water_sun.w > 1.5f) {\n"
+                /* The beach keeps the game's picture. What lies under the surface (the
+                   sand by day, the mirrored rocks and sun at dusk) shows through, bent by
+                   the waves; the layer's own ripple texture goes on top. */
+                "            bool film = water_sun.w < 2.5f;\n"
+                "            float cover = saturate(input.color.a * (film ? 3.0f : 4.0f));\n"
+                "            float3 tilt = mul(float4(water_n.x, 0, water_n.z, 0), water_view).xyz;\n"
+                "            float2 bent = uv + float2(tilt.x, -tilt.y - 0.6f * tilt.z) * (film ? 0.06f : 0.3f) * cover;\n"
+                "            float3 bed = water_world_at(bent, water_depth_at(bent));\n"
+                "            if (bed.y > input.water_pos.y + 0.02f) { bent = uv; bed = water_world_at(uv, water_depth_at(uv)); }\n"
+                "            float3 color = scene_color.SampleLevel(scene_sampler, bent, 0).rgb;\n"
                 "            float hit;\n"
                 "            float3 traced = water_trace(input.water_pos, r, input.position.xy, hit);\n"
-                "            mirror = lerp(mirror, traced, hit);\n"
-                "            opacity = 1.0f;\n"
-                "        }\n"
+                "            float light = dot(color, 0.333f), glint = 0.5f * light;\n"
+                "            if (film) {\n"
+                "                color *= 1.0f + 1.5f * water_caustic(bed.xz, water_eye.w) * water_sun_color.rgb;\n"
+                "                color *= exp(-float3(0.3f, 0.06f, 0.04f) * (0.02f + 0.12f * cover) / max(water_v.y, 0.15f));\n"
+                "                float3 sky = lerp(water_sky.rgb, water_sky.rgb * float3(0.55f, 0.7f, 1.0f), saturate(r.y));\n"
+                "                color = lerp(color, lerp(sky, traced, hit), min(water_fresnel, 0.14f));\n"
+                "                glint = 0.4f;\n"
+                "            } else {\n"
+                /* The mirrored scene is already a reflection: only what it lacks,
+                   such as the fighters, is added where it is dark. */
+                "                color = lerp(color, traced, hit * clamp(water_fresnel, 0.1f, 0.6f) * saturate(1.0f - light));\n"
+                "            }\n"
+                "            color += min(water_spec, 0.8f) * glint;\n"
+                "            shaded = float4(color * cover + shaded.rgb * shaded.a, cover);\n"
+                "        } else {\n"
+                "            float cover = saturate(shaded.a);\n"
+                "            float3 mirror = shaded.rgb * 0.9f;\n"
+                "            float3 body = dot(water_sky.rgb, 0.333f) * float3(0.02f, 0.05f, 0.04f);\n"
+                "            float3 under = body;\n"
+                "            float depth = 10.0f, opacity = 0.5f + 0.5f * water_fresnel;\n"
+                "            if (water_scene.x > 0.5f) {\n"
+                "                float3 bed = water_world_at(uv, water_depth_at(uv));\n"
+                "                depth = input.water_pos.y - bed.y;\n"
+                "                float2 bent = uv + water_n.xz * 0.03f * saturate(depth);\n"
+                "                float3 bent_bed = water_world_at(bent, water_depth_at(bent));\n"
+                "                if (bent_bed.y > input.water_pos.y) { bent = uv; bent_bed = bed; }\n"
+                "                float3 bed_color = scene_color.SampleLevel(scene_sampler, bent, 0).rgb;\n"
+                "                float3 through = exp(-float3(1.2f, 0.55f, 0.7f) * distance(bent_bed, input.water_pos));\n"
+                "                under = bed_color * through + body * (1.0f - through);\n"
+                "                float hit;\n"
+                "                float3 traced = water_trace(input.water_pos, r, input.position.xy, hit);\n"
+                "                mirror = lerp(mirror, traced, hit);\n"
+                "                opacity = 1.0f;\n"
+                "            }\n"
                 /* Still water seen from a fighting-game camera reflects more
                    than a rippled Schlick term gives; the floor stands in for
                    the calmer surface between waves. */
-                "        float reflectance = max(water_fresnel, sea ? 0.04f : 0.55f);\n"
-                "        float3 color = lerp(under + body * water_scatter * 3.0f, mirror, reflectance) + water_spec;\n"
-                "        float foam = film || water_sun.w > 3.5f ? saturate(1.0f - cover / 0.3f) * saturate(cover / 0.05f) * saturate(0.3f + water_crest)\n"
-                "            : saturate(1.0f - depth / 0.06f) * saturate(0.4f + water_crest);\n"
-                "        color = lerp(color, dot(water_sky.rgb, 0.333f) * 1.1f + 0.2f * water_sun_color.rgb, 0.8f * foam);\n"
-                "        float alpha = cover * max(opacity * saturate(depth / 0.02f), 0.8f * foam);\n"
-                "        shaded = float4(color * alpha, alpha);\n"
+                "            float reflectance = max(water_fresnel, 0.55f);\n"
+                "            float3 color = lerp(under + body * water_scatter * 3.0f, mirror, reflectance) + water_spec;\n"
+                "            float foam = saturate(1.0f - depth / 0.06f) * saturate(0.4f + water_crest);\n"
+                "            color = lerp(color, dot(water_sky.rgb, 0.333f) * 1.1f + 0.2f * water_sun_color.rgb, 0.8f * foam);\n"
+                "            float alpha = cover * max(opacity * saturate(depth / 0.02f), 0.8f * foam);\n"
+                "            shaded = float4(color * alpha, alpha);\n"
+                "        }\n"
                 "    }\n");
     }
     if (pipeline.program_count) {
@@ -1846,8 +2152,8 @@ constexpr uint32_t kBootDrawFvfs[] = {
     0x042u, 0x044u, 0x102u, 0x104u, 0x112u, 0x116u, 0x118u, 0x11Au,
     0x142u, 0x144u, 0x212u, 0x216u, 0x21Au, 0x242u, 0x244u, 0x404u};
 
-// ponytail: fixed list; vertex-program shaders and unlisted FVFs still compile on first use.
-void precompileDrawShaders(const std::atomic<bool> *stop)
+// ponytail: fixed list and the guest vertex programs; unlisted FVFs still compile on first use.
+void precompileDrawShaders(const std::atomic<bool> *stop, const RecompD3dPresenterConfig *config)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     precompiling = true;
@@ -1859,6 +2165,24 @@ void precompileDrawShaders(const std::atomic<bool> *stop)
             RecompD3dVertexLayout layout;
             std::string source;
             if (!drawShaderSource(fvf, no_program, layout, source)) continue;
+            for (const char *stage : {"vs", "ps"}) {
+                if (stop->load()) return;
+                ID3DBlob *blob = nullptr;
+                const bool vertex = stage[0] == 'v';
+                compiled += compileDrawShader(source.c_str(), vertex ? "vs_main" : "ps_main",
+                    vertex ? "vs_4_0" : "ps_4_1", &blob);
+                releaseCom(blob);
+            }
+        }
+        for (uint32_t i = 0u; i < config->program_count; ++i) {
+            const RecompD3dBootProgram &program = config->programs[i];
+            DrawPipeline pipeline{};
+            pipeline.fvf = program.fvf;
+            pipeline.program_count = program.count;
+            std::memcpy(pipeline.program, program.tokens, sizeof pipeline.program);
+            RecompD3dVertexLayout layout;
+            std::string source;
+            if (!drawShaderSource(pipeline.fvf, pipeline, layout, source)) continue;
             for (const char *stage : {"vs", "ps"}) {
                 if (stop->load()) return;
                 ID3DBlob *blob = nullptr;
@@ -3058,7 +3382,8 @@ RecompD3dPresenterError submitDraw(
         draw_constants[13] = 1.0f - viewport.TopLeftY * draw_constants[5];
         draw_constants[14] = -viewport.MinDepth * draw_constants[10];
         draw_constants[15] = 1.0f;
-        if (presenter->widescreen && !draw.program_count && !draw.target.offscreen) {
+        if (presenter->widescreen && !draw.host_overlay && !draw.program_count &&
+            !draw.target.offscreen) {
             float left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
             for (uint32_t i = 0u; i < draw.vertex_count; ++i) {
                 float xy[2];
@@ -3542,6 +3867,53 @@ void dumpBackBufferOnce(RecompD3dPresenter *presenter, uint32_t present_count)
     presenter->next_frame_dump_ms = GetTickCount64() + interval_ms;
 }
 
+// The output pass: CAS sharpening (d3d_cas.h), then the game's gamma ramp.
+bool ensureGammaPass(RecompD3dPresenter *presenter)
+{
+    if (presenter->gamma_buffer != nullptr) return true;
+    presenter->gamma_uploaded = nullptr;  // a new buffer may reuse the old one's address
+    static const char shader[] =
+        "Texture2D pixels : register(t0);\n"
+        "cbuffer Gamma : register(b0) { " RECOMP_OUTPUT_PASS_FIELDS " };\n"
+        "float4 vs(uint id : SV_VertexID) : SV_Position {\n"
+        " float2 p = float2((id << 1) & 2, id & 2);\n"
+        " return float4(p * float2(2,-2) + float2(-1,1), 0, 1); }\n"
+        RECOMP_OUTPUT_PASS_HLSL
+        "float4 ps(float4 p : SV_Position) : SV_Target { return outputPixel(p); }\n";
+    ID3DBlob *vertex = nullptr, *pixel = nullptr, *errors = nullptr;
+    HRESULT result = D3DCompile(shader, sizeof shader - 1u, nullptr,
+        nullptr, nullptr, "vs", "vs_4_0", 0u, 0u, &vertex, nullptr);
+    if (SUCCEEDED(result)) result = D3DCompile(shader, sizeof shader - 1u,
+        nullptr, nullptr, nullptr, "ps", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &pixel, &errors);
+    if (FAILED(result) && errors != nullptr) {
+        std::fprintf(stderr, "recomp d3d presenter: gamma pass compile: %s\n",
+            static_cast<const char *>(errors->GetBufferPointer()));
+    }
+    if (SUCCEEDED(result)) result = presenter->device->CreateVertexShader(
+        vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr,
+        &presenter->gamma_vertex_shader);
+    if (SUCCEEDED(result)) result = presenter->device->CreatePixelShader(
+        pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr,
+        &presenter->gamma_pixel_shader);
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = sizeof(RecompOutputPass);
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (SUCCEEDED(result)) result = presenter->device->CreateBuffer(
+        &desc, nullptr, &presenter->gamma_buffer);
+    releaseCom(vertex);
+    releaseCom(pixel);
+    releaseCom(errors);
+    if (FAILED(result)) {
+        std::fprintf(stderr, "recomp d3d presenter: gamma pass unavailable hr=0x%08lX\n",
+            static_cast<unsigned long>(result));
+        releaseCom(presenter->gamma_vertex_shader);
+        releaseCom(presenter->gamma_pixel_shader);
+        releaseCom(presenter->gamma_buffer);
+        return false;
+    }
+    return true;
+}
+
 RecompD3dPresenterError submitGamma(
     RecompD3dPresenter *presenter, const uint8_t (&ramp)[3][256])
 {
@@ -3553,46 +3925,31 @@ RecompD3dPresenterError submitGamma(
             enabled |= ramp[channel][i] != i;
         }
     }
-    if (enabled && presenter->gamma_buffer == nullptr) {
-        static const char shader[] =
-            "Texture2D pixels : register(t0);\n"
-            "cbuffer Gamma : register(b0) { float4 ramp[256]; };\n"
-            "float4 vs(uint id : SV_VertexID) : SV_Position {\n"
-            " float2 p = float2((id << 1) & 2, id & 2);\n"
-            " return float4(p * float2(2,-2) + float2(-1,1), 0, 1); }\n"
-            "float4 ps(float4 p : SV_Position) : SV_Target {\n"
-            " float4 c = pixels.Load(int3(p.xy,0));\n"
-            " uint3 i = (uint3)(saturate(c.rgb) * 255 + 0.5);\n"
-            " return float4(ramp[i.r].r,ramp[i.g].g,ramp[i.b].b,c.a); }\n";
-        ID3DBlob *vertex = nullptr, *pixel = nullptr;
-        HRESULT result = D3DCompile(shader, sizeof shader - 1u, nullptr,
-            nullptr, nullptr, "vs", "vs_4_0", 0u, 0u, &vertex, nullptr);
-        if (SUCCEEDED(result)) result = D3DCompile(shader, sizeof shader - 1u,
-            nullptr, nullptr, nullptr, "ps", "ps_4_0", 0u, 0u, &pixel, nullptr);
-        if (SUCCEEDED(result)) result = presenter->device->CreateVertexShader(
-            vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr,
-            &presenter->gamma_vertex_shader);
-        if (SUCCEEDED(result)) result = presenter->device->CreatePixelShader(
-            pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr,
-            &presenter->gamma_pixel_shader);
-        D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = sizeof values;
-        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        if (SUCCEEDED(result)) result = presenter->device->CreateBuffer(
-            &desc, nullptr, &presenter->gamma_buffer);
-        releaseCom(vertex);
-        releaseCom(pixel);
-        if (FAILED(result)) {
-            releaseCom(presenter->gamma_vertex_shader);
-            releaseCom(presenter->gamma_pixel_shader);
-            releaseCom(presenter->gamma_buffer);
-            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
-        }
-    }
-    if (enabled) presenter->context->UpdateSubresource(
-        presenter->gamma_buffer, 0u, nullptr, values, 0u, 0u);
+    if (enabled && !ensureGammaPass(presenter)) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    std::memcpy(presenter->gamma_ramp, values, sizeof values);
     presenter->gamma_enabled = enabled;
     return RECOMP_D3D_PRESENTER_OK;
+}
+
+/* True when the gamma pass runs this frame, for the ramp or CAS sharpening,
+   with its constants written. */
+bool gammaPassOn(RecompD3dPresenter *presenter)
+{
+    if (!presenter->gamma_enabled && !(presenter->sharpen > 0.0f)) return false;
+    if (!ensureGammaPass(presenter)) {
+        presenter->sharpen = 0.0f;
+        return false;
+    }
+    const RecompOutputPass constants = recomp_output_pass(presenter->gamma_ramp, presenter->gamma_enabled,
+        presenter->sharpen, mainWidth(presenter), mainHeight(presenter));
+    // Upload only a change: a present may run this pass more than once.
+    if (presenter->gamma_uploaded != presenter->gamma_buffer ||
+        std::memcmp(&presenter->gamma_constants, &constants, sizeof constants) != 0) {
+        presenter->context->UpdateSubresource(presenter->gamma_buffer, 0u, nullptr, &constants, 0u, 0u);
+        presenter->gamma_constants = constants;
+        presenter->gamma_uploaded = presenter->gamma_buffer;
+    }
+    return true;
 }
 
 /* SMAA 1x (iryoku/smaa, ultra preset) on the final resolved image. */
@@ -3759,7 +4116,8 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
         std::fprintf(stderr, "recomp d3d presenter: smaa unavailable\n");
         presenter->smaa = false;
     }
-    if (!presenter->gamma_enabled && !presenter->smaa) {
+    const bool gamma = gammaPassOn(presenter);
+    if (!gamma && !presenter->smaa) {
         ID3D11Resource *target = nullptr;
         output->GetResource(&target);
         copyGuestBuffer(presenter, target);
@@ -3775,8 +4133,8 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
     if (source == nullptr) return false;
     if (presenter->smaa) {
         runSmaa(presenter, source,
-            presenter->gamma_enabled ? presenter->smaa_targets[2] : output);
-        if (!presenter->gamma_enabled) {
+            gamma ? presenter->smaa_targets[2] : output);
+        if (!gamma) {
             context->ClearState();
             return true;
         }
@@ -3949,19 +4307,10 @@ RecompD3dPresenterError submitPresent(
         (static_cast<UINT>(client.right) != chain.BufferDesc.Width ||
             static_cast<UINT>(client.bottom) != chain.BufferDesc.Height ||
             presenter->present_target_view == nullptr)) {
-        presenter->context->ClearState();
-        releaseCom(presenter->present_target_view);
-        presenter->context->Flush();
         chain.BufferDesc.Width = static_cast<UINT>(client.right);
         chain.BufferDesc.Height = static_cast<UINT>(client.bottom);
-        ID3D11Texture2D *back_buffer = nullptr;
-        const bool resized = SUCCEEDED(presenter->swap_chain->ResizeBuffers(0u,
-                chain.BufferDesc.Width, chain.BufferDesc.Height, DXGI_FORMAT_UNKNOWN, chain.Flags)) &&
-            SUCCEEDED(presenter->swap_chain->GetBuffer(0u, IID_PPV_ARGS(&back_buffer))) &&
-            SUCCEEDED(presenter->device->CreateRenderTargetView(
-                back_buffer, nullptr, &presenter->present_target_view));
-        releaseCom(back_buffer);
-        if (!resized) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        if (!resizeSwapChain(presenter, chain.BufferDesc.Width, chain.BufferDesc.Height))
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     if (presenter->present_target_view == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     /* A picture of another size or aspect than the window's back buffer is
@@ -4014,7 +4363,8 @@ RecompD3dPresenterError submitPresent(
     const bool immediate = immediatePresent(presenter);
     const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);
     const UINT present_flags = immediate ? DXGI_PRESENT_DO_NOT_WAIT
-        : presenter->vrr ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        : presenter->vrr && !presenter->exclusive && (chain.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u
+            ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     if (presenter->vrr) {
         /* VRR shows a frame the moment it is presented, so render-time jitter
            became 12-23 ms frames. Present on the guest's exact 1/60 s grid; a
@@ -4146,10 +4496,20 @@ RecompD3dPresenterError submitPresent(
             static_cast<unsigned>(presenter->present_count));
         presenter->first_present_reported = true;
     }
+    applyDisplayMode(presenter);
     return RECOMP_D3D_PRESENTER_OK;
 }
 
 } // namespace
+
+void d3d11_backend_set_display_mode(unsigned mode)
+{
+    if (mode > 2u) mode = 1u; // out of range: borderless
+    std::lock_guard<std::mutex> lock(display_mode_lock);
+    display_mode_request = mode;
+    ++display_mode_generation;
+    std::fprintf(stderr, "recomp d3d presenter: display mode %u requested\n", mode);
+}
 
 RecompD3dPresenterError d3d11_backend_create(
     const RecompD3dPresenterConfig *config,
@@ -4169,10 +4529,18 @@ RecompD3dPresenterError d3d11_backend_create(
         return RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
     }
     created->config = *config;
+    // The caller's programs need not outlive this call; keep at most the limit.
+    created->program_count = config->programs
+        ? (std::min)(config->program_count, static_cast<uint32_t>(RECOMP_D3D_BOOT_PROGRAMS)) : 0u;
+    if (created->program_count != 0u)
+        std::copy_n(config->programs, created->program_count, created->programs);
+    created->config.programs = created->programs;
+    created->config.program_count = created->program_count;
     unsigned aspect_w = 16u, aspect_h = 9u;
     created->widescreen = recomp_widescreen(&aspect_w, &aspect_h);
     created->aspect_w = aspect_w;
     created->aspect_h = aspect_h;
+    created->hud_stretch = recomp_hud_stretch();
     const char *performance = std::getenv("RECOMP_PERF_COUNTER");
     created->performance_counter = performance != nullptr && std::strcmp(performance, "1") == 0;
     if (const char *scale = std::getenv("RECOMP_D3D_SCALE")) {
@@ -4184,6 +4552,7 @@ RecompD3dPresenterError d3d11_backend_create(
     }
     const char *smaa = std::getenv("RECOMP_D3D_SMAA");
     created->smaa = smaa != nullptr && std::strcmp(smaa, "0") != 0;
+    created->sharpen = recomp_cas_env_sharpness();
     /* VRR shows each frame when it is presented, so any VRR display paces 60 Hz
        evenly. DXGI cannot tell whether VRR is active; without it this tears. */
     const char *vrr = std::getenv("RECOMP_D3D_VRR");
@@ -4221,7 +4590,7 @@ RecompD3dPresenterError d3d11_backend_create(
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     try {
-        created->precompile = std::thread(precompileDrawShaders, &created->precompile_stop);
+        created->precompile = std::thread(precompileDrawShaders, &created->precompile_stop, &created->config);
     } catch (const std::system_error &) {
         // Shaders then compile on first use, as before.
     }

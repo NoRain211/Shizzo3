@@ -1,8 +1,10 @@
 #include "program_manual.h"
 #ifdef RECOMP_FULL_PROGRAM
+#include "combo_hud.h"
 #include "doa3_collision_adapter.h"
+#include "costume_pages_adapter.h"
+#include "doa3_pp.h"
 #endif
-#include "controller_settings.h"
 #include "kernel_abi.h"
 #include <string.h>
 #include "cri_service_adapter.h"
@@ -133,33 +135,13 @@ static void recomp_view_entry_adapter(void)
 #endif
 
 #ifdef RECOMP_FULL_PROGRAM
-void sub_0001B340(void);
-void sub_000E8100(void);
 void sub_000B8F70(void);
 void sub_000B9790(void);
 
-static void restore_controller_settings(void)
-{
-    uint8_t modes[4];
-    sub_0001B340();
-    if (!recomp_controller_settings_load(recomp_disc_root_path, modes)) {
-        recomp_stop(1, "controls:read-preference");
-        return;
-    }
-    memcpy(recomp_memory(0x0041655du, sizeof modes), modes, sizeof modes);
-}
-
-static void update_controller_settings(void)
-{
-    uint8_t before[4];
-    uint8_t *modes = recomp_memory(0x0041655du, sizeof before);
-    memcpy(before, modes, sizeof before);
-    sub_000E8100();
-    if (memcmp(before, modes, sizeof before) != 0 &&
-        !recomp_controller_settings_save(recomp_disc_root_path, modes)) {
-        recomp_stop(1, "controls:write-preference");
-    }
-}
+/* DOA3 has no digital/analog controller mode. Its Analog Button and Vibration
+   bytes per seat (0x00484DC6 and 0x00488831) sit in the options block at
+   0x00484D78..0x00488983, which the game's auto-save writes whole and its boot
+   load restores, so the host keeps no copy. */
 
 /* Radio shuffle. The game's music player starts the playlist song at
    0x000B8F70 and runs each frame at 0x000B9790 (EAX is the player). Both
@@ -296,6 +278,10 @@ static void enter_collection_screen(void)
    moving it into the DOA3 group. */
 RecompFunction recomp_lookup_manual(uint32_t guest_address)
 {
+#if defined(RECOMP_DOA3_PP_BINDINGS) && defined(RECOMP_FULL_PROGRAM)
+    /* DOA3++ mod code, which has no USA address to map to. */
+    if (guest_address == 0x002355e0u) return recomp_doa3_pp_keep_half;
+#endif
 #ifdef RECOMP_DOA3_JP_BINDINGS
     guest_address = recomp_doa3_jp_usa_address(guest_address);
     if (guest_address == 0u) return NULL;
@@ -306,8 +292,15 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
        Wall/transfer passes and geometry stay lifted pending full equivalence. */
     RecompFunction collision = recomp_doa3_collision_lookup(guest_address);
     if (collision != NULL) return collision;
+    /* Save costumes past the game's 7 per character, in pages of 9 rows. */
+    RecompFunction costume = recomp_costume_pages_lookup(guest_address);
+    if (costume != NULL) return costume;
     /* DOA3 auto-save, hand-written in save_adapter.c around the save journal. */
     if (guest_address == 0x00021930u) return recomp_save_lookup_manual(guest_address);
+    /* Temporary game seam: the life bar draw callbacks, which the game calls
+       through a pointer, wrapped for the colour and critical segment. */
+    RecompFunction hud = recomp_combo_hud_lookup_manual(guest_address);
+    if (hud != NULL) return hud;
 #endif
     /* DOA3: XPP input entry points (XAPILIB 3911) on the native input model. */
     RecompFunction function = recomp_input_lookup_manual(guest_address);
@@ -407,12 +400,6 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         function = recomp_xapi_time_lookup_manual(guest_address);
     }
 #ifdef RECOMP_FULL_PROGRAM
-    if (function == NULL && guest_address == 0x0001b340u) {
-        function = restore_controller_settings;
-    }
-    if (function == NULL && guest_address == 0x000e8100u) {
-        function = update_controller_settings;
-    }
     if (function == NULL && guest_address == 0x0006afd0u) {
         function = recomp_start_consumer_adapter;
     }

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_presenter.h"
 #include "d3d_draw_model.h"
+#include "input_keyboard_win32.h"
+#include "screenshot.h"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstdio>
@@ -12,6 +15,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 static int setenv(const char *name, const char *value, int) { return _putenv_s(name, value); }
@@ -261,6 +265,97 @@ static bool testDraw()
     return passed;
 }
 
+/* A stage change uploads more texels in one frame than the staging buffer
+   holds, so the buffer starts again before the frame's uploads run. Each
+   texture must still get its own texels. */
+static bool testTextureBurst()
+{
+    RecompD3dPresenter *presenter = nullptr;
+    if (!expect("create texture burst", recomp_d3d_presenter_create(&kTestConfig, &presenter))) {
+        return false;
+    }
+    // Five 4 MiB textures, a solid colour each (BGR below), drawn 16 pixels square in a row.
+    const uint32_t colors[] = {0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffff00u, 0xffff00ffu};
+    const unsigned char bgr[][3] = {{0, 0, 255}, {0, 255, 0}, {255, 0, 0}, {0, 255, 255}, {255, 0, 255}};
+    struct Vertex { float x, y, z, rhw; uint32_t diffuse; float u, v; };
+    uint16_t indices[] = {0, 1, 2, 3};
+    std::vector<uint32_t> texels(1024u * 1024u);
+    bool passed = true;
+    auto clear = clearCommand();
+    clear.data.clear.color = 0xff000000u;
+    passed &= expect("texture burst clear", recomp_d3d_presenter_submit(presenter, &clear));
+    for (unsigned i = 0u; i < 5u; ++i) {
+        // The backend reads the texels during the submit, so one buffer serves every texture.
+        std::fill(texels.begin(), texels.end(), colors[i]);
+        const float left = 20.0f + 32.0f * i;
+        const Vertex vertices[4] = {{left, 20.0f, 0.25f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
+            {left + 16.0f, 20.0f, 0.25f, 1.0f, 0xffffffffu, 1.0f, 0.0f},
+            {left, 36.0f, 0.25f, 1.0f, 0xffffffffu, 0.0f, 1.0f},
+            {left + 16.0f, 36.0f, 0.25f, 1.0f, 0xffffffffu, 1.0f, 1.0f}};
+        RecompD3dPresenterCommand command{};
+        command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &draw = command.data.draw;
+        draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+        draw.index_count = draw.vertex_count = 4u;
+        draw.triangle_count = 2u;
+        draw.vertex_stride = sizeof(Vertex);
+        draw.fvf = 0x144u;
+        draw.vertex_bytes = vertices;
+        draw.index_bytes = indices;
+        draw.blend.color_write_mask = 15u;
+        draw.has_texture = true;
+        draw.texture.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
+        draw.texture.bits_per_pixel = 32u;
+        draw.texture.width = draw.texture.height = 1024u;
+        draw.texture.mip_levels = 1u;
+        draw.texture.data = 0x400000u * (i + 1u);
+        draw.texture_bytes = texels.data();
+        draw.texture_byte_count = static_cast<uint32_t>(texels.size() * 4u);
+        passed &= expect("texture burst draw", recomp_d3d_presenter_submit(presenter, &command));
+    }
+
+    const std::string path = (std::filesystem::temp_directory_path() / ("recomp_burst_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
+    setenv("RECOMP_D3D_FRAME_DUMP", path.c_str(), 1);
+    unsetenv("RECOMP_D3D_FRAME_DUMP_AT");
+    unsetenv("RECOMP_D3D_FRAME_DUMP_COUNT");
+    unsetenv("RECOMP_D3D_FRAME_DUMP_INTERVAL_MS");
+    RecompD3dPresenterCommand present{};
+    present.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+    present.data.present = {5u, 1u};
+    passed &= expect("texture burst present", recomp_d3d_presenter_submit(presenter, &present));
+    unsetenv("RECOMP_D3D_FRAME_DUMP");
+    passed &= expect("destroy texture burst", recomp_d3d_presenter_destroy(&presenter));
+
+    uint8_t header[54] = {};
+    FILE *file = std::fopen(path.c_str(), "rb");
+    bool read = file && std::fread(header, 1, sizeof header, file) == sizeof header;
+    if (read) {
+        int32_t width, height;
+        uint32_t offset;
+        std::memcpy(&offset, header + 10, 4);
+        std::memcpy(&width, header + 18, 4);
+        std::memcpy(&height, header + 22, 4);
+        const long row = static_cast<long>((width * 3 + 3) & ~3);
+        for (unsigned i = 0u; i < 5u; ++i) {
+            unsigned char pixel[3]{};
+            read = std::fseek(file, static_cast<long>(offset) +
+                row * (height - 1 - 28) + (28 + 32 * static_cast<long>(i)) * 3, SEEK_SET) == 0 &&
+                std::fread(pixel, 1, 3, file) == 3;
+            if (!read || std::memcmp(pixel, bgr[i], 3) != 0) {
+                std::fprintf(stderr, "FAIL texture burst %u BGR=%u,%u,%u\n", i, pixel[0], pixel[1], pixel[2]);
+                passed = false;
+            }
+        }
+    } else {
+        passed = false;
+    }
+    if (file) std::fclose(file);
+    std::remove(path.c_str());
+    if (passed) std::puts("PASS a frame's texture uploads beyond the staging buffer keep their texels");
+    return passed;
+}
+
 // Presents with a frame dump, which writes the back buffer as a bottom-up
 // 24-bit BMP, and reads back its center pixel.
 static bool presentCenterPixel(RecompD3dPresenter *presenter, uint8_t (&bgr)[3])
@@ -350,9 +445,8 @@ static bool testReflectionTexgen()
     return passed;
 }
 
-// Modern water reads its world matrix, eye and sky from the uniform block. A black texture seen at a
-// grazing angle shows only the Fresnel sky term (blue); a packing slip leaves the constants zero and
-// the pixel black. The sun points down, so no glint adds to it.
+// Before the scene copy exists (the first frame with water), the beach adds only the game's own layer:
+// its texture times its alpha.
 static bool testWater()
 {
     RecompD3dPresenter *presenter = nullptr;
@@ -365,7 +459,7 @@ static bool testWater()
         vertices[i] = {{i & 1u ? 1.0f : -1.0f, i & 2u ? -1.0f : 1.0f, 0.5f}, {0, 0, -1}, {0.25f, 0}};
     }
     const uint16_t indices[] = {0, 1, 2, 3};
-    const uint32_t black[] = {0xff000000u};
+    const uint32_t blue[] = {0x800000ffu};
     auto clear = clearCommand();
     bool passed = expect("water clear", recomp_d3d_presenter_submit(presenter, &clear));
 
@@ -386,10 +480,10 @@ static bool testWater()
     draw.texture.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
     draw.texture.bits_per_pixel = 32;
     draw.texture.width = draw.texture.height = 1;
-    draw.texture_bytes = black;
-    draw.texture_byte_count = sizeof black;
+    draw.texture_bytes = blue;
+    draw.texture_byte_count = sizeof blue;
     draw.water.enabled = true;
-    draw.water.kind = RECOMP_D3D_WATER_SEA;
+    draw.water.kind = RECOMP_D3D_WATER_SHORE;
     draw.water.eye[1] = 0.05f;
     draw.water.eye[2] = 20.0f;
     draw.water.sun[1] = -1.0f;
@@ -399,7 +493,7 @@ static bool testWater()
     const bool read = presentCenterPixel(presenter, bgr);
     passed &= expect("destroy after water", recomp_d3d_presenter_destroy(&presenter));
 
-    if (!read || bgr[0] < 20 || bgr[1] > 8 || bgr[2] > 8) {
+    if (!read || bgr[0] < 126 || bgr[0] > 130 || bgr[1] > 8 || bgr[2] > 8) {
         std::fprintf(stderr, "FAIL water pixel read=%d bgr=%u,%u,%u\n", read, bgr[0], bgr[1], bgr[2]);
         passed = false;
     }
@@ -407,11 +501,12 @@ static bool testWater()
     return passed;
 }
 
-// With the scene, water shows the bed through it: an opaque red floor 0.2 below a sea seen from
-// straight above keeps about 80% of its red (absorption and a 4% sky reflection, which adds a
-// little blue). Without the scene the sea is its own dark body color; without the water the floor
-// stays full red. The scene depth starts the frame after the first water draw, so the second frame
-// is read. MSAA takes the same single-sample depth path.
+// With the scene, water shows the bed through it: an opaque red floor 0.2 below the beach film seen
+// from straight above keeps about 94% of its red (absorption and a 2% sky reflection, which adds a
+// little blue). Its world matrix, eye and sky come from the uniform block, so a packing slip loses
+// the blue. Without the scene the black film adds nothing; without the water the floor stays full
+// red. The scene depth starts the frame after the first water draw, so the second frame is read.
+// MSAA takes the same single-sample depth path.
 static bool testWaterScene(const char *msaa)
 {
     setenv("RECOMP_D3D_MSAA", msaa, 1);
@@ -455,7 +550,7 @@ static bool testWaterScene(const char *msaa)
         draw.texture_byte_count = sizeof red;
         if (water) {
             draw.water.enabled = true;
-            draw.water.kind = RECOMP_D3D_WATER_SEA;
+            draw.water.kind = RECOMP_D3D_WATER_FILM;
             for (uint32_t i = 0; i < 4; ++i) draw.water.world[i * 5] = 1;
             draw.water.eye[1] = 5.0f;
             draw.water.sun[1] = -1.0f;
@@ -476,7 +571,7 @@ static bool testWaterScene(const char *msaa)
     const bool read = passed && presentCenterPixel(presenter, bgr);
     passed &= expect("destroy after water scene", recomp_d3d_presenter_destroy(&presenter));
 
-    if (!read || bgr[2] < 180 || bgr[2] > 230 || bgr[0] < 4 || bgr[0] > 30) {
+    if (!read || bgr[2] < 230 || bgr[2] > 248 || bgr[0] < 2 || bgr[0] > 12) {
         std::fprintf(stderr, "FAIL water scene msaa=%s pixel read=%d bgr=%u,%u,%u\n", msaa, read, bgr[0], bgr[1], bgr[2]);
         passed = false;
     }
@@ -546,13 +641,27 @@ static bool testClose()
         return false;
     }
 
-    // Push close event
+    // A click released before the page looks still counts, once; the close comes with it.
     SDL_Event event{};
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 12.0f;
+    event.button.y = 34.0f;
+    SDL_PushEvent(&event);
+    event.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    SDL_PushEvent(&event);
+    event = {};
     event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
     SDL_PushEvent(&event);
 
     RecompD3dPresenterError error = tick(presenter, 1);
     bool passed = expect("close status", error, RECOMP_D3D_PRESENTER_CLOSED);
+    float x = 0.0f, y = 0.0f;
+    if (!recomp_input_keyboard_take_click(&x, &y) || x != 12.0f || y != 34.0f ||
+        recomp_input_keyboard_take_click(&x, &y)) {
+        std::fprintf(stderr, "FAIL: a short click must count once, where it was pressed\n");
+        passed = false;
+    }
 
     // Sticky close check
     passed &= expect("sticky close",
@@ -627,6 +736,31 @@ static bool testMsaa()
     pres_cmd.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
     pres_cmd.data.present = {5u, 1u};
     passed &= expect("msaa present", recomp_d3d_presenter_submit(presenter, &pres_cmd));
+
+    // An alpha-tested translucent draw is blended once: half-opaque white over black is mid gray.
+    clear.data.clear.color = 0xff000000u;
+    for (Vertex &vertex : vertices) vertex.diffuse = 0x80ffffffu;
+    draw_cmd = {};
+    draw_cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    auto &glass = draw_cmd.data.draw;
+    glass.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+    glass.index_count = glass.vertex_count = 4;
+    glass.triangle_count = 2;
+    glass.vertex_stride = sizeof(Vertex);
+    glass.fvf = 0x144u;
+    glass.vertex_bytes = vertices;
+    glass.index_bytes = indices;
+    glass.depth.alpha_test_enable = true;
+    glass.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
+    glass.blend = {true, 15, RECOMP_D3D_BLEND_SRC_ALPHA, RECOMP_D3D_BLEND_INV_SRC_ALPHA, RECOMP_D3D_BLEND_OP_ADD};
+    passed &= expect("msaa translucent clear", recomp_d3d_presenter_submit(presenter, &clear));
+    passed &= expect("submit msaa translucent draw", recomp_d3d_presenter_submit(presenter, &draw_cmd));
+    uint8_t bgr[3] = {};
+    const bool read = presentCenterPixel(presenter, bgr);
+    if (!read || bgr[0] < 124 || bgr[0] > 132) {
+        std::fprintf(stderr, "FAIL msaa translucent pixel read=%d bgr=%u,%u,%u\n", read, bgr[0], bgr[1], bgr[2]);
+        passed = false;
+    }
 
     passed &= expect("destroy after msaa", recomp_d3d_presenter_destroy(&presenter));
     unsetenv("RECOMP_D3D_MSAA");
@@ -753,6 +887,87 @@ static bool testGamma()
     if (passed) {
         std::puts("PASS testGamma");
     }
+    return passed;
+}
+
+/* CAS in the gamma pass gives a gray step a darker and a lighter rim and
+   leaves flat gray alone. With ramp, an inverting gamma ramp applies after
+   it. */
+static bool testSharpen(bool ramp)
+{
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("recomp_cas_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    setenv("RECOMP_SCREENSHOT_DIR", folder.string().c_str(), 1);
+    setenv("RECOMP_D3D_SHARPEN", "1", 1);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create sharpen", recomp_d3d_presenter_create(&kTestConfig, &presenter));
+    if (passed && ramp) {
+        RecompD3dPresenterCommand gamma{};
+        gamma.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA;
+        for (auto &channel : gamma.data.gamma) {
+            for (unsigned i = 0u; i < 256u; ++i) channel[i] = static_cast<uint8_t>(255u - i);
+        }
+        passed &= expect("sharpen gamma", recomp_d3d_presenter_submit(presenter, &gamma));
+    }
+    auto clear = clearCommand();
+    clear.data.clear.color = 0xff404040u;
+    passed &= expect("sharpen clear", recomp_d3d_presenter_submit(presenter, &clear));
+    struct Vertex { float x, y, z, rhw; uint32_t color; };
+    const Vertex quad[] = {{160, 0, 0.5f, 1, 0xffc0c0c0u}, {320, 0, 0.5f, 1, 0xffc0c0c0u},
+        {160, 240, 0.5f, 1, 0xffc0c0c0u}, {320, 240, 0.5f, 1, 0xffc0c0c0u}};
+    const uint16_t indices[] = {0, 1, 2, 3};
+    RecompD3dPresenterCommand command{};
+    command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    auto &draw = command.data.draw;
+    draw.fvf = 0x44u;
+    draw.vertex_stride = sizeof(Vertex);
+    draw.vertex_count = draw.index_count = 4u;
+    draw.triangle_count = 2u;
+    draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+    draw.vertex_bytes = quad;
+    draw.index_bytes = indices;
+    draw.blend.color_write_mask = 15u;
+    passed &= expect("sharpen step", recomp_d3d_presenter_submit(presenter, &command));
+    recomp_screenshot_request();
+    RecompD3dPresenterCommand present{};
+    present.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+    present.data.present = {5u, 1u};
+    passed &= expect("sharpen present", recomp_d3d_presenter_submit(presenter, &present));
+    passed &= expect("destroy sharpen", recomp_d3d_presenter_destroy(&presenter));
+    unsetenv("RECOMP_SCREENSHOT_DIR");
+    unsetenv("RECOMP_D3D_SHARPEN");
+
+    unsigned dark = 0u, dark_rim = 0u, light_rim = 0u, light = 0u;
+    std::filesystem::path shot;
+    for (const auto &entry : std::filesystem::directory_iterator(folder, ignored)) {
+        if (entry.path().extension() == ".png") shot = entry.path();
+    }
+    bool read = !shot.empty();
+    SDL_Surface *loaded = read ? SDL_LoadPNG(shot.string().c_str()) : nullptr;
+    SDL_Surface *bgra = loaded != nullptr
+        ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_BGRA32) : nullptr;
+    if (loaded != nullptr) SDL_DestroySurface(loaded);
+    read = read && bgra != nullptr && bgra->w == 320 && bgra->h == 240;
+    if (read) {
+        const auto *row = static_cast<const uint8_t *>(bgra->pixels) + 120u * bgra->pitch;
+        dark = row[80u * 4u];
+        dark_rim = row[159u * 4u];
+        light_rim = row[160u * 4u];
+        light = row[240u * 4u];
+    }
+    if (bgra != nullptr) SDL_DestroySurface(bgra);
+    std::filesystem::remove_all(folder, ignored);
+    passed = passed && read;
+    const auto within1 = [](unsigned value, unsigned want) { return value + 1u >= want && value <= want + 1u; };
+    // An inverting ramp swaps which side is dark; the rims still overshoot outwards.
+    const unsigned low = ramp ? 191u : 64u, high = ramp ? 63u : 192u;
+    passed &= within1(dark, low) && within1(light, high);
+    if (ramp) passed &= dark_rim > low + 8u && light_rim + 8u < high;
+    else passed &= dark_rim + 8u < low && light_rim > high + 8u;
+    std::fprintf(passed ? stdout : stderr, "%s sharpen ramp=%d step %u|%u -> %u|%u\n",
+        passed ? "PASS" : "FAIL", ramp, dark, light, dark_rim, light_rim);
     return passed;
 }
 
@@ -955,6 +1170,118 @@ static bool testSampleActiveTargetDeclines()
     return passed;
 }
 
+// RECOMP_D3D_HDR gates the scRGB present. A window without HDR on (headless
+// here) must keep the SDR swapchain and present with the flag either way.
+static bool testHdrSetting()
+{
+    RecompD3dPresenter *presenter = nullptr;
+    setenv("RECOMP_D3D_HDR", "0", 1);
+    bool passed = expect("create hdr off", recomp_d3d_presenter_create(&kTestConfig, &presenter));
+    for (uint32_t i = 1u; passed && i <= 3u; ++i) {
+        passed &= expect("hdr off tick", tick(presenter, i));
+    }
+    passed &= expect("destroy hdr off", recomp_d3d_presenter_destroy(&presenter));
+
+    setenv("RECOMP_D3D_HDR", "1", 1);
+    passed &= expect("create hdr on", recomp_d3d_presenter_create(&kTestConfig, &presenter));
+    for (uint32_t i = 1u; passed && i <= 3u; ++i) {
+        passed &= expect("hdr on tick", tick(presenter, i));
+    }
+    passed &= expect("destroy hdr on", recomp_d3d_presenter_destroy(&presenter));
+    unsetenv("RECOMP_D3D_HDR");
+    if (passed) {
+        std::puts("PASS testHdrSetting");
+    }
+    return passed;
+}
+
+// The boot precompile builds each guest vertex program's draw shader, so the
+// program's first draw finds it and compiles nothing; a program the config
+// lacks compiles once.
+unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter);
+
+static void writeBootProgram(RecompD3dBootProgram &program)
+{
+    // Three instructions writing output positions, as testDraw's program does.
+    program.fvf = 0x112u;
+    program.count = 3u;
+    const unsigned attributes[] = {0, 0, 9}, outputs[] = {0, 3, 9};
+    for (unsigned i = 0; i < 3; ++i) {
+        program.tokens[i][1] = (1u << 21) | (attributes[i] << 9) | 0x1bu;
+        program.tokens[i][2] = (i == 1 ? 3u : 2u) << 26;
+        program.tokens[i][3] = (15u << 12) | (1u << 11) | (outputs[i] << 3) | (i == 2 ? 1u : 0u);
+    }
+    program.tokens[1][1] |= 109u << 13;
+}
+
+static bool testBootProgramShaders()
+{
+    RecompD3dBootProgram programs[1] = {};
+    writeBootProgram(programs[0]);
+    RecompD3dPresenterConfig config = kTestConfig;
+    config.programs = programs;
+    config.program_count = 1;
+    RecompD3dPresenter *presenter = nullptr;
+    if (!expect("create boot program", recomp_d3d_presenter_create(&config, &presenter))) {
+        return false;
+    }
+    // The presenter keeps its own copy: the test may discard this one now.
+    const unsigned boot = d3d_backend_draw_shader_count(presenter);
+    std::memset(programs, 0, sizeof programs);
+    bool passed = boot != 0u;
+    if (!passed) std::fprintf(stderr, "FAIL boot program built no shaders\n");
+
+    struct Vertex3D {
+        float x, y, z;
+        float nx, ny, nz;
+        float u, v;
+    };
+    const Vertex3D mesh_verts[] = {
+        {-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        { 1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f},
+        {-1.0f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f},
+        { 1.0f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f},
+    };
+    const uint16_t indices[] = {0, 1, 2, 3};
+    auto clear = clearCommand();
+    passed &= expect("boot program clear", recomp_d3d_presenter_submit(presenter, &clear));
+    RecompD3dPresenterCommand draw_cmd{};
+    draw_cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    auto &draw = draw_cmd.data.draw;
+    draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+    draw.index_count = draw.vertex_count = 4;
+    draw.triangle_count = 2;
+    draw.vertex_stride = sizeof(Vertex3D);
+    draw.fvf = 0x112u;
+    draw.vertex_bytes = mesh_verts;
+    draw.index_bytes = indices;
+    draw.has_transform = true;
+    draw.blend.color_write_mask = 15;
+    draw.program_count = 3u;
+    RecompD3dBootProgram program = {};
+    writeBootProgram(program);
+    std::memcpy(draw.program, program.tokens, sizeof draw.program);
+    passed &= expect("boot program draw", recomp_d3d_presenter_submit(presenter, &draw_cmd));
+    const unsigned after = d3d_backend_draw_shader_count(presenter);
+    if (after != boot) std::fprintf(stderr, "FAIL boot program draw compiled %u shaders, had %u\n", after, boot);
+    passed &= after == boot;
+
+    // One constant register away, so the tokens hash differently.
+    draw.program[1][1] = (draw.program[1][1] & ~(0xffu << 13)) | (110u << 13);
+    passed &= expect("late program draw", recomp_d3d_presenter_submit(presenter, &draw_cmd));
+    const unsigned late = d3d_backend_draw_shader_count(presenter);
+    if (late != boot + 1u) std::fprintf(stderr, "FAIL late program compiled %u shaders, had %u\n", late, boot);
+    passed &= late == boot + 1u;
+
+    RecompD3dPresenterCommand present{};
+    present.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+    present.data.present = {5u, 1u};
+    passed &= expect("boot program present", recomp_d3d_presenter_submit(presenter, &present));
+    passed &= expect("destroy boot program", recomp_d3d_presenter_destroy(&presenter));
+    if (passed) std::puts("PASS testBootProgramShaders");
+    return passed;
+}
+
 int main()
 {
     // Run tests headless so no windows pop up during CI / test runs
@@ -972,11 +1299,13 @@ int main()
 #endif
     recomp_d3d_presenter_set_immediate_present(false);
 
-    if (!testCreateAndTicks() || !testDraw() || !testReflectionTexgen() || !testWater() ||
+    if (!testCreateAndTicks() || !testDraw() || !testTextureBurst() || !testBootProgramShaders() ||
+        !testReflectionTexgen() || !testWater() ||
         !testWaterScene("0") || !testWaterScene("4") || !testFog() || !testMsaa() || !testClose() ||
-        !testReleaseTargets() || !testReplaceQueuedTexture() || !testGamma() || !testShapeChange("2") ||
+        !testReleaseTargets() || !testReplaceQueuedTexture() || !testGamma() ||
+        !testSharpen(false) || !testSharpen(true) || !testShapeChange("2") ||
         !testShapeChange("1") || !testPresentDownscale() ||
-        !testBudgetDeclinesDraw() || !testSampleActiveTargetDeclines()) {
+        !testBudgetDeclinesDraw() || !testSampleActiveTargetDeclines() || !testHdrSetting()) {
         std::fprintf(stderr, "SDL_GPU presenter tests failed!\n");
         return 1;
     }

@@ -1,4 +1,5 @@
 #include "kernel_abi.h"
+#include "afs_slots.h"
 #include "runtime.h"
 #include "directory_model.h"
 #include "device_model.h"
@@ -83,6 +84,8 @@ typedef struct FileHandleEntry {
     uint32_t save_owner;
     uint32_t delete_owner;
     int utility_root; /* a bare utility drive or its root folder, which the guest dismounts */
+    int afs_overlay; /* reads through the Jukebox's slots (afs_slots.h) */
+    int afs_writer;  /* may write a bgm.afs: holds new opens to the plain file */
     char host_path[MAX_PATH_LEN];
 } FileHandleEntry;
 
@@ -91,19 +94,22 @@ static uint32_t next_guest_handle = 1u;
 
 /* The position is guest-visible through NtQueryInformationFile and cursor
    reads, so a rewind puts it back; otherwise a replayed frame reads from
-   where the abandoned timeline stopped. */
+   where the abandoned timeline stopped. The snapshot packs one record per open
+   handle, each followed by its search pattern without the trailing zeros, so the
+   bytes past `used` are stale; compare with recomp_kernel_file_state_equal. */
 typedef struct FilePosition {
-    uint32_t guest_handle;
-    uint32_t active;
     uint64_t cursor;
+    uint32_t guest_handle;
     uint32_t directory_cursor;
     uint32_t directory_queried;
-    char directory_pattern[RECOMP_DIRECTORY_NAME_SIZE];
+    uint32_t pattern_size;
 } FilePosition;
 
 typedef struct FilePositionState {
     uint32_t next_guest_handle;
-    FilePosition entries[MAX_FILE_HANDLES];
+    uint32_t count;
+    uint32_t used;
+    uint8_t records[MAX_FILE_HANDLES * (sizeof(FilePosition) + RECOMP_DIRECTORY_NAME_SIZE)];
 } FilePositionState;
 
 size_t recomp_kernel_file_state_size(void)
@@ -114,39 +120,56 @@ size_t recomp_kernel_file_state_size(void)
 void recomp_kernel_file_state_save(void *state)
 {
     FilePositionState *out = state;
-    memset(out, 0, sizeof *out);
+    uint8_t *at = out->records;
     out->next_guest_handle = next_guest_handle;
+    out->count = 0u;
     for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
-        if (!file_handles[i].active) continue;
-        out->entries[i].active = 1u;
-        out->entries[i].guest_handle = file_handles[i].guest_handle;
-        out->entries[i].cursor = file_handles[i].cursor;
-        out->entries[i].directory_cursor = (uint32_t)file_handles[i].directory.cursor;
-        out->entries[i].directory_queried = (uint32_t)file_handles[i].directory_queried;
-        memcpy(out->entries[i].directory_pattern, file_handles[i].directory_pattern,
-            sizeof out->entries[i].directory_pattern);
+        const FileHandleEntry *entry = &file_handles[i];
+        if (!entry->active) continue;
+        size_t length = sizeof entry->directory_pattern;
+        while (length != 0u && entry->directory_pattern[length - 1u] == '\0') --length;
+        const FilePosition record = {
+            .cursor = entry->cursor,
+            .guest_handle = entry->guest_handle,
+            .directory_cursor = (uint32_t)entry->directory.cursor,
+            .directory_queried = (uint32_t)entry->directory_queried,
+            .pattern_size = (uint32_t)length,
+        };
+        memcpy(at, &record, sizeof record), at += sizeof record;
+        memcpy(at, entry->directory_pattern, length), at += length;
+        ++out->count;
     }
+    out->used = (uint32_t)(at - out->records);
 }
 
-/* The slot holding guest_handle, or MAX_FILE_HANDLES. A snapshot keeps each
-   handle at its live slot, so the hint matches at once unless handles moved. */
-static size_t saved_slot(const FilePositionState *in, size_t hint, uint32_t guest_handle)
+bool recomp_kernel_file_state_equal(const void *left, const void *right, size_t size)
 {
-    if (in->entries[hint].active && in->entries[hint].guest_handle == guest_handle) return hint;
-    for (size_t slot = 0; slot < MAX_FILE_HANDLES; ++slot) {
-        if (in->entries[slot].active && in->entries[slot].guest_handle == guest_handle) return slot;
-    }
-    return MAX_FILE_HANDLES;
+    const FilePositionState *a = left, *b = right;
+    (void)size;
+    return memcmp(a, b, offsetof(FilePositionState, records) + a->used) == 0;
 }
 
-static size_t live_slot(size_t hint, uint32_t guest_handle)
+/* Reads the record at *at and moves past it; the pattern follows the record. */
+static const uint8_t *read_position(const uint8_t **at, FilePosition *record)
 {
-    if (file_handles[hint].active && file_handles[hint].guest_handle == guest_handle) return hint;
-    for (size_t slot = 0; slot < MAX_FILE_HANDLES; ++slot) {
-        if (file_handles[slot].active && file_handles[slot].guest_handle == guest_handle) return slot;
-    }
-    return MAX_FILE_HANDLES;
+    memcpy(record, *at, sizeof *record);
+    const uint8_t *pattern = *at + sizeof *record;
+    *at = pattern + record->pattern_size;
+    return pattern;
 }
+
+static bool saved_handle(const FilePositionState *in, uint32_t guest_handle)
+{
+    const uint8_t *at = in->records;
+    for (uint32_t i = 0u; i < in->count; ++i) {
+        FilePosition record;
+        read_position(&at, &record);
+        if (record.guest_handle == guest_handle) return true;
+    }
+    return false;
+}
+
+static FileHandleEntry *find_file_handle(uint32_t guest_handle);
 
 void recomp_kernel_file_state_restore(const void *state)
 {
@@ -155,21 +178,23 @@ void recomp_kernel_file_state_restore(const void *state)
        also shifts every later guest handle number. */
     for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
         FileHandleEntry *entry = &file_handles[i];
-        if (!entry->active || saved_slot(in, i, entry->guest_handle) != MAX_FILE_HANDLES) continue;
+        if (!entry->active || saved_handle(in, entry->guest_handle)) continue;
         if (entry->host_handle != INVALID_HANDLE_VALUE) CloseHandle(entry->host_handle);
         recomp_directory_reset(&entry->directory);
         memset(entry, 0, sizeof *entry);
         entry->host_handle = INVALID_HANDLE_VALUE;
     }
-    for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
-        if (!in->entries[i].active) continue;
-        const size_t slot = live_slot(i, in->entries[i].guest_handle);
-        if (slot == MAX_FILE_HANDLES) continue;
-        file_handles[slot].cursor = in->entries[i].cursor;
-        file_handles[slot].directory.cursor = in->entries[i].directory_cursor;
-        file_handles[slot].directory_queried = (int)in->entries[i].directory_queried;
-        memcpy(file_handles[slot].directory_pattern, in->entries[i].directory_pattern,
-            sizeof file_handles[slot].directory_pattern);
+    const uint8_t *at = in->records;
+    for (uint32_t i = 0u; i < in->count; ++i) {
+        FilePosition record;
+        const uint8_t *pattern = read_position(&at, &record);
+        FileHandleEntry *entry = find_file_handle(record.guest_handle);
+        if (entry == NULL) continue;
+        entry->cursor = record.cursor;
+        entry->directory.cursor = record.directory_cursor;
+        entry->directory_queried = (int)record.directory_queried;
+        memset(entry->directory_pattern, 0, sizeof entry->directory_pattern);
+        memcpy(entry->directory_pattern, pattern, record.pattern_size);
     }
     next_guest_handle = in->next_guest_handle;
 }
@@ -177,11 +202,11 @@ void recomp_kernel_file_state_restore(const void *state)
 bool recomp_kernel_file_state_restorable(const void *state)
 {
     const FilePositionState *in = state;
-    for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
-        if (in->entries[i].active &&
-            live_slot(i, in->entries[i].guest_handle) == MAX_FILE_HANDLES) {
-            return false;
-        }
+    const uint8_t *at = in->records;
+    for (uint32_t i = 0u; i < in->count; ++i) {
+        FilePosition record;
+        read_position(&at, &record);
+        if (find_file_handle(record.guest_handle) == NULL) return false;
     }
     return true;
 }
@@ -215,6 +240,7 @@ void recomp_kernel_file_reset(void)
     for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
         HANDLE host = file_handles[i].host_handle;
         if (file_handles[i].active && host != NULL && host != INVALID_HANDLE_VALUE) CloseHandle(host);
+        if (file_handles[i].active && file_handles[i].afs_writer) recomp_afs_slots_writer(false);
         recomp_directory_reset(&file_handles[i].directory);
     }
     memset(file_handles, 0, sizeof file_handles);
@@ -338,6 +364,57 @@ static bool save_write_allowed(const FileHandleEntry *entry, uint32_t owner)
     return true;
 }
 
+/* The Jukebox's music archive (afs_slots.h). A read-only open of the Z:
+   cache's bgm.afs at the disc's size reads through the slots; D:'s copy never
+   does. An open that may write any bgm.afs (the game's D: to Z: cache copy)
+   holds every later open to the plain file until it closes, so the copy
+   neither reads nor writes the overlay's layout. */
+static void afs_slots_open(FileHandleEntry *entry, HANDLE host_handle, const char *host_path,
+    uint32_t desired_access)
+{
+    LARGE_INTEGER size;
+    entry->afs_overlay = entry->afs_writer = 0;
+    if (!recomp_afs_slots_is_archive(host_path)) return;
+    if (recomp_afs_slots_open_writes(desired_access)) {
+        entry->afs_writer = 1;
+        recomp_afs_slots_writer(true);
+    } else if (host_handle != INVALID_HANDLE_VALUE && GetFileSizeEx(host_handle, &size) &&
+               recomp_afs_slots_attach(host_path, (uint64_t)size.QuadPart)) {
+        entry->afs_overlay = 1;
+        fprintf(stderr, "recomp jukebox: serving %s through its slots\n", host_path);
+    }
+}
+
+static void afs_slots_close(FileHandleEntry *entry)
+{
+    if (entry->afs_writer) recomp_afs_slots_writer(false);
+    entry->afs_overlay = entry->afs_writer = 0;
+}
+
+/* A cut movie: a movie's first sectors, then the stream's end code in the last one, so the game's player ends it
+   at once. Without the code it waits for the rest, on a black screen, until START. The build cuts every movie to
+   this size without Movies (MOVIE_STUB in tools/build_game.py). An online session cuts them all: the game keeps
+   each file's size in guest RAM, so a player with movies and one without desynced. */
+enum { MOVIE_CUT_SIZE = 0x2000, MOVIE_CUT_END = 0x1800 };
+
+static bool movie_is_cut(const char *path, uint64_t size)
+{
+    const char *extension = strrchr(path, '.');
+    return extension != NULL && _stricmp(extension, ".sfd") == 0 &&
+        (size == MOVIE_CUT_SIZE || (size > MOVIE_CUT_SIZE && recomp_save_session != NULL));
+}
+
+/* The read filter of a cut movie's handle, which also marks it as one. */
+static void movie_cut_filter(uint64_t offset, uint8_t *bytes, uint32_t count)
+{
+    const uint32_t end = 0xb9010000u; /* the bytes 00 00 01 b9 */
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint64_t at = offset + i;
+        if (at >= MOVIE_CUT_END)
+            bytes[i] = at < MOVIE_CUT_END + 4u ? (uint8_t)(end >> (8u * (at - MOVIE_CUT_END))) : 0xffu;
+    }
+}
+
 static uint32_t register_file_handle(
     HANDLE host_handle,
     FileHandleKind kind,
@@ -372,6 +449,14 @@ static uint32_t register_file_handle(
             file_handles[i].delete_on_close = 0;
             file_handles[i].utility_root = 0;
             file_handles[i].read_filter = NULL;
+            file_handles[i].afs_overlay = file_handles[i].afs_writer = 0;
+            if (kind == FILE_HANDLE_HOST_FILE) {
+                LARGE_INTEGER size;
+                afs_slots_open(&file_handles[i], host_handle, host_path, desired_access);
+                if (host_path != NULL && GetFileSizeEx(host_handle, &size) &&
+                    movie_is_cut(host_path, (uint64_t)size.QuadPart))
+                    file_handles[i].read_filter = movie_cut_filter;
+            }
             file_handles[i].save_owner = file_handles[i].save_owned ? current_save_owner() : 0u;
             file_handles[i].delete_owner = 0u;
             file_handles[i].host_handle = host_handle;
@@ -406,8 +491,11 @@ static uint32_t register_file_handle(
                             strcmp(data.cFileName, "..") == 0) {
                             continue;
                         }
+                        /* What the port or the host adds beside the disc's files stays hidden: the game opens
+                           every entry, and one that only one online player has moves the handles, a desync.
+                           The dot names are .recomp-storage and macOS's .DS_Store. */
                         if (_stricmp(host_path, disc_root) == 0 &&
-                            _stricmp(data.cFileName, ".recomp-storage") == 0) {
+                            (data.cFileName[0] == '.' || _stricmp(data.cFileName, "UserMusic") == 0)) {
                             continue;
                         }
                         if (strlen(data.cFileName) >= sizeof entry.name) {
@@ -426,6 +514,7 @@ static uint32_t register_file_handle(
                         entry.change_time = entry.last_write_time;
                         size = (uint64_t)data.nFileSizeLow |
                             (uint64_t)data.nFileSizeHigh << 32u;
+                        if (movie_is_cut(data.cFileName, size)) size = MOVIE_CUT_SIZE;
                         entry.size = size;
                         entry.allocation_size = (size + 4095u) & ~4095ull;
                         entry.attributes = guest_file_attributes(data.dwFileAttributes);
@@ -1185,6 +1274,7 @@ static void apply_delete_on_close_option(
         if (*status != RECOMP_STATUS_SUCCESS) {
             if (entry->host_handle != INVALID_HANDLE_VALUE) CloseHandle(entry->host_handle);
             entry->active = 0;
+            afs_slots_close(entry);
             recomp_directory_reset(&entry->directory);
             *guest_handle = 0u;
         }
@@ -1646,7 +1736,10 @@ static void bridge_nt_query_information_file(void)
             break;
         }
 
-        file_size = (uint64_t)size.QuadPart;
+        /* CRI bounds every seek by the size it reads here: at the host file's,
+           the slots past it would play as silence. */
+        file_size = entry->afs_overlay ? recomp_afs_slots_size() :
+            entry->read_filter == movie_cut_filter ? MOVIE_CUT_SIZE : (uint64_t)size.QuadPart;
         policy = profile_metadata ? "host-profile-file-information" : "host-file-information";
         const uint32_t attributes = profile_metadata
             ? guest_file_attributes(host.FileAttributes) : FILE_ATTRIBUTE_NORMAL;
@@ -2255,12 +2348,17 @@ static void bridge_nt_read_file(void)
             ? NULL
             : (void *)recomp_memory(buffer, length);
         DWORD host_bytes_read = 0u;
-        if (!ReadFile(
-                file_handles[i].host_handle,
-                host_buffer,
-                length,
-                &host_bytes_read,
-                NULL)) {
+        uint32_t slot_bytes_read = 0u;
+        uint32_t wanted = length;
+        if (file_handles[i].read_filter == movie_cut_filter) {
+            const uint64_t left = read_offset < MOVIE_CUT_SIZE ? MOVIE_CUT_SIZE - read_offset : 0u;
+            if (wanted > left) wanted = (uint32_t)left;
+        }
+        const BOOL host_read_ok = file_handles[i].afs_overlay
+            ? recomp_afs_slots_read(read_offset, host_buffer, length, &slot_bytes_read)
+            : ReadFile(file_handles[i].host_handle, host_buffer, wanted, &host_bytes_read, NULL);
+        if (file_handles[i].afs_overlay) host_bytes_read = slot_bytes_read;
+        if (!host_read_ok) {
             status = RECOMP_STATUS_UNSUCCESSFUL;
             policy = "host-file-read-failed";
             break;
@@ -2585,6 +2683,7 @@ uint32_t recomp_kernel_close_file(uint32_t guest_handle, uint32_t owner)
         } else {
             entry->active = 0;
         }
+        if (!entry->active) afs_slots_close(entry);
         if (delete_on_close && !entry->active) {
             BOOL removed = entry->kind == FILE_HANDLE_DIRECTORY
                 ? RemoveDirectoryA(entry->host_path)

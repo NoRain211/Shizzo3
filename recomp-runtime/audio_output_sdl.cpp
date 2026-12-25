@@ -16,7 +16,7 @@
 
 namespace {
 
-constexpr uint32_t kVoiceCount = 257; // 256 guest voices and the reverb return
+constexpr uint32_t kVoiceCount = RECOMP_AUDIO_OUTPUT_SLOTS; // guest voices, the reverb return and the Jukebox
 constexpr uint32_t kMaxBufferBytes = 160000;
 constexpr uint32_t kMinSampleRate = 1000;
 constexpr uint32_t kMaxSampleRate = 200000;
@@ -101,6 +101,12 @@ bool putData(SdlVoice &voice, uint32_t slot, const void *data, uint32_t bytes)
 extern "C" int recomp_audio_output_enabled(void)
 {
     return audio_device != 0 ? 1 : 0;
+}
+
+extern "C" int recomp_audio_output_set_gain(float gain)
+{
+    std::lock_guard<std::mutex> lock(audio_mutex);
+    return audio_device != 0 && SDL_SetAudioDeviceGain(audio_device, gain);
 }
 
 extern "C" void recomp_audio_output_initialize(void)

@@ -15,7 +15,14 @@
 #include "cri_adxm_adapter.h"
 #include "kernel_abi.h"
 #include "free_camera_adapter.h"
+#include "combo_hud.h"
+#include "hud_text.h"
 #include "menu_quit.h"
+#include "menu_settings.h"
+#include "cpu_costume.h"
+#include "select_memory.h"
+#include "stage_select.h"
+#include "vs_cpu.h"
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -146,6 +153,46 @@ void sub_00191110(void)
 extern void sub_000276F0_gen(void);
 void sub_000276F0(void) { recomp_free_camera_build(sub_000276F0_gen); }
 
+/* Versus against the CPU with one controller (vs_cpu.c): the main menu's mode
+   slots (0x000D6CF0), the Normal/Tag screen's input (0x000D9450) and help
+   (0x000CE800), the match hand-off (0x000D5520), the fight's stage label
+   (0x00055BB0) and state dispatcher (0x00072D90: the battle start, match end
+   and round end), the result menu's choice (0x00089150) and AGAIN's re-roll of
+   Random picks (0x000D5DF0). */
+extern void sub_000D6CF0_gen(void);
+void sub_000D6CF0(void) { recomp_vs_cpu_slots(sub_000D6CF0_gen); }
+extern void sub_000D9450_gen(void);
+void sub_000D9450(void) { recomp_vs_cpu_battle_type(sub_000D9450_gen); }
+extern void sub_000CE800_gen(void);
+void sub_000CE800(void) { recomp_vs_cpu_banner(sub_000CE800_gen); }
+extern void sub_000D5520_gen(void);
+void sub_000D5520(void) { recomp_vs_cpu_handoff(sub_000D5520_gen); }
+extern void sub_00055BB0_gen(void);
+void sub_00055BB0(void) { recomp_vs_cpu_versus(sub_00055BB0_gen); }
+extern void sub_00072D90_gen(void);
+void sub_00072D90(void) { recomp_vs_cpu_fight_state(sub_00072D90_gen); }
+extern void sub_00089150_gen(void);
+void sub_00089150(void) { recomp_vs_cpu_rematch(sub_00089150_gen); }
+extern void sub_000D5DF0_gen(void);
+void sub_000D5DF0(void) { recomp_vs_cpu_rematch_picks(sub_000D5DF0_gen); }
+
+/* The CPU opponent's costume pick, cdecl (select slot, opponent index):
+   RECOMP_CPU_RANDOM_COSTUME=1 turns its default picks random (cpu_costume.c). */
+extern void sub_000769B0_gen(void);
+void sub_000769B0(void) { recomp_cpu_costume_pick(sub_000769B0_gen); }
+
+/* Stage Select's open (0x000D8530) and row input (0x000D79F0): Random by default
+   (stage_select.c). Remembered picks (select_memory.c): a pad's reset
+   (0x000CD580, record in ESI, cursor in AL) and the costume confirm (0x000CC800). */
+extern void sub_000D8530_gen(void);
+void sub_000D8530(void) { recomp_stage_select_open(sub_000D8530_gen); }
+extern void sub_000D79F0_gen(void);
+void sub_000D79F0(void) { recomp_stage_select_input(sub_000D79F0_gen); }
+extern void sub_000CD580_gen(void);
+void sub_000CD580(void) { recomp_select_memory_reset(sub_000CD580_gen); }
+extern void sub_000CC800_gen(void);
+void sub_000CC800(void) { recomp_select_memory_confirm(sub_000CC800_gen); }
+
 /* The main menu's Quit Game entry (menu_quit.c): the entry list (0x000CDD50),
    its reader by position (0x000CDD20), the two help line updates
    (0x000CE530, 0x000CBDA0), the carousel draw (0x000CE070), the two sprite
@@ -166,6 +213,16 @@ extern void sub_0006DD10_gen(void);
 void sub_0006DD10(void) { recomp_menu_quit_draw(sub_0006DD10_gen); }
 extern void sub_000D6420_gen(void);
 void sub_000D6420(void) { recomp_menu_quit_update(sub_000D6420_gen); }
+
+/* The frame's 2D pass (hud_text_doa3.c), its argument in EAX: the runner's
+   readouts are queued into the list it flushes. */
+extern void sub_00069390_gen(void);
+void sub_00069390(void) { recomp_hud_text_frame(sub_00069390_gen); }
+
+/* The combo damage pass (combo_hud.c): the lone-hit readout reads each
+   frame's damage before the pass consumes it. */
+extern void sub_000BF020_gen(void);
+void sub_000BF020(void) { recomp_combo_hud_damage_pass(sub_000BF020_gen); }
 
 /* D3D8 3925 draw, binding and render-state APIs. */
 void sub_001DE290(void) { recomp_program_manual_call(0x001de290u); }
@@ -224,6 +281,9 @@ void sub_0006BD30(void)
 /* Europe entry point -> the address its adapter is keyed by. Only these reach
    the adapters: other USA keys can be unrelated Europe functions. */
 static const uint32_t jp_manual[][2] = {
+    /* The life bar draw callbacks (combo_hud.c). */
+    {0x0006afb0u, 0x00067110u},
+    {0x0006aff0u, 0x00067140u},
     {0x0018d2a4u, 0x00164f50u},
     {0x0018d330u, 0x00164fdcu},
     {0x0018d343u, 0x00164fefu},
@@ -316,3 +376,24 @@ uint32_t recomp_doa3_jp_usa_address(uint32_t guest_address)
     }
     return 0u;
 }
+
+/* The settings rows in the game's menus (menu_settings.c): Options' list
+   (0x000C9EC0) and its update (0x000C07E0), the pause menu's opening
+   (0x00089EC0), frame (0x00089F40) and drawing (0x00057400), Sparring's menu
+   frame (0x0018A0B0) and drawing (0x001860F0), and the help line (0x0005A960). */
+extern void sub_000C9EC0_gen(void);
+void sub_000C9EC0(void) { recomp_menu_settings_options_list(sub_000C9EC0_gen); }
+extern void sub_000C07E0_gen(void);
+void sub_000C07E0(void) { recomp_menu_settings_options_update(sub_000C07E0_gen); }
+extern void sub_00089EC0_gen(void);
+void sub_00089EC0(void) { recomp_menu_settings_pause_begin(sub_00089EC0_gen); }
+extern void sub_00089F40_gen(void);
+void sub_00089F40(void) { recomp_menu_settings_pause_frame(sub_00089F40_gen); }
+extern void sub_00057400_gen(void);
+void sub_00057400(void) { recomp_menu_settings_pause_draw(sub_00057400_gen); }
+extern void sub_0018A0B0_gen(void);
+void sub_0018A0B0(void) { recomp_menu_settings_sparring_frame(sub_0018A0B0_gen); }
+extern void sub_001860F0_gen(void);
+void sub_001860F0(void) { recomp_menu_settings_sparring_draw(sub_001860F0_gen); }
+extern void sub_0005A960_gen(void);
+void sub_0005A960(void) { recomp_menu_settings_help(sub_0005A960_gen); }

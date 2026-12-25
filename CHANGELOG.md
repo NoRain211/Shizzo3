@@ -1,5 +1,246 @@
 # Changelog
 
+## 0.9.0 — 2026-12-25
+
+Settings inside the game, a new launcher, a stretched HUD, Versus against the
+CPU on every version, and online play between Windows and Linux. Both online
+players need 0.9.0: it cannot play against 0.8.x.
+
+### Added
+
+- **PC Settings in the game** (#188, #213). **PC SETTINGS** in Options and
+  **QUICK SETTINGS** in the pause and Sparring menus change the launcher's
+  settings without leaving the game. F4, or Start with Back held, opens the
+  same page. A yellow value applies at the next start.
+- **HUD: 4:3 or Stretched** (#181, #213). Stretched fills a wide screen with
+  the HUD and menus, as on an Xbox set to 16:9. 4:3 stays the default.
+- **Versus against the CPU** on Japan 3.1, Europe 3.2 and DOA3++ (#189, #213).
+  USA 3.0 already had it.
+- **Water: Original or Enhanced** (#213), in the launcher and the game.
+
+### Changed
+
+- **New launcher design** on Windows, Linux and macOS (#216): pages and Play
+  in a sidebar, options set with one click, build progress with a Cancel
+  button, and a Reset Defaults button that asks twice. F5 plays from any page.
+- **Enhanced water** (#207, #213) keeps the Beach's own reflections, foam and
+  second layer of ripples, and adds its waves on top of them.
+
+### Fixed
+
+- **Online desync between Windows and Linux or macOS**, and between players
+  with Movies on and off (#214). These matches ended before character select.
+- **Black screen at the start with Movies off** (#214). The game waited for
+  START after the TECMO logo. It now goes on to the title screen.
+- **MSAA on Vulkan and Metal** (#213) no longer makes translucent effects too
+  thin.
+- **Quick clicks on the PC Settings page** (#215), such as a touchpad tap, are
+  no longer lost.
+
+## 0.8.7 — 2026-12-24
+
+Installs Gultigargar's costumes again.
+
+### Fixed
+
+- **Gultigargar's costumes missing from new installs** (#210). The author
+  updated the pack on December 5, and the build skipped it because it still
+  expected the old file, leaving out 188 of the 218 mod costumes. The next
+  build installs them. The updated pack adds a ninja outfit for Hayate.
+
+## 0.8.6 — 2026-12-24
+
+Fixes Iron Hell's lighting and builds DOA3++ from the mod's own files.
+
+### Fixed
+
+- **Iron Hell's lighting** (#203, #205). The fighters flashed between flat
+  white and dark as the stage's searchlights moved. They now keep the stage's
+  light and brighten while a beam is on them. Spot lights were not modelled,
+  so every draw they reached lost its lighting. Some neon signs on DOATEC Hong
+  Kong's street no longer turn pale green while they fade.
+- **DOA3++ stopping on a black screen** (#204). A folder with only the mod's
+  files built without error, then hung on the first missing movie. The build
+  now takes the missing files from an installed Japan 3.1. Without one, or with
+  any other incomplete disc folder, it stops and names what is missing.
+
+## 0.8.5 — 2026-12-24
+
+Fixes the music that stopped in 0.8.3. There is no 0.8.4 release.
+
+### Fixed
+
+- **Music stopped** (#208). In 0.8.3 the menu and character select music, and
+  every other track from the 14th on, went silent once the game had copied
+  its music to its cache, for the rest of that session and on later starts.
+  No Jukebox track had to be assigned. The Jukebox lays the cached music out
+  in larger slots, but the runtime still reported the disc file's size, so the
+  game never read past it.
+- **Very long Jukebox tracks.** The game cannot address a music archive past
+  2 GB, so a single imported track of about 26 minutes or more now leaves the
+  disc's own music playing, with a line in the log, and turns track
+  assignments off until it is removed.
+
+## 0.8.3 — 2026-12-22
+
+DOA3++ 1.49 support, mirror matches on colour-swap costumes, native DOA3
+hands in DOAXBV swimsuits, the Jukebox runtime and soundtrack importer,
+updated rollback netcode and pairing, display-mode and Vulkan HDR options,
+CAS sharpening, boot-time vertex program prewarm, launcher build/update
+improvements, opt-in select/HUD/free-camera/keyboard features, and Windows
+antivirus packaging fixes.
+
+### Added
+
+- **DOA3++ 1.49** (#164, #182). Builds and plays the DOA3++ 1.49 mod of
+  Japan 3.1 (replaces 1.46a) with its own save and runner folders,
+  alongside USA 3.0, Japan 3.1 and Europe 3.2.
+- **Mirror matches on costumes with colour swaps** (#171; USA 3.0, Japan
+  3.1, and DOA3++ 1.49; not Europe 3.2). Both players can pick the same
+  costume row of one character (Lei-Fang's qipao, Ayane's school uniform)
+  and choose different colour swaps by button. A button whose swap the
+  opponent holds does nothing. Costumes with a single look, such as save
+  costumes, still lock to one player.
+- **Window, borderless and exclusive fullscreen display mode** (#178).
+  Adds Display Mode (`windowed`, `borderless`, `fullscreen`, or `auto`) in
+  all three launchers and `RECOMP_D3D_DISPLAY_MODE`. F11 and Alt+Enter
+  toggle between a window and the chosen fullscreen kind without changing
+  the setting.
+- **CAS sharpening and staged SDL_GPU texture uploads** (#166). Adds
+  FidelityFX CAS sharpening (`RECOMP_D3D_SHARPEN=0..1`, unset/0 off) and
+  replaces per-upload SDL_GPU transfer buffers with a shared 8 MiB staged
+  buffer.
+- **Keep fighters' own hands in DOAXBV swimsuits** (#199). Fighters wear
+  their own animated DOA3 hands (fists, open hands, claws) instead of the
+  DOAXBV hand blend; `RECOMP_COSTUME_NATIVE_HANDS=0` restores the old blend.
+  Includes bare-hand multi-material measurement and reset fixes (DOA2U #614)
+  and raw scene-light relighting (DOA2U #625) so suits shade consistently
+  across characters.
+- **Jukebox runtime, soundtrack importer and editor** (#192). Imports
+  soundtracks from DOA2U, DOA3, DOA4 and DOAXBV discs, levels loudness to
+  DOA3's music, and ships `JukeboxEditor.exe` on Windows. Includes empty and
+  truncated ADX validation (DOA2U #663) so bad files cannot mute game
+  music, and fixes a Linux test crash from overlapping path buffers.
+- **Updated netplay pairing, pacing and diagnostics** (#191). Pairs online
+  players using Git tree IDs (`NETPLAY`), improves matchmaker cookies and
+  sweeps, updates forward-lead pacing and RTT jitter handling, expands
+  netplay telemetry, packs rollback snapshots (using `userfaultfd` write
+  protection on Linux), and adds masked-RAM desync dumps.
+- **Free camera photo mode, offline gating and keyboard bindings** (#194).
+  Adds FOV, roll, speed gears and photo mode, gates free camera and scene
+  freeze to offline fights with a tighter near clip, and adds configurable
+  keyboard port (`RECOMP_KEYBOARD_PORT`) and bindings
+  (`RECOMP_KEYBOARD_SETTINGS`).
+- **Opt-in KO replay and title menu categories** (#195). Both are off by
+  default (`RECOMP_KO_REPLAY=1`, `RECOMP_TITLE_CATEGORIES=1`); KO replay
+  stays off online, in replays, in input logs and in SyncTest.
+- **Versus against the CPU with one controller** (#196) in the USA build.
+  With one pad, Versus opens on the main menu; pick Single Battle, then
+  both fighters and the stage. The CPU plays at the Options' Story Mode
+  difficulty, and the result menu's Again and Character Select keep the
+  match against the CPU. Again re-rolls a fighter picked as Random, as with
+  two players. Tag Battle still needs two controllers.
+- **Random CPU costumes** (`RECOMP_CPU_RANDOM_COSTUME=1`, #196) in every
+  build: CPU opponents in Story, Time Attack and Survival wear a random
+  costume from those the select screen offers.
+- **Stage Select opens on Random** (#196) in every mode and build
+  (`RECOMP_RANDOM_STAGE_DEFAULT=0` keeps the old third row).
+- **Remembered picks** (`RECOMP_REMEMBER_PICKS=1`, off by default, #196) in
+  every build: each pad's Character Select starts on its last character and
+  costume, and Stage Select on the last stage.
+- **HUD readouts and Sparring training overlays** (#196). Adds combo damage,
+  critical-stun segment and life bar colour options (`RECOMP_COMBO_DAMAGE`,
+  `RECOMP_CRITICAL_STUN`, `RECOMP_LIFE_BAR_COLOUR`), plus USA-only Sparring
+  frame data, frame meter, hold feedback and skill info. Updates the
+  validated `program` hashes for all four builds.
+- **Decomp ABI header and test harness** (#193) alongside vectorized HRTF
+  filtering and module+offset crash logs.
+- **Launcher build, update and PlayStation glyph support** (#165). Checks
+  tools before extracting, skips relifting when inputs are unchanged,
+  rebuilds after updates when `VERSION` changes, bundles `SDL3.dll` on
+  Windows, and shows PlayStation button glyphs when a PlayStation pad is
+  connected.
+
+### Changed
+
+- **Smaller Windows launchers and no bundled `pip`** (#184). Embeds only
+  16-48 px launcher icons and omits `pip`/`ensurepip` from the bundled
+  Python to avoid heuristic antivirus false positives (#183).
+- **Save recovery diagnostics and junction support** (DOA2U #566). Uses
+  canonical paths on Windows (so junctions and OneDrive folders pass
+  parent checks), retries locked journals for 2 s, and reports exact OS
+  errors on recovery failures.
+- **Runtime and swimsuit math optimizations** (DOA2U #670, #668). Caches
+  inverse bone matrices in `suit_chain.c`/`suit_skirt.c`, avoids full
+  command zero-init in `d3d_frame_model.c`, and fixes `d3d_vblank.cpp`
+  timer-failure fallback.
+- **Build the guest vertex program at boot** (#177) to reduce first-draw
+  shader compile stutter.
+- **Verified download helper** (DOA2U #651). Downloads verified build
+  dependencies to a `.part` file before replacing the cache.
+- **Removed dead DOAXBV controller settings** (#180). Drops unreachable
+  hooks and unused `controller_settings` files.
+- Updated repository remote reference in `AGENTS.md` to `NoRain211/Shizzo3`
+  (DOA2U #547).
+
+### Fixed
+
+- **Vulkan scRGB HDR presentation** (#174). Presents through scRGB on HDR
+  Windows windows (`RECOMP_D3D_HDR=0` keeps SDR).
+- **Presenter exception logging and lint fixes** (#167). Logs host
+  exceptions and `SDL_GetError()` on failure paths and cleans up portable
+  MMX shifts and test warnings.
+- **CI failures on `main`** (#200). Matches zip file mode in
+  `test_unpack_spares_the_running_bundled_python` and skips IPv4-mapped
+  addresses in `resolve6` so macOS netplay lobby tests pass.
+- **Linux launcher updates** (rebuilt with DOA3++ receipt recognition,
+  PlayStation glyph support, and Display Mode).
+
+## 0.8.2 — 2026-11-28
+
+Every costume in the select menu, paged 9 rows at a time, and Quit Game
+without the extra prompt.
+
+### Added
+
+- **More than 9 costumes per character** in the USA and Japan builds. The
+  select menu lists up to 64 save costumes per character beside the disc's,
+  9 rows to a page; Left and Right flip pages, and Up and Down cross from one
+  page to the next. The build now installs every costume from the packs, not
+  only the 6 or 7 the old menu showed.
+
+### Changed
+
+- **Quit Game quits without asking.** A on the main menu's Quit Game now
+  quits to the desktop once any save in progress is written, without the
+  quit prompt. Holding Back still asks.
+- **Faster Linux builds** (#154). Linux compiles the game with Clang when it
+  is installed, and sets the number of build jobs by free memory, so builds
+  on machines with little memory no longer run out of it.
+- **Rebuilds skip unchanged code** (#155). A build no longer recompiles the
+  whole game when the lift made the same code.
+
+### Fixed
+
+- **Mod costumes hid Booster Disc costumes** (#131). The menu showed only 6
+  or 7 save costumes per character, so with the Booster set installed, 0.8.1's
+  packs pushed 10 of its 25 costumes off the menu, both of Kasumi's among
+  them. The paged menu shows them all, also in save folders 0.8.1 filled.
+- **Tag partners lost their swimsuits** (#150). Both women on a Tag
+  Battle team shared one swimsuit, so the partner who tagged in went back
+  to her DOA3 costume (or her first favorite), and her suit was lost again
+  at every tag. Each partner now keeps her own swimsuit, starts in her own
+  favorite, and the L3 menu changes the partner on screen.
+- **Gultigargar's costume pack skipped on Linux** (#151). The pack is a RAR,
+  and the Steam Deck and other minimal Linux setups had no `bsdtar` to unpack
+  it. The setup script now installs it.
+- **Netplay closed on Linux** (#156). Looking for the latest profile, the
+  runner read a save folder as a file, and Linux ended the program. Folders
+  are now skipped.
+- **A build folder copied from an older release failed to build** (#158).
+  The build now starts that folder over, as it does when the compiler
+  changes.
+
 ## 0.8.1 — 2026-11-24
 
 Mod costumes: the build adds two costume packs, and the game loads them all.

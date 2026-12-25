@@ -12,6 +12,7 @@
 #include "dsound_service_adapter.h"
 #include "fiber_adapter.h"
 #include "input_adapter.h"
+#include "jukebox.h"
 #include "kernel_abi.h"
 #include "program_manual.h"
 #include "runtime.h"
@@ -172,7 +173,8 @@ static void with_runtime_modules(void (*use)(const RecompSyncTestModule *table, 
         /* Reset with the threads. */
         recomp_kernel_thread_fiber_module,
         {"file_positions", recomp_kernel_file_state_size(), recomp_kernel_file_state_save,
-            recomp_kernel_file_state_restore, .restorable = file_positions_restorable,
+            recomp_kernel_file_state_restore, recomp_kernel_file_state_equal,
+            file_positions_restorable,
             .reset = recomp_kernel_file_reset},
         {"kernel_video", .reset = recomp_kernel_video_reset},
         {"kernel_interrupt", recomp_kernel_interrupt_state_size(),
@@ -189,6 +191,8 @@ static void with_runtime_modules(void (*use)(const RecompSyncTestModule *table, 
         recomp_d3d_vertex_shader_adapter_module,
         recomp_d3d_creation_adapter_module,
         {"soundtrack", .reset = recomp_soundtrack_shutdown},
+        /* Host-only: the Jukebox's preview, toast and bgm.afs slots. */
+        {"jukebox", .reset = recomp_jukebox_reset},
         {"dsound_api", recomp_dsound_api_state_size(), recomp_dsound_api_state_save,
             recomp_dsound_api_state_restore, .reset = recomp_dsound_api_reset},
         {"dsound_service", recomp_dsound_service_adapter_state_size(),

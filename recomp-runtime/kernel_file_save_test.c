@@ -1,3 +1,4 @@
+#include "afs_slots.h"
 #include "kernel_abi.h"
 #include "save_transaction.h"
 #include "xapi_time_adapter.h"
@@ -164,6 +165,57 @@ static int file_equals(const char *path, const char *expected)
     return equal;
 }
 
+/* The size CRI bounds its seeks by, from either class the guest may ask. */
+static int reports_size(uint32_t handle, uint64_t size, int *passed)
+{
+    return query_information(handle, 0x22u, 0x38u, passed) == 0u &&
+        *recomp_memory_u32(TEST_INFORMATION + 0x28u) == size &&
+        query_information(handle, 5u, 0x18u, passed) == 0u &&
+        *recomp_memory_u32(TEST_INFORMATION + 0x08u) == size;
+}
+
+/* The Z: copy of bgm.afs, with Z: mounted: its handle must report the slots'
+   size, not the file's, or CRI never reaches the slots past the file's end. */
+static void test_music_slots(const char *root, int *passed)
+{
+    /* Entries of 1 and 3 sectors: the file is 10240 bytes, its slots 14336. */
+    static uint8_t afs[10240] = {'A', 'F', 'S', 0, 2, 0, 0, 0,
+        0x00, 0x08, 0, 0, 100, 0, 0, 0, 0x00, 0x10, 0, 0, 0x00, 0x18, 0, 0};
+    /* fopen, here and in afs_slots.c, takes only forward slashes off Windows. */
+    const char *const names[2] = {"bgm.afs", ".recomp-storage/partition5/bgm.afs"};
+    char copies[2][MAX_PATH];
+    uint32_t handle;
+    memset(afs + 4096, 'b', 6144u);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        snprintf(copies[i], sizeof copies[i], "%s/%s", root, names[i]);
+        FILE *file = fopen(copies[i], "wb");
+        *passed &= expect("write music archive", file != NULL && fwrite(afs, 1u, sizeof afs, file) == sizeof afs);
+        if (file != NULL) fclose(file);
+    }
+    *passed &= expect("install music slots", recomp_afs_slots_install(copies[0]) &&
+        recomp_afs_slots_size() == 14336u);
+
+    *passed &= expect("open disc music", open_existing("D:\\bgm.afs", GENERIC_READ, 1u, 1u, 0u, passed) == 0u);
+    handle = *recomp_memory_u32(TEST_HANDLE);
+    *passed &= expect("disc music reports its own size", reports_size(handle, sizeof afs, passed));
+    *passed &= close_file(handle, passed);
+
+    *passed &= expect("open cached music", open_existing("Z:\\bgm.afs", GENERIC_READ, 1u, 1u, 0u, passed) == 0u);
+    handle = *recomp_memory_u32(TEST_HANDLE);
+    *passed &= expect("cached music reports its slots' size", reports_size(handle, 14336u, passed));
+    /* The last slot starts at 8192 and ends past the file. */
+    const uint32_t offset = TEST_INFORMATION;
+    const uint32_t read_args[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 16u, offset};
+    *recomp_memory_u32(offset) = 14320u;
+    *recomp_memory_u32(offset + 4u) = 0u;
+    *passed &= expect("read past the file's end", invoke(219u, read_args, 8u, passed) == 0u &&
+        *recomp_memory_u32(TEST_IOSB + 4u) == 16u && *recomp_memory_i8(TEST_BUFFER + 15u) == 'b');
+    *passed &= close_file(handle, passed);
+
+    recomp_afs_slots_shutdown();
+    for (unsigned i = 0u; i < 2u; ++i) *passed &= expect("remove music archive", DeleteFileA(copies[i]) != 0);
+}
+
 int recomp_kernel_file_save_test(void)
 {
     static uint8_t memory[TEST_SIZE];
@@ -303,6 +355,67 @@ int recomp_kernel_file_save_test(void)
         passed &= close_file(handle, &passed);
     }
     {
+        /* A movie the build cut ends in the stream's end code; an online session cuts the whole ones too. */
+        static const struct { DWORD size; const char *session; uint32_t reported; } movies[] = {
+            {0x2000u, NULL, 0x2000u}, {0x3000u, NULL, 0x3000u}, {0x3000u, "netplay", 0x2000u}};
+        char movie[MAX_PATH];
+        snprintf(movie, sizeof movie, "%s\\mv_op.sfd", root);
+        for (unsigned i = 0u; i < 3u; ++i) {
+            HANDLE file = CreateFileA(movie, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            LARGE_INTEGER end = {.QuadPart = movies[i].size};
+            passed &= expect("create movie", file != INVALID_HANDLE_VALUE &&
+                SetFilePointerEx(file, end, NULL, FILE_BEGIN) && SetEndOfFile(file));
+            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+            recomp_save_session = movies[i].session;
+            status = open_existing("d:\\", GENERIC_READ, 3u, 0u, 1u, &passed);
+            handle = *recomp_memory_u32(TEST_HANDLE);
+            uint32_t list[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 0x100u, 1u, 0u, 0u};
+            passed &= expect("movie listed at its size", status == 0u && invoke(207u, list, 10u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_BUFFER + 0x28u) == movies[i].reported);
+            passed &= close_file(handle, &passed);
+            status = open_existing("d:\\mv_op.sfd", GENERIC_READ, 1u, 0u, 0u, &passed);
+            handle = *recomp_memory_u32(TEST_HANDLE);
+            recomp_save_session = NULL;
+            passed &= expect("movie reports its size", status == 0u &&
+                query_information(handle, 0x22u, 0x38u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_INFORMATION + 0x28u) == movies[i].reported);
+            uint32_t read[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 8u, TEST_INFORMATION + 0x80u};
+            *recomp_memory_u32(TEST_INFORMATION + 0x80u) = 0x17fcu;
+            *recomp_memory_u32(TEST_INFORMATION + 0x84u) = 0u;
+            const bool cut = movies[i].reported == 0x2000u;
+            passed &= expect("cut movie ends in the end code", invoke(219u, read, 8u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_BUFFER) == 0u && *recomp_memory_u32(TEST_BUFFER + 4u) == (cut ? 0xb9010000u : 0u));
+            *recomp_memory_u32(TEST_INFORMATION + 0x80u) = 0x1ffcu;
+            passed &= expect("cut movie stops at its size", invoke(219u, read, 8u, &passed) == 0u &&
+                *recomp_memory_u32(TEST_IOSB + 4u) == (cut ? 4u : 8u));
+            passed &= close_file(handle, &passed);
+        }
+        DeleteFileA(movie);
+    }
+    {
+        /* The disc's root lists the disc's files, not what the port or the host adds beside them. */
+        char music[MAX_PATH], files[2][MAX_PATH];
+        snprintf(music, sizeof music, "%s\\UserMusic", root);
+        snprintf(files[0], sizeof files[0], "%s\\.DS_Store", root);
+        snprintf(files[1], sizeof files[1], "%s\\voice.afs", root);
+        passed &= expect("create music folder", CreateDirectoryA(music, NULL) != 0);
+        for (unsigned i = 0u; i < 2u; ++i) {
+            HANDLE file = CreateFileA(files[i], GENERIC_WRITE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            passed &= expect("create disc root file", file != INVALID_HANDLE_VALUE);
+            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        }
+        status = open_existing("d:\\", GENERIC_READ, 3u, 0u, 1u, &passed);
+        handle = *recomp_memory_u32(TEST_HANDLE);
+        passed &= expect("open disc root", status == 0u);
+        uint32_t args[] = {handle, 0u, 0u, 0u, TEST_IOSB, TEST_BUFFER, 0x100u, 1u, 0u, 0u};
+        passed &= expect("disc root lists the disc's file", invoke(207u, args, 10u, &passed) == 0u &&
+            memcmp(recomp_memory_i8(TEST_BUFFER + 0x40u), "voice.afs", 9u) == 0);
+        passed &= expect("disc root lists nothing else", invoke(207u, args, 10u, &passed) == 0x80000006u);
+        passed &= close_file(handle, &passed);
+        for (unsigned i = 0u; i < 2u; ++i) DeleteFileA(files[i]);
+        RemoveDirectoryA(music);
+    }
+    {
         const uint32_t link_args[] = {TEST_INFORMATION, TEST_NAME};
         set_path("\\Device\\Harddisk0\\Partition5");
         memcpy(recomp_memory_i8(TEST_BUFFER), "Z:", 3u);
@@ -321,6 +434,7 @@ int recomp_kernel_file_save_test(void)
             open_existing("D:\\cache.dat", GENERIC_READ, 3u, 0u, 0u, &passed) == 0xc0000034u);
         passed &= expect("utility traversal rejected",
             open_existing("Z:\\..\\cache.dat", GENERIC_READ, 3u, 0u, 0u, &passed) == 0xc000000du);
+        test_music_slots(root, &passed);
         set_path("Z:");
         const uint32_t unlink_arg = TEST_NAME;
         passed &= expect("unmount utility drive", invoke(68u, &unlink_arg, 1u, &passed) == 0u);
@@ -1158,29 +1272,42 @@ int recomp_kernel_file_save_test(void)
     /* A rewind closes what was opened after the snapshot and puts positions back. */
     {
         void *snapshot = malloc(recomp_kernel_file_state_size());
+        void *again = malloc(recomp_kernel_file_state_size());
         const uint32_t first = create_file(guest_file, GENERIC_READ, 1u, &status, &passed);
         const uint32_t second = create_file(guest_file, GENERIC_READ, 1u, &status, &passed);
         uint32_t later;
-        passed &= expect("snapshot buffer", snapshot != NULL);
-        if (snapshot != NULL) {
+        passed &= expect("snapshot buffer", snapshot != NULL && again != NULL);
+        if (snapshot != NULL && again != NULL) {
             passed &= expect("position before snapshot", set_information(second, 14u, 3u, 8u, &passed) == 0u);
+            /* The snapshot packs the open handles, so stale bytes past them must not matter. */
+            memset(snapshot, 0xaa, recomp_kernel_file_state_size());
+            memset(again, 0x55, recomp_kernel_file_state_size());
             recomp_kernel_file_state_save(snapshot);
+            recomp_kernel_file_state_save(again);
+            passed &= expect("equal saves compare equal", recomp_kernel_file_state_equal(snapshot, again, 0u));
             passed &= expect("position after snapshot", set_information(second, 14u, 1u, 8u, &passed) == 0u);
             later = create_file(guest_file, GENERIC_READ, 1u, &status, &passed);
             passed &= expect("open after snapshot", status == 0u && later != 0u &&
                 set_information(later, 14u, 7u, 8u, &passed) == 0u);
+            memset(again, 0x55, recomp_kernel_file_state_size());
+            recomp_kernel_file_state_save(again);
+            passed &= expect("moved position and extra handle differ", !recomp_kernel_file_state_equal(snapshot, again, 0u));
             passed &= expect("snapshot restorable", recomp_kernel_file_state_restorable(snapshot));
             recomp_kernel_file_state_restore(snapshot);
             passed &= expect("restored position", query_information(second, 14u, 8u, &passed) == 0u &&
                 *recomp_memory_u32(TEST_INFORMATION) == 3u);
+            memset(again, 0x55, recomp_kernel_file_state_size());
+            recomp_kernel_file_state_save(again);
+            passed &= expect("restore reproduces the snapshot", recomp_kernel_file_state_equal(snapshot, again, 0u));
             /* An unknown handle reads as a zero-filled pseudo file. */
             passed &= expect("later handle closed", query_information(later, 14u, 8u, &passed) == 0u &&
                 *recomp_memory_u32(TEST_INFORMATION) == 0u);
             passed &= close_file(first, &passed);
             passed &= expect("closed handle blocks restore", !recomp_kernel_file_state_restorable(snapshot));
             passed &= close_file(second, &passed);
-            free(snapshot);
         }
+        free(snapshot);
+        free(again);
     }
 
 cleanup:

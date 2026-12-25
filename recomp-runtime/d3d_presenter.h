@@ -22,11 +22,31 @@ typedef enum RecompD3dPresenterDepthFormat {
     RECOMP_D3D_PRESENTER_DEPTH_FORMAT_D24S8,
 } RecompD3dPresenterDepthFormat;
 
+/* The device's vertex program limit (D3D8 3925 rejects a longer block). */
+#define RECOMP_D3D_PROGRAM_TOKENS 136u
+/* The guest programs one boot precompile builds. */
+#define RECOMP_D3D_BOOT_PROGRAMS 8u
+
+/* One guest vertex program a presenter can build before its first draw: the
+   D3D8 adapter copies it out of the executable at device creation. */
+typedef struct RecompD3dBootProgram {
+    /* The FVF the adapter derives from the program's declaration. */
+    uint32_t fvf;
+    /* NV2A instructions the block holds. */
+    uint32_t count;
+    uint32_t tokens[RECOMP_D3D_PROGRAM_TOKENS][4];
+} RecompD3dBootProgram;
+
 typedef struct RecompD3dPresenterConfig {
     uint32_t width;
     uint32_t height;
     RecompD3dPresenterColorFormat color_format;
     RecompD3dPresenterDepthFormat depth_format;
+    /* Vertex programs whose draw shaders the boot precompile builds. The
+       presenter copies them at creation; they stay out of the device state
+       that rollback saves every frame. */
+    const RecompD3dBootProgram *programs;
+    uint32_t program_count;
 } RecompD3dPresenterConfig;
 
 typedef enum RecompD3dPresenterCommandType {
@@ -81,14 +101,16 @@ typedef struct RecompD3dDirectionalLighting {
     float normal_transforms[4][16];
     float ambient_emissive[4];
     float material_diffuse[4];
+    /* Unit vector toward light (directional) or -spot direction (spot); w is cos(theta/2) for spot. */
     float directions[8][4];
+    /* Light diffuse rgb; w is cos(phi/2) for spot. */
     float colors[8][4];
     float world_transforms[4][16];
-    /* World position xyz; w is 1 for point lights, 0 for directional. */
+    /* World position xyz; w is 0 for directional, 1 for point, 2 for spot. */
     float positions[8][4];
     /* Constant, linear, quadratic attenuation, and range. */
     float attenuation[8][4];
-    /* Point-light ambient multiplied by material ambient, before attenuation. */
+    /* Light ambient multiplied by material ambient, before attenuation; w is spot falloff. */
     float ambient[8][4];
     /* Light specular times material specular. */
     float specular[8][4];
@@ -114,13 +136,14 @@ typedef struct RecompD3dFog {
    adapter supplies what the shader cannot derive from the vertices;
    positions are in the units the guest draws in. The result is
    premultiplied (blend ONE, INV_SRC_ALPHA). */
-/* Creek: a masked mirror (the Forest stream). Sea: an open surface over a
-   sloping bed. Film: a sheet draped just above the bed, whose vertex alpha
-   is its coverage and thins to a foam line at the edge (the Beach shallows). */
-enum { RECOMP_D3D_WATER_CREEK, RECOMP_D3D_WATER_SEA, RECOMP_D3D_WATER_FILM, RECOMP_D3D_WATER_SHORE };
+/* Creek: a masked mirror (the Forest stream). Film: a sheet draped just above
+   the sand, whose vertex alpha is its coverage (the Beach shallows by day).
+   Shore: the open sea over the game's own mirrored scene, whose vertex alpha
+   rises from the waterline (the Beach at dusk). */
+enum { RECOMP_D3D_WATER_CREEK, RECOMP_D3D_WATER_FILM, RECOMP_D3D_WATER_SHORE };
 typedef struct RecompD3dWater {
     bool enabled;
-    uint8_t kind;     /* RECOMP_D3D_WATER_CREEK, _SEA, _FILM or _SHORE (sea faded in by vertex alpha) */
+    uint8_t kind;     /* RECOMP_D3D_WATER_CREEK, _FILM or _SHORE */
     float world[16];  /* model to world, row vectors */
     float eye[3];     /* camera position in world space */
     float time;       /* seconds, from the guest frame counter */
@@ -166,6 +189,9 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* Guest viewport for transformed draws: X, Y, width, height in target
        pixels, then MinZ, MaxZ. Zero width keeps the whole target. */
     float viewport[6];
+    /* The runner's own overlay (overlay.c), already shaped for a widescreen
+       picture, so the presenter does not narrow it again. */
+    bool host_overlay;
     /* Additional world-view-projection matrices for 1..3 explicit weights. */
     float blend_transforms[3][16];
     uint32_t blend_weight_count;
@@ -285,6 +311,16 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
    not force guest state. Intended for the full-program runner; the default
    (vsync) remains for windowed tests. */
 void recomp_d3d_presenter_set_immediate_present(bool enabled);
+
+/* Asks for the display mode: 0 is a window, 1 borderless over the window's
+   monitor, 2 exclusive fullscreen at that monitor's mode; any other value is
+   borderless. Callable at any time: a request made before the window exists is
+   applied when it is made, and one made while the game runs after the next
+   presented frame. Until it is first called, RECOMP_D3D_DISPLAY_MODE or the
+   window's own startup rule decides. F11 and Alt+Enter toggle a window with
+   the chosen fullscreen kind, which changes nothing here: only the saved
+   setting does. */
+void recomp_d3d_presenter_set_display_mode(unsigned mode);
 
 /* Observation only: reports which guest texture formats draws actually
    sampled, and which ones a draw asked for but the presenter could not
