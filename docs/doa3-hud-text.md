@@ -29,7 +29,7 @@ this module. It fills a descriptor and calls the text engine:
 | `+0x14` | `u16` x |
 | `+0x16` | `u16` y; the engine advances it on `'\n'` |
 | `+0x18` | `u8` sort key, 2 in the help line |
-| `+0x19` | `u8` alignment: low nibble 0/1/2 is left/centre/right of x, high nibble 0/1/2 is the run's bottom/middle/top at y |
+| `+0x19` | `u8` alignment: low nibble 0/1/2 is left/centre/right of x, high nibble 0/1/2 is the run's bottom/middle/top at y. Japan and Europe align x by the font's own scale (Japan `0x00304634`, Europe `0x00305034` for the default font), not by `+0x0c` |
 | `+0x1b` | `u8` tracking between characters |
 | `+0x1c` | `u8` 0 for direct characters, 1 to convert Shift-JIS first (Japan and Europe also test 2) |
 | `+0x20` | Japan and Europe only: `u32` font index into a four-entry font table; 0, the default font, as the help line leaves it |

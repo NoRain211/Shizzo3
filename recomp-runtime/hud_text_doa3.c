@@ -64,6 +64,9 @@
 
 enum {
     TEXT_DRAW = DOA3(0x00055ad0u, 0x00059970u, 0x00059890u), /* queues the run */
+#ifdef RECOMP_DOA3_JP_BINDINGS
+    FONT_SCALE = DOA3_4134(0x00304634u, 0x00305034u),        /* float: the default font's scale */
+#endif
     GLYPHS = DOA3(0x003017a8u, 0x00309480u, 0x00309e90u),    /* u16 sprite id per character, 0 = none */
     SPRITE_RECORDS = DOA3(0x002fd668u, 0x003049b8u, 0x003053b8u), /* 12 bytes per id: l, t, r, b (u16); slot index */
     SPRITE_SLOTS = DOA3(0x0048f288u, 0x005a75a0u, 0x005a7fe0u),   /* 8 bytes per slot: texture, palette */
@@ -166,8 +169,12 @@ static bool draw(int x, int y, unsigned align, unsigned valign, float scale, uin
     registers = recomp_runtime.registers;
     recomp_fpu_context_save(&fpu);
 #ifdef RECOMP_DOA3_JP_BINDINGS
+    /* This engine aligns a run by its font's own scale, not the descriptor's. */
+    const uint32_t font_scale = u32(FONT_SCALE);
+    set_f32(FONT_SCALE, scale);
     recomp_runtime.registers.esi = descriptor;
     kernel_call_guest(TEXT_DRAW, NULL, 0u);
+    set_u32(FONT_SCALE, font_scale);
 #else
     const uint32_t arguments[1] = {descriptor};
     kernel_call_guest(TEXT_DRAW, arguments, 1u);
