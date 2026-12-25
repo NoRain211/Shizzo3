@@ -60,6 +60,9 @@ bool recomp_pc_settings_save(const std::string &path, const RecompPcValues &save
 /* At start: sets the variable of each setting the launchers do not pass on,
    from its key, unless the variable is already set. */
 void recomp_pc_settings_export(const std::string &path);
+/* The choice the game started with: that of its variable, which wins over the
+   file, else the saved one. */
+int recomp_pc_setting_started(const RecompPcSetting &setting, const RecompPcValue &saved);
 void recomp_pc_settings_set_env(const char *name, const char *value);
 
 #endif

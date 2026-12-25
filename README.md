@@ -97,7 +97,7 @@ port; none of that game's data does. See
 
 Choose **PC SETTINGS** in the game's Options, or **QUICK SETTINGS** in the
 pause menu of a fight or in Sparring's menu. **F4**, or **Start** with
-**Back** held on any controller, opens the same page from anywhere and closes
+**Back** held on any controller, opens the same page from any menu or fight and closes
 it again. The categories are on the left: **A** or right enters one, and
 **B** or **Esc** steps back and then leaves the page. It takes the keyboard,
 the mouse and the controller, and holds the launcher's settings plus some it

@@ -225,12 +225,9 @@ Settings loadSettings(const std::string &path)
     return settings;
 }
 
-bool saveSettings(const std::string &path, const Settings &settings)
+RecompSettingsEntries entriesOf(const Settings &settings)
 {
-    // Keys without a row here, such as the game's own PC Settings page saves, stay as they are.
-    std::string text;
     RecompSettingsEntries entries;
-    if (recomp_settings_read(path, &text)) recomp_settings_parse(text, &entries);
     const auto put = [&](const char *key, const std::string &value) { recomp_settings_put(&entries, key, value); };
     const auto flag = [&](const char *key, bool on) { put(key, on ? "true" : "false"); };
     const auto quoted = [&](const char *key, const std::string &value) { put(key, '"' + value + '"'); };
@@ -248,7 +245,21 @@ bool saveSettings(const std::string &path, const Settings &settings)
     flag("movies", settings.movies);
     flag("check_updates", settings.check_updates);
     quoted("version", settings.version);
-    return recomp_settings_write(path, entries);
+    return entries;
+}
+
+// Writes the rows changed since the launcher opened. The game's own PC Settings page saves this
+// file too, so the other rows, and keys without one here, stay as they are.
+bool saveSettings(const std::string &path, const Settings &settings, const Settings &opened)
+{
+    std::string text;
+    RecompSettingsEntries saved;
+    if (recomp_settings_read(path, &text) && !recomp_settings_parse(text, &saved)) saved.clear();
+    const RecompSettingsEntries now = entriesOf(settings), before = entriesOf(opened);
+    for (std::size_t i = 0; i < now.size(); ++i)
+        if (now[i] != before[i] || recomp_settings_find(saved, now[i].first) == nullptr)
+            recomp_settings_put(&saved, now[i].first, now[i].second);
+    return recomp_settings_write(path, saved);
 }
 
 template <size_t N>
@@ -980,9 +991,35 @@ int main(int argc, char **argv)
     launcher.chooseVersion(settings.version);
     launcher.row = launcher.built() ? kPlayRow : kDiscRow;
     if (settings.check_updates) launcher.startUpdate(true);
+    const auto shown = [&launcher](Settings settings) {
+        settings.height = kHeights[launcher.choice[RESOLUTION]];
+        settings.msaa = kSamples[launcher.choice[MSAA]];
+        settings.volume = kVolumes[launcher.choice[VOLUME]];
+        settings.screen = kScreens[launcher.choice[WIDESCREEN]];
+        settings.display_mode = lower(kDisplayModes[launcher.choice[DISPLAY_MODE]]);
+        if (launcher.choice[WIDESCREEN] == 3) {
+            // The primary screen's own shape when it is wider than 16:9 (at most the
+            // runtime's 4:1), else 21:9 (2560x1080).
+            const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+            settings.screen = mode != nullptr && mode->w * 9 > mode->h * 16
+                ? std::to_string(std::min(mode->w, mode->h * 4)) + ":" + std::to_string(mode->h)
+                : "64:27";
+        }
+        settings.stretch_hud = launcher.choice[HUD] != 0;
+        settings.enhanced_water = launcher.choice[WATER] != 0;
+        settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
+        settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
+        settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
+        settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
+        settings.movies = launcher.choice[MOVIES] != 0;
+        // Play, and the next start, keep the version the row shows; without one the saved name stays.
+        if (!launcher.versions.empty()) settings.version = launcher.chosenName();
+        return settings;
+    };
     // A plain exit keeps an untouched saved ultrawide; play saves what the row shows.
-    const Settings loaded = settings;
     const int shown_screen = launcher.choice[WIDESCREEN];
+    Settings opened = shown(settings);
+    if (shown_screen == 3) opened.screen = settings.screen;
 
     int result = -1;
     int held_dx = 0, held_dy = 0;
@@ -1096,30 +1133,9 @@ int main(int argc, char **argv)
 
     // Settings hold after a plain exit too, so the game plays with them later.
     {
-        settings.height = kHeights[launcher.choice[RESOLUTION]];
-        settings.msaa = kSamples[launcher.choice[MSAA]];
-        settings.volume = kVolumes[launcher.choice[VOLUME]];
-        settings.screen = kScreens[launcher.choice[WIDESCREEN]];
-        settings.display_mode = lower(kDisplayModes[launcher.choice[DISPLAY_MODE]]);
-        if (launcher.choice[WIDESCREEN] == 3) {
-            // The primary screen's own shape when it is wider than 16:9 (at most the
-            // runtime's 4:1), else 21:9 (2560x1080).
-            const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
-            settings.screen = mode != nullptr && mode->w * 9 > mode->h * 16
-                ? std::to_string(std::min(mode->w, mode->h * 4)) + ":" + std::to_string(mode->h)
-                : "64:27";
-        }
-        settings.stretch_hud = launcher.choice[HUD] != 0;
-        settings.enhanced_water = launcher.choice[WATER] != 0;
-        settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
-        settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
-        settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
-        settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
-        settings.movies = launcher.choice[MOVIES] != 0;
-        // Play, and the next start, keep the version the row shows; without one the saved name stays.
-        if (!launcher.versions.empty()) settings.version = launcher.chosenName();
-        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
-        if (!saveSettings(settings_path, settings)) {
+        settings = shown(settings);
+        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = opened.screen;
+        if (!saveSettings(settings_path, settings, opened)) {
             std::fprintf(stderr, "launcher: cannot write %s\n", settings_path.c_str());
             if (result == 0) result = 1;
         }

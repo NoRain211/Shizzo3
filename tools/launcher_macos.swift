@@ -68,6 +68,21 @@ if let data = try? Data(contentsOf: settingsURL),
    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
     settings = json
 }
+// Writes the rows changed since the launcher opened. The game's own PC Settings page saves this file
+// too, so the other rows, and keys without one here, such as game_source, stay as they are.
+func saveSettings(_ chosen: [String: Any], opened: [String: Any]) throws {
+    var saved = settings
+    if let data = try? Data(contentsOf: settingsURL),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        saved = json
+    }
+    for (key, value) in chosen where saved[key] == nil || "\(value)" != opened[key].map({ "\($0)" }) {
+        saved[key] = value
+    }
+    try FileManager.default.createDirectory(
+        at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONSerialization.data(withJSONObject: saved, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL)
+}
 func intSetting(_ key: String, _ fallback: Int) -> Int {
     (settings[key] as? NSNumber)?.intValue ?? fallback
 }
@@ -721,8 +736,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           backing: .buffered, defer: false)
     let view = LauncherView(frame: NSRect(x: 0, y: 0, width: 960, height: 540))
     var launched = false
+    var opened: [String: Any] = [:] // the rows as the launcher first showed them
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        opened = kept
         view.onPlay = { [unowned self] in self.play() }
         window.title = "Dead or Alive 3"
         // The Dock icon, when private/launcher-icon.png is present (fan art, so it stays untracked).
@@ -744,13 +761,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func play() {
         do {
-            try FileManager.default.createDirectory(
-                at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Keys this launcher has no row for, such as game_source, stay as saved.
-            settings.merge(view.chosen) { $1 }
-            let data = try JSONSerialization.data(
-                withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: settingsURL)
+            try saveSettings(view.chosen, opened: opened)
         } catch {
             NSAlert(error: error).runModal()
             return
@@ -762,12 +773,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
         guard !launched else { return }
-        // A quit keeps an untouched saved ultrawide; play saves what the row shows.
+        try? saveSettings(kept, opened: opened)
+    }
+
+    // A quit keeps an untouched saved ultrawide; play saves what the row shows.
+    var kept: [String: Any] {
         var kept = view.chosen
-        if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3 { kept["screen"] = settings["screen"] }
-        settings.merge(kept) { $1 }
-        try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]).write(to: settingsURL)
+        if view.screen.index == 3, screens.firstIndex(of: screenSetting()) == nil { kept["screen"] = screenSetting() }
+        return kept
     }
 
     // An install replaces the tools unattended, so closing or quitting waits for it; a build asks to be stopped.

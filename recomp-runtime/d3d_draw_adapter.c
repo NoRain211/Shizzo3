@@ -2638,6 +2638,8 @@ static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
     if ((!draw->stage1_alpha && !beach) ||
         !read_transform(device, D3D_TRANSFORM_WORLD, draw->water.world) ||
         !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
+    /* The waves bend the scene by their tilt in the camera's axes. */
+    multiply_transform(draw->water.world, view, draw->reflection_world_view);
     /* The sun is the stage's first directional light when it shines from above. */
     for (uint32_t light = *recomp_memory_u32(device + DOA3_DEVICE_LIGHTS); light;) {
         const float *l = (const float *)(const void *)guest_span(light, 0x90u);

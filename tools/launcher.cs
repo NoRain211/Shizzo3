@@ -94,14 +94,17 @@ static class Game
         return installs.FirstOrDefault(i => i.Name == remembered) ?? installs.LastOrDefault();
     }
 
-    public static void SaveSettings(Dictionary<string, object> settings)
+    // Writes the rows changed since the launcher showed them, and returns the file's settings. The game's
+    // own PC Settings page saves this file too, so the other rows, and keys without one here, stay as they are.
+    public static Dictionary<string, object> SaveSettings(Dictionary<string, object> settings, Dictionary<string, object> shown)
     {
         Directory.CreateDirectory(Path.Combine(Root, "private"));
-        // Keys without a row here, such as the game's own PC Settings page saves, stay as they are.
         var merged = LoadSettings();
-        foreach (var setting in settings) merged[setting.Key] = setting.Value;
+        foreach (var setting in settings)
+            if (!merged.ContainsKey(setting.Key) || !Equals(setting.Value, shown[setting.Key])) merged[setting.Key] = setting.Value;
         // UTF-8 without a byte order mark keeps a non-ASCII disc path intact.
         File.WriteAllText(Private("launcher.json"), new JavaScriptSerializer().Serialize(merged));
+        return merged;
     }
 
     public static int Int(Dictionary<string, object> s, string key, int fallback)
@@ -581,6 +584,7 @@ partial class LauncherForm : Form
         animTimer.Tick += delegate { AnimTick(); };
         // Buttons already down at start (the press that opened the launcher) wait for a release.
         try { padHeld = Pad.Buttons(); padTimer.Start(); } catch (DllNotFoundException) { }
+        shown = Kept();
         if (disc != null && DiscPath(disc) != null) UseDisc(disc);
     }
 
@@ -922,7 +926,7 @@ partial class LauncherForm : Form
             MessageBox.Show("Install Python 3.12 or newer from https://www.python.org/downloads/windows/ and add it to PATH, then build again.", "DOA3 launcher");
             return;
         }
-        Game.SaveSettings(Settings());
+        Save(Settings());
         var command = new List<string> { Quote(python[0]) }; // the bundled python.exe path may hold spaces
         command.AddRange(python.Skip(1));
         command.Add("-u");
@@ -994,9 +998,23 @@ partial class LauncherForm : Form
     // the saved ultrawide shape; play sizes it to the current screen.
     void KeepSettings()
     {
+        try { Save(Kept()); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    Dictionary<string, object> Kept()
+    {
         var kept = Settings();
         if (screen.Index == 3 && savedShape != null) kept["screen"] = savedShape;
-        try { Game.SaveSettings(kept); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return kept;
+    }
+
+    Dictionary<string, object> shown; // the rows at the last save, or when the launcher opened
+
+    public Dictionary<string, object> Save(Dictionary<string, object> settings)
+    {
+        var saved = Game.SaveSettings(settings, shown);
+        shown = settings;
+        return saved;
     }
 
     static int Clamp(int value, int max) { return Math.Min(Math.Max(value, 0), max); }
@@ -1311,8 +1329,7 @@ static class Program
             var form = new LauncherForm(args.Length > 0 ? args[0] : null);
             Application.Run(form);
             if (form.Tag as string != "play") return;
-            Dictionary<string, object> settings = form.Settings();
-            Game.SaveSettings(settings);
+            Dictionary<string, object> settings = form.Save(form.Settings());
 #endif
             string error = Game.Play(settings);
             if (error != null) MessageBox.Show(error, "Dead or Alive 3");

@@ -8,6 +8,7 @@
 #include "atomic_file.h"
 
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -21,39 +22,80 @@ struct Parser {
     {
         while (at < text.size() && std::isspace(static_cast<unsigned char>(text[at]))) ++at;
     }
+    bool take(char c)
+    {
+        if (at >= text.size() || text[at] != c) return false;
+        ++at;
+        return true;
+    }
+    bool digits()
+    {
+        const std::size_t start = at;
+        while (at < text.size() && std::isdigit(static_cast<unsigned char>(text[at]))) ++at;
+        return at > start;
+    }
     bool string(std::string *out)
     {
-        if (at >= text.size() || text[at] != '"') return false;
-        const std::size_t start = at++;
-        while (at < text.size() && text[at] != '"') at += text[at] == '\\' ? 2u : 1u;
-        if (at >= text.size()) return false;
-        ++at;
+        const std::size_t start = at;
+        if (!take('"')) return false;
+        while (!take('"')) {
+            if (at >= text.size() || static_cast<unsigned char>(text[at]) < 0x20u) return false;
+            if (text[at++] != '\\') continue;
+            if (take('u')) {
+                for (int i = 0; i < 4; ++i, ++at)
+                    if (at >= text.size() || !std::isxdigit(static_cast<unsigned char>(text[at]))) return false;
+            } else if (at >= text.size() || std::string("\"\\/bfnrt").find(text[at++]) == std::string::npos) return false;
+        }
         if (out != nullptr) *out = text.substr(start, at - start);
         return true;
     }
-    /* A value's source text: a string, a nested object or array, or a scalar. */
-    bool value(std::string *out)
+    bool number()
+    {
+        take('-');
+        if (!take('0') && !digits()) return false;
+        if (take('.') && !digits()) return false;
+        if (!take('e') && !take('E')) return true;
+        if (!take('+')) take('-');
+        return digits();
+    }
+    bool nested(char close, int depth)
+    {
+        ++at;
+        space();
+        if (take(close)) return true;
+        do {
+            space();
+            if (close == '}') {
+                if (!string(nullptr)) return false;
+                space();
+                if (!take(':')) return false;
+                space();
+            }
+            if (!value(nullptr, depth + 1)) return false;
+            space();
+        } while (take(','));
+        return take(close);
+    }
+    /* A value's source text. */
+    bool value(std::string *out, int depth = 0)
     {
         const std::size_t start = at;
-        if (at < text.size() && text[at] == '"') return string(out);
-        int depth = 0;
-        while (at < text.size()) {
-            const char c = text[at];
-            if (c == '"') {
-                if (!string(nullptr)) return false;
-                continue;
-            }
-            if (c == '{' || c == '[') ++depth;
-            else if (c == '}' || c == ']') {
-                if (depth == 0) break;
-                --depth;
-            } else if (c == ',' && depth == 0) break;
-            ++at;
+        if (at >= text.size() || depth > 32) return false;
+        bool ok = false;
+        if (text[at] == '"') ok = string(nullptr);
+        else if (text[at] == '{') ok = nested('}', depth);
+        else if (text[at] == '[') ok = nested(']', depth);
+        else {
+            for (const char *word : {"true", "false", "null"})
+                if (text.compare(at, std::strlen(word), word) == 0) {
+                    at += std::strlen(word);
+                    ok = true;
+                    break;
+                }
+            ok = ok || number();
         }
-        std::size_t end = at;
-        while (end > start && std::isspace(static_cast<unsigned char>(text[end - 1u]))) --end;
-        *out = text.substr(start, end - start);
-        return end > start;
+        if (ok && out != nullptr) *out = text.substr(start, at - start);
+        return ok;
     }
     /* The object's closing brace, with nothing after it. */
     bool end()
@@ -79,12 +121,17 @@ bool recomp_settings_read(const std::string &path, std::string *out)
 
 bool recomp_settings_parse(const std::string &text, RecompSettingsEntries *entries)
 {
+    RecompSettingsEntries parsed;
     Parser p{text};
     p.space();
     if (p.at >= text.size() || text[p.at] != '{') return false;
     ++p.at;
     p.space();
-    if (p.at < text.size() && text[p.at] == '}') return p.end();
+    if (p.at < text.size() && text[p.at] == '}') {
+        if (!p.end()) return false;
+        *entries = std::move(parsed);
+        return true;
+    }
     for (;;) {
         std::string key, value;
         p.space();
@@ -94,13 +141,15 @@ bool recomp_settings_parse(const std::string &text, RecompSettingsEntries *entri
         ++p.at;
         p.space();
         if (!p.value(&value)) return false;
-        entries->emplace_back(key.substr(1u, key.size() - 2u), value);
+        parsed.emplace_back(key.substr(1u, key.size() - 2u), value);
         p.space();
         if (p.at < text.size() && text[p.at] == ',') {
             ++p.at;
             continue;
         }
-        return p.end();
+        if (!p.end()) return false;
+        *entries = std::move(parsed);
+        return true;
     }
 }
 

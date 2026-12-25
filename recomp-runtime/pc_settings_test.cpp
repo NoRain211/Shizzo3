@@ -34,6 +34,15 @@ std::string read(const std::string &path)
     return s.str();
 }
 
+void unset(const char *name)
+{
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
+
 int row(const char *key)
 {
     for (std::size_t i = 0u; i < recomp_pc_setting_count; ++i)
@@ -101,7 +110,8 @@ int main()
 
     // A launcher's file keeps every key the player did not change, known or not.
     write(path, "{\"height\":2160,\"volume\":60,\"screen\":\"2560:1080\",\"game_source\":\"D:\\\\Games\\\\doa3.iso\","
-        "\"version\":\"Japan 3.1\",\"stretch_hud\":true,\"window\":{\"x\":1,\"y\":[2,3]},\"empty\":null}");
+        "\"version\":\"Japan 3.1\",\"stretch_hud\":true,\"window\":{\"x\":1,\"y\":[2,3]},\"empty\":null,"
+        "\"other\":[ { } , [ ], -0.5e+3, \"\\u00e9\\n\", false ]}");
     expect("launcher file", recomp_pc_settings_load(path, &before));
     expect("read", at(before, "height") == 4 && at(before, "volume") == -1 && before[row("volume")].other == "60" &&
         at(before, "screen") == 3);
@@ -113,7 +123,8 @@ int main()
     expect("changed", saved(path, "comboDamage") == "false");
     expect("kept", saved(path, "msaa") == "4" && saved(path, "volume") == "60" && saved(path, "screen") == "\"2560:1080\"" &&
         saved(path, "game_source") == "\"D:\\\\Games\\\\doa3.iso\"" && saved(path, "version") == "\"Japan 3.1\"" &&
-        saved(path, "stretch_hud") == "true" && saved(path, "window") == "{\"x\":1,\"y\":[2,3]}" && saved(path, "empty") == "null");
+        saved(path, "stretch_hud") == "true" && saved(path, "window") == "{\"x\":1,\"y\":[2,3]}" && saved(path, "empty") == "null" &&
+        saved(path, "other") == "[ { } , [ ], -0.5e+3, \"\\u00e9\\n\", false ]");
     expect("no temporary file", std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()) == 1);
 
     // Ultrawide saves this monitor's shape; an old file's widescreen flag still reads.
@@ -126,7 +137,9 @@ int main()
     expect("ultrawide", saved(path, "screen") == "\"3440:1440\"");
 
     // A file that is not JSON is left alone.
-    for (const char *broken : {"", "{\"height\": 1080", "not json", "[1]", "{\"height\":1080,}", "{\"a\":1} {\"b\":2}"}) {
+    for (const char *broken : {"", "{\"height\": 1080", "not json", "[1]", "{\"height\":1080,}", "{\"a\":1} {\"b\":2}",
+        "{\"height\":oops}", "{\"height\":01}", "{\"height\":1.}", "{\"height\":-}", "{\"height\":1e}", "{\"a\":[1,]}",
+        "{\"a\":[1}}", "{\"a\":{\"b\"}}", "{\"a\":\"\\q\"}", "{\"a\":\"\\u12g4\"}", "{\"a\":\"\n\"}"}) {
         write(path, broken);
         expect("malformed load", !recomp_pc_settings_load(path, &before) && at(before, "volume") == 4);
         after = before;
@@ -136,10 +149,16 @@ int main()
 
     // At start the runner passes on what the launchers do not, unless the variable is set.
     write(path, "{\"height\":1080,\"comboDamage\":false,\"rememberPicks\":\"yes\",\"sharpen\":\"low\",\"lifeBarCustom\":\"12ab34\"}");
+    for (const char *name : {"RECOMP_D3D_SHARPEN", "RECOMP_LIFE_BAR_CUSTOM", "RECOMP_D3D_SCALE", "RECOMP_REMEMBER_PICKS",
+        "RECOMP_KEYBOARD_PORT"}) unset(name);
     recomp_pc_settings_set_env("RECOMP_COMBO_DAMAGE", "1");
     recomp_pc_settings_export(path);
     expect("export", env("RECOMP_D3D_SHARPEN") == "0.3" && env("RECOMP_LIFE_BAR_CUSTOM") == "12ab34");
     expect("variable wins", env("RECOMP_COMBO_DAMAGE") == "1");
+    recomp_pc_settings_load(path, &before);
+    const auto started = [&](const char *key) { return recomp_pc_setting_started(recomp_pc_settings[row(key)], before[row(key)]); };
+    expect("started with", started("comboDamage") == 1 && at(before, "comboDamage") == 0 && started("sharpen") == 1 &&
+        started("height") == 2);
     expect("launchers' own, unknown and missing ones stay", env("RECOMP_D3D_SCALE") == "(unset)" &&
         env("RECOMP_REMEMBER_PICKS") == "(unset)" && env("RECOMP_KEYBOARD_PORT") == "(unset)");
 

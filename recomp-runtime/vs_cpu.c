@@ -198,7 +198,7 @@ void recomp_vs_cpu_versus(RecompFunction original)
         original();
         return;
     }
-    const bool versus = fighting && byte_at(PLAYERS) == 0u;
+    const bool versus = fighting && byte_at(BATTLE_MODE) == GAME_VERSUS && byte_at(PLAYERS) == 0u;
     if (versus) set_byte(PLAYERS, 1u);
     original();
     if (versus && byte_at(PLAYERS) == 1u) set_byte(PLAYERS, 0u);

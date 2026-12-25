@@ -149,12 +149,12 @@ int main(void)
     recomp_vs_cpu_start(start);
     expect("start picks", start_pick == 5u && start_costume == 1u && *b(PICKS + 5u) == 5u && seen_players == 1u);
 
-    /* A demo fight after QUIT keeps its own fighters. */
+    /* A demo fight after QUIT keeps its own fighters and player count. */
     *b(BATTLE_MODE) = 0u;
-    *b(PLAYERS) = 4u;
+    *b(PLAYERS) = 0u;
     *b(FIGHTER + 0x68u) = 2u;
     recomp_vs_cpu_start(start);
-    expect("demo picks", start_pick == 2u && seen_players == 4u);
+    expect("demo picks", start_pick == 2u && seen_players == 0u);
     *b(BATTLE_MODE) = 4u;
     *b(PLAYERS) = 0u;
 

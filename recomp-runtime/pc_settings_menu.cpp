@@ -71,6 +71,7 @@ struct {
     unsigned sinceNative = 0u;   // presents since the game's own drawing last held the page
     std::uint32_t sound = 0u;    // for the next native frame, which runs in the game
     bool usable = true; // launcher.json could be read
+    bool saveFailed = false;
     std::string message;
     RecompPcValues saved, values;
     std::vector<int> running;  // the choice each setting has in the running game
@@ -230,10 +231,12 @@ void showPage(int step)
 void openPage(bool options, bool paused)
 {
     menu.usable = recomp_pc_settings_load(File, &menu.saved);
+    menu.saveFailed = false;
     menu.values = menu.saved;
     // The first visit finds what the game started with; later ones keep what it runs with.
     if (menu.running.empty())
-        for (const RecompPcValue &value : menu.saved) menu.running.push_back(value.choice);
+        for (std::size_t i = 0u; i < recomp_pc_setting_count; ++i)
+            menu.running.push_back(recomp_pc_setting_started(recomp_pc_settings[i], menu.saved[i]));
     menu.message = menu.usable ? "" : "PRIVATE/LAUNCHER.JSON IS NOT VALID. NOTHING IS SAVED.";
     menu.open = true;
     menu.options = options;
@@ -265,12 +268,12 @@ void closePage()
     }
 }
 
-// Saves and closes; a save that failed keeps the page up once, to say so.
+// Saves and closes; a save that failed keeps the page up once, to say so. Leaving again tries once more.
 void leavePage()
 {
-    if (menu.usable && !save()) {
-        menu.usable = false;
-        menu.message = "COULD NOT SAVE PRIVATE/LAUNCHER.JSON.";
+    if (menu.usable && !save() && !menu.saveFailed) {
+        menu.saveFailed = true;
+        menu.message = "COULD NOT SAVE. LEAVE AGAIN TO RETRY AND CLOSE.";
         return;
     }
     closePage();
@@ -468,19 +471,20 @@ void openFromMenu(bool options)
 }
 
 /* The game acts on Back at once (it resets training and skips cutscenes), so
-   it gets a press BackWindow samples late, and not at all when Start turns it
-   into the page's combination. */
+   it gets a press BackWindow samples late, or at the next press, and not at
+   all when Start turns it into the page's combination. */
 void waitBack(std::uint32_t port, RecompInputGamepad *pad, bool combination)
 {
     constexpr unsigned BackWindow = 12u;
     const bool back = (pad->buttons & Back) != 0u;
-    if (back && !menu.backHeld[port]) menu.backWait[port] = BackWindow;
-    menu.backHeld[port] = back;
     unsigned &wait = menu.backWait[port];
+    const bool pressed = back && !menu.backHeld[port], earlier = pressed && wait != 0u;
+    if (pressed) wait = BackWindow;
+    menu.backHeld[port] = back;
     if (wait == 0u) return;
     pad->buttons &= static_cast<std::uint16_t>(~Back);
     if (combination) wait = 0u;
-    else if (--wait == 0u) pad->buttons |= Back;
+    else if (--wait == 0u || earlier) pad->buttons |= Back;
 }
 
 } // namespace

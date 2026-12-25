@@ -182,6 +182,14 @@ void recomp_pc_settings_set_env(const char *name, const char *value)
 #endif
 }
 
+int recomp_pc_setting_started(const RecompPcSetting &setting, const RecompPcValue &saved)
+{
+    const char *value = setting.env != nullptr ? std::getenv(setting.env) : nullptr;
+    for (int i = 0; value != nullptr && i < setting.count; ++i)
+        if (setting.choices[i].env != nullptr && std::string(value) == setting.choices[i].env) return i;
+    return saved.choice;
+}
+
 void recomp_pc_settings_export(const std::string &path)
 {
     RecompSettingsEntries entries;
