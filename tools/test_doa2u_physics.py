@@ -50,6 +50,7 @@ class Source:
     def __init__(self):
         self.table = []
         self.data = b""
+        self.drawn = []  # (bone, object) pairs the costume draws
 
     def add(self, data):
         offset = TABLE + len(self.data)
@@ -85,13 +86,14 @@ class Source:
         return self.add(struct.pack("<H2B4f3H2x", name, mode, bone, 1.0, 2.0, 3.0, 0.0, *angles))
 
     def sheet(self, columns, rows, name=0, drawn=1, ring=0, flags=0,
-              references=None):
+              references=None, nodes=None):
         record = bytearray(0x5C)
         record[:8] = bytes((ring, 1, STILL, drawn, name, columns, rows, 0xFF))
         struct.pack_into("<I", record, 8, flags)
         roots = self.add(b"".join(struct.pack("<4f", c, 0.0, 0.0, 1.0) for c in range(columns)))
         references = references or [0] * (columns * rows)
         struct.pack_into("<2I", record, 0x40, roots, self.words(*references))
+        struct.pack_into("<I", record, 0x58, self.nodes(nodes) if nodes else 0)
         return self.add(bytes(record))
 
     def chain(self, references, targets=((12,),)):
@@ -106,7 +108,11 @@ class Source:
         table = b"".join(struct.pack("<b3xI", *entry) for entry in self.table)
         table += struct.pack("<b3xI", -1, 0)
         section = table.ljust(TABLE, b"\0") + self.data
-        return struct.pack("<6I", 0x20, 20, 24, *[24 + len(section)] * 2, 0) + section
+        lists = struct.pack("<4I", 16, 1, 0, 0)
+        lists += b"".join(bytes((1, *pair)) for pair in self.drawn) + b"\0"
+        lists += bytes(-len(lists) % 4)
+        end = 20 + len(lists)
+        return struct.pack("<5I", 0x20, 20, end, *[end + len(section)] * 2) + lists + section
 
 
 class PhysicsCase(unittest.TestCase):
@@ -128,7 +134,7 @@ class PhysicsCase(unittest.TestCase):
 class TableTest(unittest.TestCase):
     def test_section_offsets_must_ascend_inside_the_file(self):
         cat = bytearray(Source().cat())
-        self.assertEqual(physics.section_offsets(bytes(cat))[:2], (20, 24))
+        self.assertEqual(physics.section_offsets(bytes(cat))[:2], (20, 40))
         for bad in (22, 0xFFFF):
             struct.pack_into("<I", cat, 12, bad)
             with self.assertRaises(physics.PhysicsError):
@@ -247,24 +253,39 @@ class SheetTest(PhysicsCase):
         self.assertEqual((tuple(section[at:at + 8]), dropped), ((0, 1, 1, 1, 5, 2, 2, 0xFF), []))
         self.assertEqual(self.references(section, at, 4), (64, 0, 96, 0xFFFFFFFF))
 
+    def written(self, section, at):
+        """``(column, node, vertex)`` as DOA3 (0x3fa50) reads them: a cell whose
+        list of vertices is empty would stop it there."""
+        nodes, words = u32(section, at + 0x58), u32(section, at + 0x44)
+        found = []
+        for cell in range(section[at + 5] * section[at + 6]):
+            while (node := floats(section, nodes, 3))[0] != 999.0:
+                word = u32(section, words)
+                self.assertEqual(word & 1, 0)
+                found.append((cell // section[at + 6], node, word // 32))
+                nodes, words = nodes + 16, words + 4
+            nodes += 16
+        return found
+
     def test_a_wide_ring_becomes_strips_that_write_each_vertex_once(self):
-        self.source.entry(2, self.source.sheet(20, 1, name=1, flags=6,
-                                               references=range(0, 640, 32)))
-        section, entries, _ = self.build()
-        self.assertEqual([kind for kind, _ in entries], [2, 2])
-        written = []
-        for _, at in entries:
-            columns = section[at + 5]
-            self.assertLessEqual(columns, physics.GRID_COLUMNS)
-            # An open strip, without the slit of the whole ring.
-            self.assertEqual((section[at], u32(section, at + 8)), (1, 4))
-            roots = u32(section, at + 0x40)
-            for column, word in enumerate(self.references(section, at, columns)):
-                if word != 0xFFFFFFFF:
-                    written.append(word)
+        for nodes in (None, [[(0.0, 0.5, 0.0)]] * 20):
+            self.source = Source()
+            self.source.entry(2, self.source.sheet(20, 1, name=1, flags=0x86 if nodes else 6,
+                                                   references=range(0, 640, 32), nodes=nodes))
+            section, entries, _ = self.build()
+            self.assertEqual([kind for kind, _ in entries], [2, 2])
+            vertices = []
+            for _, at in entries:
+                self.assertLessEqual(section[at + 5], physics.GRID_COLUMNS)
+                # An open strip, without the slit of the whole ring.
+                self.assertEqual((section[at], u32(section, at + 8)), (1, 0x84))
+                roots = u32(section, at + 0x40)
+                for column, node, vertex in self.written(section, at):
+                    vertices.append(vertex)
+                    self.assertEqual(node, nodes[0][0] if nodes else (0.0, 0.0, 0.0))
                     # Vertex n of object 1 went to 400 - n, and hangs at x = n.
-                    self.assertEqual(floats(section, roots + 16 * column, 1)[0], 400 - word // 32)
-        self.assertEqual(sorted(written), [32 * v for v in range(381, 401)])
+                    self.assertEqual(floats(section, roots + 16 * column, 1)[0], 400 - vertex)
+            self.assertEqual(sorted(vertices), list(range(381, 401)))
 
     def test_the_matrix_pool_drops_the_least_visible(self):
         for drawn in (1, 0, 1):
@@ -305,17 +326,26 @@ class OtherKindsTest(PhysicsCase):
         _, entries, dropped = self.build()
         self.assertEqual((entries, len(dropped)), ([], 1))
 
-    def test_points(self):
+    def points(self, bone):
         rows = self.source.add(struct.pack("<8f", 1.0, 2.0, 3.0, 0.5, *[999.0] * 4))
         record = bytearray(0x34)
-        record[0] = LIMB
+        record[0] = bone
         struct.pack_into("<I", record, 0x1C, rows)
         struct.pack_into("<I", record, 0x24, self.source.words(32))
         self.source.entry(5, self.source.add(bytes(record)))
-        section, [(_, at)], _ = self.build()
+        return self.build()
+
+    def test_points(self):
+        section, [(_, at)], _ = self.points(LIMB)
         self.assertEqual((section[at], u16(section, at + 2)), (6, 5))
         self.assertNear(floats(section, u32(section, at + 0x1C), 4), (3.0, 2.5, -1.0, 0.5))
         self.assertEqual(u32(section, u32(section, at + 0x24)), 0)
+
+    def test_points_follow_the_bone_that_draws_their_object(self):
+        self.source.drawn = [(LIMB, 0)]
+        section, [(_, at)], _ = self.points(STILL)
+        self.assertEqual(section[at], 6)
+        self.assertNear(floats(section, u32(section, at + 0x1C), 3), (3.0, 2.5, -1.0))
 
     def test_an_emitter(self):
         record = bytearray(0x34)
@@ -330,7 +360,8 @@ class OtherKindsTest(PhysicsCase):
         words = self.source.words(32, 0 | 1, 64, 0xFFFFFFFF)
         self.source.entry(-6, self.source.add(struct.pack("<3H2xI", 0xFFFF, 0, 1, words)))
         section, [(_, at)], _ = self.build()
-        self.assertEqual(struct.unpack_from("<3H", section, at), (1, 5, 6))
+        # An odd tag would copy on one stage only.
+        self.assertEqual(struct.unpack_from("<3H", section, at), (2, 5, 6))
         self.assertEqual(struct.unpack_from("<4I", section, u32(section, at + 8)),
                          (0, 400 * 32 | 1, 398 * 32, 0xFFFFFFFF))
 
