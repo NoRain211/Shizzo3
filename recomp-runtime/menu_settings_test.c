@@ -71,6 +71,10 @@ static void begin_original(void)
     *w(PAUSE_LIST) = LIST;
     *b(PAUSE_COUNT) = 4u;
 }
+/* The menu draws from its frame, whatever row that frame was shown. */
+static uint8_t drawn_row;
+static void drawn(void) { original(); drawn_row = seen_row; }
+static void prompt_original(void) { recomp_runtime.registers.esp -= 4u; recomp_menu_settings_pause_draw(drawn); original(); }
 static uint32_t sparring_next;
 static void sparring_original(void) { original(); *w(SPARRING_ROW) = sparring_next; }
 
@@ -166,7 +170,8 @@ int main(void)
         expect("pause opens on its row", originals == 1u && seen_row == row && opened == (row == 3u ? 2 : 0));
     }
     *b(PAUSE) = 1u; /* QUIT's yes or no */
-    run(recomp_menu_settings_pause_frame, original);
+    run(recomp_menu_settings_pause_frame, prompt_original);
+    expect("quit's prompt drawn", drawn_row == 4u);
     expect("quit's prompt", seen_row == DOA3(3u, 4u, 4u) && *b(PAUSE_ROW) == 4u && opened == 0);
     *b(PAUSE) = 0u;
 

@@ -34,6 +34,7 @@ enum {
     SCREEN_WIDTH = DOA3(0x0047e778u, 0x00596a88u, 0x005974c8u), SCREEN_HEIGHT = DOA3(0x0048a3a0u, 0x005a26d0u, 0x005a3110u),
     INFORMATION_BAR = DOA3(0x000cace0u, 0x000d2ab0u, 0x000d2a90u),
     HELP_TEXT = DOA3(0x00491ae0u, 0x005a882cu, 0x005a926cu),
+    HELP_SHOWN = DOA3(0x00491af0u, 0x00c59444u, 0x00c144bcu),     /* 0 none of it, 0xffff all */
 
     /* Options. */
     OPTIONS_PAGE = DOA3(0x0085d090u, 0x009b3a10u, 0x0096ea70u), OPTIONS_ROW = OPTIONS_PAGE + 2u,
@@ -419,7 +420,10 @@ void recomp_menu_settings_install(bool rows, void (*open)(bool options))
 
 void recomp_menu_settings_help(RecompFunction original)
 {
-    if (help_override != 0u) set_u32(HELP_TEXT, help_override);
+    if (help_override != 0u) {
+        set_u32(HELP_TEXT, help_override);
+        if (u32(HELP_SHOWN) == 0u) set_u32(HELP_SHOWN, 0xffffu); /* Exercise has no line for a tenth row */
+    }
     help_override = 0u;
     original();
 }
@@ -549,17 +553,20 @@ void recomp_menu_settings_pause_draw(RecompFunction original)
         original();
         return;
     }
-    const uint32_t pad = kernel_arg(1u) & 3u, row = u8(PAUSE_ROW);
+    const uint32_t pad = kernel_arg(1u) & 3u, row = pause_on_quit ? PAUSE_ROWS : u8(PAUSE_ROW);
     const bool list = u8(PAUSE_STATE) != 1u;
     const uint32_t quit_help = u16(PAUSE_HELP + 2u * PAUSE_QUIT), first_help = u16(PAUSE_HELP);
-    if (row == PAUSE_QUIT && !pause_on_quit) help_override = quick_help;
+    if (row == PAUSE_QUIT) help_override = quick_help;
     if (row == PAUSE_ROWS) set_u16(PAUSE_HELP, (uint16_t)quit_help); /* it looks the row up modulo 4 */
 
 #ifndef RECOMP_DOA3_JP_BINDINGS
     const uint32_t position = u32(QUIT_LABEL + 4u);
     const Loan label = lend(QUIT_ID, QUICK_TOP + CAP_TOP, quick_width, LETTER_ROWS + 1, letters_slot);
     set_u32(QUIT_LABEL + 4u, (position & ~0xfffu) | (uint32_t)(360 - quick_width / 2));
+    set_u8(PAUSE_ROW, (uint8_t)row);
     original();
+    if (pause_on_quit) set_u8(PAUSE_ROW, PAUSE_QUIT);
+    set_u32(DRAW_OFFSET, 0u); /* the yes or no leaves its own */
     give_back(&label);
     set_u32(QUIT_LABEL + 4u, position + (0x1au << 12));
     set_f32(DRAW_BRIGHTNESS, row == PAUSE_ROWS ? 1.0f : 0.5f);
@@ -572,6 +579,7 @@ void recomp_menu_settings_pause_draw(RecompFunction original)
     set_u32(label, quick_label);
     original();
     set_u32(label, quit);
+    set_u32(DRAW_OFFSET, 0u); /* the yes or no leaves its own */
     /* The descriptor as the menu fills it for a label: hud_text_doa3.c has its fields. */
     memset(recomp_memory(scratch, 0x24u), 0, 0x24u);
     set_u32(scratch, quit);
