@@ -10,9 +10,8 @@ the converters do:
 `tools/doa2u_costume.py` converts the model and calls both. Addresses are from
 the retail executables: `DOA2.xbe` for DOA2U and the USA `default.xbe` for DOA3.
 
-**Status.** The converted data was checked offline (see
-[How this was checked](#how-this-was-checked)). Nothing here says how it looks
-in a fight; that needs a run of the game.
+**Status.** The converted data was checked offline, and the costumes with cloth
+were looked at in a fight (see [How this was checked](#how-this-was-checked)).
 
 ## Where the data is
 
@@ -59,8 +58,13 @@ four more:
 - 4 entries with variants for each fighter, with up to 3 variants each.
 
 A vertex reference is a byte offset into the object's 32-byte vertices. In most
-lists bit 0 means that another reference follows for the same node, and
-`0xffffffff` means none.
+lists bit 0 means that another reference follows for the same node.
+
+`0xffffffff` stands for no reference, but both games stop there: DOA3 (`0x3ec50`,
+`0x3f890`, `0x3fa50`) does not step over it, so every later node or cell of the
+record finds it again and moves nothing. No retail record of kind 1, 2 or 5 in
+either game has one. A cell that moves nothing gets an empty list of nodes, which
+takes no reference at all.
 
 ### Strand (kind 1)
 
@@ -124,6 +128,27 @@ Only DOA2U has `0x100`: nodes in the axes of the cloth, which turn with it.
 The record at `+0x54` names joints. DOA2U numbers four of them differently (18,
 22, `0x20`, `0x21` are DOA3's 17, 18, 15, 16), and DOA3 only bends along Z.
 
+### Points (kind 5)
+
+Both games use the same offsets: `+0x00` u8 bone, `+0x02` u16 object, `+0x04` six
+floats, `+0x1c` rest places, `+0x20` nodes, `+0x24` vertex references, `+0x28`
+normal chain, `+0x2c` how far each point may go.
+
+The game takes a rest place through the bone's matrix, swings it, takes it back
+through the same matrix and writes the vertex (DOA3 `0x42a90`, `0x3ec50`). The
+rest place is therefore the vertex as modelled, in the axes of the bone that
+*draws* the object. DOA2U's trouser records often name another bone: the hip for
+an object on the thigh, the thigh for one on the shin. That is harmless there,
+because all of DOA2U's limb bones share the hip's axes. In DOA3 they do not.
+
+### Vertex copy (kind -6)
+
+A u16 tag, the object copied from, the object copied to, and at `+0x08` a list:
+a source vertex, then its targets. DOA2U (`0x4e390`) copies when the tag is
+`0xffff` or even; every stock record has `0xffff`. DOA3 (`0x3ef90`) copies for an
+even tag always, but for an odd one, which all its own records have, only on
+stage `0x3f`. Tag 0 is never copied.
+
 ### Colliders
 
 Rows of 28 bytes: bone, shape, six floats; shape `0xff` ends them. Shapes 0 to 7
@@ -146,7 +171,9 @@ returns the section. The base costume's own records are not used.
   strand draws one for each link.
 - Attachment nodes past the second become strands that only draw.
 - A sheet wider than 16 columns becomes overlapping open strips. Each vertex is
-  written by one strip only.
+  written by one strip only; the cells that a strip only simulates have no nodes.
+- Kind 5 records get the bone that draws their object.
+- Vertex copies get the tag 2, so that they always run.
 
 When something does not fit, records that draw nothing of their own go first,
 then those with the fewest vertices.
@@ -159,6 +186,8 @@ then those with the fewest vertices.
   bends that are not along Z.
 - A strand or sheet edge that follows a vertex stays where the vertex was
   modelled. It needs `xpr`; without it such a strand is dropped.
+- A slit in a sheet wider than 16 columns opens from the top. DOA2U keeps its
+  first rows closed.
 - Nodes in the cloth's axes keep the angle they were modelled at.
 - DOA2U's glow (node mode 4) is drawn once, not as several faded copies.
 
@@ -256,4 +285,8 @@ Dead or Alive 4's:
   DOA3's own kinds and fields that DOA2U lacks, from skeletons of other lengths,
   and from shapes that the first tool replaces.
 
-Not checked: any of it in the game.
+- 123 costumes were run in the game. Standing, their skirts lay over the thighs,
+  their trousers on the legs and their trims on the capes. Twenty of them were
+  also looked at while hit or knocked down.
+
+Not checked: other moves and stages, and the same poses in DOA2U.

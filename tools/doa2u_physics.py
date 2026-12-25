@@ -287,9 +287,11 @@ class _Group:
 class _Section:
     """Reads a DOA2U section 1 and writes the DOA3 one."""
 
-    def __init__(self, source, layout, xpr):
+    def __init__(self, source, layout, xpr, lists):
         self.source = source
         self.layout = layout
+        #: The bone that draws each object; 0-14 are the same in both games.
+        self.drawn_by = {obj: bone for bone, obj in lists.high + lists.low if bone < 15}
         self.source_objects = doa2u_costume.parse_doa2u(xpr) if xpr else None
         self.sizes = {n: len(place.vertex_map) for n, place in layout.objects.items()}
         self.dropped = []
@@ -605,7 +607,9 @@ class _Section:
         record = bytearray(self.source[offset:offset + 0x34])
         number = _u16(record, 2)
         struct.pack_into("<H", record, 2, self.object(number))
-        record[0], turn, move = self.bone(record[0])
+        # Both games write a point's own coordinates back as the vertex, so they
+        # are in the axes of the bone that draws the object, whatever the record says.
+        record[0], turn, move = self.bone(self.drawn_by.get(number, record[0]))
         count = length = self.point_count(offset)
         at = _u32(record, 0x1C)
         rows = [_floats(self.source, at + 16 * i, 4) for i in range(count)]
@@ -642,8 +646,9 @@ class _Section:
                 raise PhysicsError("a vertex copy has no target")
             words += self.flagged(target, found)
             at += 4 + 4 * len(found)
-        # DOA2U's stage tag means "always"; every retail DOA3 record has 1.
-        return self.add(struct.pack("<3H2xI", 1, *numbers, self.add_words([*words, NO_VERTEX])),
+        # DOA2U's stage tag means "always". DOA3 (0x3ef90) copies for an even tag
+        # always, and for an odd one, which its own records have, on one stage only.
+        return self.add(struct.pack("<3H2xI", 2, *numbers, self.add_words([*words, NO_VERTEX])),
                         share=False)
 
     # cloth sheets
@@ -713,24 +718,23 @@ class _Section:
             cells = columns * rows
             order = [column * rows + row for column in chosen for row in range(rows)]
             nodes = self.sheet_nodes(offset)
-            if nodes:
+            if nodes or len(pieces) > 1:
+                # DOA3's list of vertices stops at the first cell with none, so
+                # a cell this piece does not write gets no node instead.
                 kept |= 0x80
-                lists = self.nodes(nodes, cells)
+                lists = self.nodes(nodes, cells) if nodes else [[(0.0,) * 4]] * cells
                 flat = iter(self.references(at, sum(map(len, lists))))
                 found = [[next(flat) for _ in points] for points in lists]
-                if flags & 0x100 and self.source_objects:
+                if nodes and flags & 0x100 and self.source_objects:
                     lists = self.unhinged(number, rows, roots, lists, found)
-                nodes = self.add_nodes(
-                    [[(*_turn(turn, n), n[3]) for n in lists[cell]] for cell in order])
+                order = [cell if cell // rows in writes else None for cell in order]
+                nodes = self.add_nodes([
+                    [] if cell is None else [(*_turn(turn, n), n[3]) for n in lists[cell]]
+                    for cell in order])
+                found = [refs for cell in order if cell is not None for refs in found[cell]]
             else:
-                bottom = columns if flags & 0x40 else 0
-                found = [[one] for one in self.references(at, cells + bottom)]
-                order += [cells + column for column in chosen] if bottom else []
-            # A cell's column; the bottom row's cells follow all the others.
-            owner = [cell // rows if cell < cells else cell - cells for cell in order]
-            written = self.add_references(number, [
-                refs if column in writes else []
-                for cell, column in zip(order, owner) for refs in found[cell]])
+                found = self.references(at, cells + (columns if flags & 0x40 else 0))
+            written = self.add_references(number, found)
         struct.pack_into("<I", record, 8, kept)
         struct.pack_into(
             "<7I", record, 0x40,
@@ -932,7 +936,7 @@ def _open_section(cat, layout, xpr=None):
     if _u32(plain, 0) != DOA2U_CAT_VERSION:
         raise PhysicsError("not a DOA2U costume .cat")
     _, start, end, _ = section_offsets(plain)
-    return _Section(plain[start:end], layout, xpr)
+    return _Section(plain[start:end], layout, xpr, doa2u_costume._doa2u_lists(plain))
 
 
 def build_physics_section(cat, layout, xpr=None) -> tuple[bytes, list[str]]:
@@ -940,11 +944,11 @@ def build_physics_section(cat, layout, xpr=None) -> tuple[bytes, list[str]]:
 
     See :func:`convert_physics_section`.
     """
-    section = _open_section(cat, layout, xpr)
     try:
+        section = _open_section(cat, layout, xpr)
         return section.build(), section.dropped
     except (struct.error, IndexError) as error:
-        raise PhysicsError("a physics record runs past its section") from error
+        raise PhysicsError("a list or a physics record runs past its section") from error
 
 
 def convert_physics_section(cat, base_cat, layout, xpr=None) -> bytes:
