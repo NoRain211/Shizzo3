@@ -310,9 +310,6 @@ static void cut_glow(void)
             set_u8(letters + LETTERS_WIDTH * LETTERS_HEIGHT +
                 recomp_d3d_texture_swizzle_offset((uint32_t)x, (uint32_t)y, mask_x, mask_y), (uint8_t)(alpha - 1));
         }
-    const uint32_t game = u32(SPRITE_RECORDS + 12u * u32(OPTIONS_GLOWS) + 8u);
-    for (uint32_t i = 0u; i < LANGUAGES; ++i)
-        set_u32(SPRITE_SLOTS + 8u * (letters_slot + LANGUAGES + i) + 4u, u32(SPRITE_SLOTS + 8u * game + 4u));
 }
 
 static bool cut_pc(void)
@@ -438,6 +435,7 @@ void recomp_menu_settings_options_list(RecompFunction original)
         original();
         return;
     }
+    set_u8(OPTIONS_COUNTS, OPTIONS_ROWS + 1u);
 #ifndef RECOMP_DOA3_JP_BINDINGS
     const uint32_t selected = kernel_arg(1u), exit_words = OPTIONS_WORDS + 8u * OPTIONS_EXIT;
     const uint32_t exit_word = u32(exit_words), exit_second = u32(exit_words + 4u);
@@ -455,6 +453,10 @@ void recomp_menu_settings_options_list(RecompFunction original)
     call(OPTIONS_LIST_ROW, arguments, 5u, (Passed){0});
 #else
     const uint32_t selected = recomp_runtime.registers.edi;
+    /* Options loads its art anew, so the glow takes the game's palette each time. */
+    const uint32_t game = u32(SPRITE_RECORDS + 12u * u32(OPTIONS_GLOWS) + 8u);
+    for (uint32_t i = 0u; i < LANGUAGES; ++i)
+        set_u32(SPRITE_SLOTS + 8u * (letters_slot + LANGUAGES + i) + 4u, u32(SPRITE_SLOTS + 8u * game + 4u));
     const uint32_t word_id = u32(OPTIONS_WORDS + 4u * OPTIONS_EXIT), glow_id = u32(OPTIONS_GLOWS + 4u * OPTIONS_EXIT);
     const Loan word = lend(word_id, PC_TOP, pc_width, PC_HEIGHT, letters_slot);
     const Loan glow = lend(glow_id, 0, GLOW_WIDTH, GLOW_HEIGHT, letters_slot + LANGUAGES);

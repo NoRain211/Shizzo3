@@ -18,12 +18,13 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
 }
 uint32_t *recomp_memory_u32_checked(uint32_t address) { return (uint32_t *)(void *)recomp_memory(address, 4u); }
 
-static uint32_t heap = XBOX_HEAP_BASE;
+static uint32_t heap = XBOX_HEAP_BASE, slots;
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
 {
     heap = (heap + alignment - 1u) & ~(alignment - 1u);
     const uint32_t address = heap;
     heap += size;
+    if (size == 128u && alignment == 8u) slots = address; /* the labels' */
     return address;
 }
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
@@ -41,6 +42,9 @@ enum {
     OPTIONS = DOA3(0x0085d090u, 0x009b3a10u, 0x0096ea70u), OPTIONS_ROW = OPTIONS + 2u,
     OPTIONS_PRESSED = DOA3(0x0085ced8u, 0x009b37d4u, 0x0096e834u),
     COUNTS = DOA3(0x00367ec0u, 0x0029e36cu, 0x0029ed74u), DISC_ROWS = DOA3(8u, 8u, 7u),
+#ifdef RECOMP_DOA3_JP_BINDINGS
+    GLOWS = DOA3_4134(0x0029e2ecu, 0x0029ecfcu) + 4u * DISC_ROWS,
+#endif
     HELP_TEXT = DOA3(0x00491ae0u, 0x005a882cu, 0x005a926cu),
     SPARRING_ROW = DOA3(0x00b1f7e0u, 0x00c58e1cu, 0x00c13e8cu),
     SPARRING_POPUP = DOA3(0x00b1f7f2u, 0x00c58e2eu, 0x00c13e9eu),
@@ -108,6 +112,10 @@ static void add_words(void)
     *w(TEXTURE + 12u) = 8u << 24 | 8u << 20 | 0x19u << 8;
 }
 
+#ifdef RECOMP_DOA3_JP_BINDINGS
+static uint32_t glow_palette(void) { return *w(slots + 8u * 8u + 4u); }
+#endif
+
 static void step(uint32_t next)
 {
     sparring_next = next;
@@ -145,7 +153,17 @@ int main(void)
     step(0u);
     expect("no art, retail sparring", *w(SPARRING_ROW) == 0u);
 
+    /* The art may load after the first frame, and to another place the next time. */
     add_words();
+    run(recomp_menu_settings_options_list, original);
+    expect("late art, a row", *b(COUNTS) == DISC_ROWS + 1u);
+#ifdef RECOMP_DOA3_JP_BINDINGS
+    for (uint32_t row = 0u; row < DISC_ROWS; ++row) *w(GLOWS + 4u * row) = 1u; /* a sprite of slot 0 */
+    *w(SLOTS + 4u) = 0x1234u;
+    run(recomp_menu_settings_options_list, original);
+    expect("the glow's palette follows", glow_palette() == 0x1234u);
+#endif
+
     recomp_menu_settings_install(true, open_page);
     run(recomp_menu_settings_options_list, original);
     run(recomp_menu_settings_sparring_draw, original);
