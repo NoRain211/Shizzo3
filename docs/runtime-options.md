@@ -164,13 +164,9 @@ counts the draws of a part that left the body whole after a hit, as glasses do.
 saves a screenshot 30 presents into the fight, 5 after the first lost life and
 4 after the body drops, prints `recomp costume-check:` lines with the counts
 (`result`, or `timeout` after 5,400 presents of fighting), and stops the run
-with `costume-check:done` after the last entry. `tag` plays Tag Battle instead:
-a second player joins, both tag their partner in every 300 presents, and it
-saves its three screenshots 30, 300 and 600 presents into the fight. `select`
-picks the first fighter's last costume row in character select, saves two
-screenshots of the preview, then checks that costume in the fight. The first 24
-faults are printed in full, and so is every model load. Only the frames around
-a screenshot are drawn, so the window stays black for most of the run.
+with `costume-check:done` after the last entry. The first 24 faults are printed
+in full, and so is every model load. Only the frames around a screenshot are
+drawn, so the window stays black for most of the run.
 
 ## Runner flags
 

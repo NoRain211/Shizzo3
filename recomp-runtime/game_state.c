@@ -19,7 +19,6 @@ enum {
     MENU_CURSOR = DOA3(0x008612bcu, 0x009b7b9cu, 0x00972bfcu),
     /* 1 from the title's attract launch (USA 0x00050060) until a teardown clears it. */
     ATTRACT_DEMO = DOA3(0x0048e648u, 0x005a696cu, 0x005a73acu),
-    MENU_TAG = 3,
     MENU_VERSUS = 5,
 };
 
@@ -45,31 +44,21 @@ bool recomp_game_attract_demo(void)
     return byte_at(ATTRACT_DEMO) != 0u;
 }
 
-static bool walk_to(uint8_t entry, uint32_t frame, bool select, RecompInputGamepad *pad)
+bool recomp_game_walk_to_versus(uint32_t frame, bool select, RecompInputGamepad *pad)
 {
     const uint8_t state = byte_at(GAME_STATE), scene = byte_at(SCENE), cursor = byte_at(MENU_CURSOR);
     const bool settled = scene < 16u && byte_at(SCENE_STATES + scene * 0x14u) == 1u;
     const bool front_end = state == 0u;
     if (front_end && settled &&
-        (select ? scene == 3u : scene == 0u && cursor == entry))
+        (select ? scene == 3u : scene == 0u && cursor == MENU_VERSUS))
         return true;
     const RecompInputGamepad none = {0};
     *pad = none;
     if (frame % 16u != 0u || (front_end && !settled)) return false;
     if (!front_end) pad->buttons = RECOMP_INPUT_BUTTON_START;
-    else if (scene == 0u && cursor != entry) pad->buttons = 8u; /* d-pad right */
+    else if (scene == 0u && cursor != MENU_VERSUS) pad->buttons = 8u; /* d-pad right */
     else pad->analog_buttons[RECOMP_INPUT_ANALOG_A] = RECOMP_INPUT_ANALOG_PRESSED;
     return false;
-}
-
-bool recomp_game_walk_to_versus(uint32_t frame, bool select, RecompInputGamepad *pad)
-{
-    return walk_to(MENU_VERSUS, frame, select, pad);
-}
-
-bool recomp_game_walk_to_tag_select(uint32_t frame, RecompInputGamepad *pad)
-{
-    return walk_to(MENU_TAG, frame, true, pad);
 }
 
 bool recomp_game_versus_chosen(void)

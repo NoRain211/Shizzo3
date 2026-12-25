@@ -2,34 +2,12 @@
 
 import math
 import struct
-import tempfile
 import unittest
 from unittest import mock
-from pathlib import Path
 
 import doa2u_costume as costume
-
-
-def u32(data, offset):
-    return struct.unpack_from("<I", data, offset)[0]
-
-
-def build_afs(files):
-    """A minimal AFS archive holding ``{name: bytes}``."""
-    names = list(files)
-    header = b"AFS\0" + struct.pack("<I", len(names))
-    data_start = len(header) + 8 * len(names) + 8
-    body = bytearray()
-    entries = []
-    for name in names:
-        data = files[name]
-        entries.append((data_start + len(body), len(data)))
-        body += data
-        body += b"\0" * (-len(data) % 4)
-    name_table = b"".join(name.encode("latin-1").ljust(32, b"\0") + b"\0" * 16 for name in names)
-    link = struct.pack("<II", data_start + len(body), len(name_table))
-    index = [struct.pack("<II", o, s) for o, s in entries]
-    return header + b"".join(index) + link + bytes(body) + name_table
+import doa2u_format as fmt
+from doa2u_format import CostumeError, turn, u32
 
 
 def command(texture=None, first=0, triangles=1, lighting=3, flags=0, path=0, tag=0, mode=0,
@@ -92,7 +70,7 @@ def build_joint(obj, bone, parent, runs, offset=(0.0, 0.0, 0.0), flags=1):
 
     ``runs`` holds ``(weight, position, vertices)``.
     """
-    rows = b"".join(struct.pack("<4f", *axis, 0.0) for axis in costume.IDENTITY for _ in range(2))
+    rows = b"".join(struct.pack("<4f", *axis, 0.0) for axis in fmt.IDENTITY for _ in range(2))
     for pivot in ((0.0, 0.0, 0.0), offset, offset, (0.0, 0.0, 0.0)):
         rows += struct.pack("<4f", *pivot, 1.0)
     listing = b""
@@ -148,8 +126,12 @@ TRIANGLE = [(0.0, 0.0, 0.0), (0.125, 0.0, 0.0), (0.0, 0.0625, 0.0)]
 def full_joint(bone, offset, obj):
     """A joint that pins vertex 0 to the parent."""
     point = TRIANGLE[0]
-    return build_joint(obj, bone, costume.PARENTS[bone],
+    return build_joint(obj, bone, fmt.PARENTS[bone],
                        [(16, tuple(p + o for p, o in zip(point, offset)), [0])], offset)
+
+
+NO_PHYSICS = struct.pack("<2I", 0xFF, 0)
+STILL_FACE = struct.pack("<I7i", 7, *[-1] * 7)
 
 
 def build_base(skeleton=None, eye_radius=0.0125, skin=0.75):
@@ -163,14 +145,14 @@ def build_base(skeleton=None, eye_radius=0.0125, skin=0.75):
         [(costume.EMPTY_COMMAND, colours, [0, 1, 2])]) for triangle in points]
     joints = []
     for number, (bone, offset) in enumerate(skeleton.items(), 2):
-        axes = costume.DOA3_AXES.get(bone, costume.IDENTITY)
-        point = costume._turn(axes, TRIANGLE[0])
-        joints.append(costume.Joint(number, bone, costume.PARENTS[bone],
-                                    [costume.ORIGIN, offset, offset, costume.ORIGIN],
-                                    [(16, costume._add(point, offset), (0.0, 0.0, 1.0), [0])]))
-    xpr, _ = costume._write_bank(meshes, [], b"")
+        axes = fmt.DOA3_AXES.get(bone, fmt.IDENTITY)
+        point = turn(axes, TRIANGLE[0])
+        joints.append(fmt.Joint(number, bone, fmt.PARENTS[bone],
+                                    [fmt.ORIGIN, offset, offset, fmt.ORIGIN],
+                                    [(16, fmt.add(point, offset), (0.0, 0.0, 1.0), [0])]))
+    xpr = costume._write_bank(meshes, [], b"")
     cat = costume._write_cat((costume._write_lists([(0xFE, [0] * 15), (0xFD, [1, 1])]),
-                              costume.empty_physics_section(), costume.still_face_section(),
+                              NO_PHYSICS, STILL_FACE,
                               costume._write_joints(joints)))
     return xpr, cat
 
@@ -179,117 +161,44 @@ def a_bank():
     return build_base()[0]
 
 
-def section(cat, number):
-    return costume._section(cat, number)
-
-
 def points_of(xpr, index):
-    obj = costume.parse_doa3(xpr)[index]
+    obj = fmt.parse_doa3(xpr)[index]
     return [obj.position(vertex) for vertex in range(obj.vertex_count)]
 
 
-class MtStreamTest(unittest.TestCase):
-    def test_seed_5489_first_outputs(self):
-        generator = costume.MT19937(5489)
-        self.assertEqual(generator.next_u32(), 3499211612)
-        self.assertEqual(generator.next_u32(), 581869302)
-        self.assertEqual(generator.next_u32(), 3890346734)
-        self.assertEqual(generator.next_u32(), 3586334585)
-
-    def test_seed_5489_thousandth_output(self):
-        generator = costume.MT19937(5489)
-        for _ in range(9999):
-            generator.next_u32()
-        self.assertEqual(generator.next_u32(), 4123659995)
+def encrypt(data, start, size, seed=0x1234):
+    """A file as DOA2U stores it, its key in word 0; the cipher is its own inverse."""
+    sealed = bytearray(data)
+    fmt._xor_stream(sealed, start, size, seed)
+    struct.pack_into("<I", sealed, 0, u32(data, 0) ^ seed)
+    return bytes(sealed)
 
 
 class DecryptTest(unittest.TestCase):
-    def test_plaintext_xpr_is_left_alone(self):
+    def test_the_keystream_is_mt19937s(self):
+        for index, value in ((0, 3499211612), (1, 581869302), (9999, 4123659995)):
+            data = bytearray(4 * index + 4)
+            fmt._xor_stream(data, 0, len(data), 5489)
+            self.assertEqual((u32(data, 4 * index) - fmt.MT_ADD) & 0xFFFFFFFF, value)
+
+    def test_an_xpr_round_trip(self):
         bank = a_bank()
-        self.assertEqual(costume.decrypt_xpr(bank), bank)
+        self.assertEqual(fmt.decrypt_xpr(bank), bank)
+        self.assertEqual(fmt.decrypt_xpr(encrypt(bank, 12, len(bank) - 12)), bank)
 
-    def test_xpr_round_trip(self):
-        bank = a_bank()
-        sealed = costume.encrypt_xpr(bank, seed=0x1234)
-        self.assertNotEqual(u32(sealed, 0), costume.XPR_MAGIC)
-        self.assertEqual(u32(sealed, 4), len(bank))
-        self.assertEqual(costume.decrypt_xpr(sealed), bank)
+    def test_a_cat_is_decrypted_up_to_its_last_offset(self):
+        for offsets, size in (((20, 32, 48, 16), 16), ((20, 28, 0, 0), 28)):
+            cat = struct.pack("<5I", fmt.CAT_MAGIC, *offsets) + bytes(range(44))
+            self.assertEqual(fmt.decrypt_cat(encrypt(cat, 20, size)), cat)
 
-    def test_cat_round_trip(self):
-        cat = bytearray(0x40)
-        struct.pack_into("<I", cat, 0, costume.CAT_MAGIC)
-        # Section offsets: the sections start at 20; the decryptor takes the
-        # size from the last nonzero word, which is the fourth one here.
-        struct.pack_into("<IIII", cat, 4, 20, 32, 48, 16)
-        for offset in range(0x14, 0x40, 4):
-            struct.pack_into("<I", cat, offset, offset)
-        sealed = costume.encrypt_cat(bytes(cat), seed=7)
-        self.assertNotEqual(u32(sealed, 0), costume.CAT_MAGIC)
-        self.assertEqual(costume.decrypt_cat(sealed), bytes(cat))
-
-    def test_cat_decrypts_from_its_largest_offset(self):
-        cat = bytearray(0x40)
-        struct.pack_into("<I", cat, 0, costume.CAT_MAGIC)
-        struct.pack_into("<IIII", cat, 4, 0x14, 0, 0, 0x10)
-        sealed = costume.encrypt_cat(bytes(cat), seed=3)
-        recovered = costume.decrypt_cat(sealed)
-        self.assertEqual(recovered[20:0x30], bytes(cat)[20:0x30])
-        self.assertEqual(recovered[0x30:], bytes(sealed)[0x30:])
-
-    def test_a_doa3_cat_is_left_alone(self):
-        # A DOA2U disc also ships DOA3-generation cats (its char_doa3 data):
-        # version 1, section A at the first offset, starting with 0x100.
-        sections = [0x14 + 8 * step for step in range(4)]
-        cat = bytearray(0x40)
-        struct.pack_into("<IIIII", cat, 0, 1, *sections)
-        struct.pack_into("<I", cat, 0x14, 0x100)
-        for offset in range(0x18, 0x40, 4):
-            struct.pack_into("<I", cat, offset, offset)
-        self.assertTrue(costume.is_doa3_cat(bytes(cat)))
-        self.assertEqual(costume.decrypt_cat(bytes(cat)), bytes(cat))
-        # A DOA2U cat is not mistaken for one, even before it is decrypted.
-        own = bytearray(0x40)
-        struct.pack_into("<IIIII", own, 0, 0x5EED1234, *sections)
-        self.assertFalse(costume.is_doa3_cat(bytes(own)))
-
-    def test_rejects_a_size_past_the_file(self):
-        bogus = bytearray(b"XPR0" + struct.pack("<I", 0x1000))
-        bogus[0:4] = struct.pack("<I", 0xDEADBEEF)
-        with self.assertRaises(costume.CostumeError):
-            costume.decrypt_xpr(bytes(bogus))
-
-
-class AfsTest(unittest.TestCase):
-    def test_reads_names_and_entries(self):
-        archive = build_afs({"kas00.xpr": b"first-bank", "kas00.cat": b"second"})
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "datahdd2.afs"
-            path.write_bytes(archive)
-            afs = costume.Afs.open(path)
-        self.assertEqual(afs.names[:2], ["kas00.xpr", "kas00.cat"])
-        self.assertEqual(afs.read("kas00.xpr"), b"first-bank")
-        self.assertEqual(afs.read("kas00.cat"), b"second")
-
-    def test_missing_name_raises(self):
-        archive = build_afs({"kas00.xpr": b"bank"})
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "datadvd.afs"
-            path.write_bytes(archive)
-            afs = costume.Afs.open(path)
-        with self.assertRaises(costume.CostumeError):
-            afs.read("kas01.xpr")
+    def test_refuses_a_doa3_cat_and_a_size_past_the_file(self):
+        with self.assertRaisesRegex(CostumeError, "already a DOA3"):
+            fmt.decrypt_cat(build_base()[1])
+        with self.assertRaisesRegex(CostumeError, "does not fit"):
+            fmt.decrypt_xpr(struct.pack("<3I", 0xDEADBEEF, 0x1000, 0))
 
 
 class CostumeCase(unittest.TestCase):
-    """Converts without the physics and face modules unless a test adds them."""
-
-    hooks = {}
-
-    def setUp(self):
-        patch = mock.patch.object(costume, "_hook", lambda module, name: self.hooks.get(name))
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def convert(self, objects, cat, textures=(), base=None):
         return costume.convert_costume(build_doa2u(objects, textures), cat, *(base or build_base()))
 
@@ -302,7 +211,7 @@ class CostumeCase(unittest.TestCase):
 
 class ParseTest(CostumeCase):
     def test_doa2u_objects(self):
-        first, second = costume.parse_doa2u(build_doa2u([
+        first, second = fmt.parse_doa2u(build_doa2u([
             mesh(TRIANGLE), mesh(TRIANGLE, weights=[1.0, 0.5, 0.0])]))
         self.assertEqual((first.index, first.weights, first.vertex_count), (0, 0, 3))
         self.assertEqual((second.index, second.weights, second.vertex_count), (1, 1, 3))
@@ -310,21 +219,21 @@ class ParseTest(CostumeCase):
         self.assertEqual([costume._parent_weight(second, v) for v in range(3)], [0, 8, 16])
 
     def test_doa3_objects(self):
-        objects = costume.parse_doa3(a_bank())
+        objects = fmt.parse_doa3(a_bank())
         self.assertEqual(len(objects), 2 + len(SKELETON))
         self.assertEqual(objects[0].position(1), TRIANGLE[1])
         self.assertEqual(len(costume._doa3_blocks(objects[0])), 1)
 
     def test_refuses_the_other_games_model_and_broken_records(self):
         bank = build_doa2u([mesh(TRIANGLE)])
-        with self.assertRaisesRegex(costume.CostumeError, "not a DOA3"):
-            costume.parse_doa3(bank)
+        with self.assertRaisesRegex(CostumeError, "not a DOA3"):
+            fmt.parse_doa3(bank)
         broken = bytearray(bank)
         broken[u32(bank, 0x28)] = 0
-        with self.assertRaisesRegex(costume.CostumeError, "OBJ"):
-            costume.parse_doa2u(bytes(broken))
-        with self.assertRaisesRegex(costume.CostumeError, "past the end"):
-            costume.parse_doa2u(bank[:-0x80])
+        with self.assertRaisesRegex(CostumeError, "OBJ"):
+            fmt.parse_doa2u(bytes(broken))
+        with self.assertRaisesRegex(CostumeError, "past the end"):
+            fmt.parse_doa2u(bank[:-0x80])
 
     def test_reads_a_cat_with_scrambled_offsets(self):
         cat = build_base()[1]
@@ -334,9 +243,9 @@ class ParseTest(CostumeCase):
         for index in range(1, 5):
             words[index] ^= key
             key = key * 5 // 7
-        self.assertEqual(costume._plain_doa3_cat(struct.pack("<5I", *words) + cat[0x14:]), cat)
-        with self.assertRaises(costume.CostumeError):
-            costume._plain_doa3_cat(build_doa2u_cat([(1, 0, 0)])[:0x10] + bytes(0x40))
+        self.assertEqual(fmt.plain_doa3_cat(struct.pack("<5I", *words) + cat[0x14:]), cat)
+        with self.assertRaises(CostumeError):
+            fmt.plain_doa3_cat(build_doa2u_cat([(1, 0, 0)])[:0x10] + bytes(0x40))
 
 
 class ListsTest(CostumeCase):
@@ -344,7 +253,7 @@ class ListsTest(CostumeCase):
         xpr, cat = self.convert(
             [mesh(TRIANGLE), mesh(TRIANGLE), mesh(TRIANGLE), mesh(TRIANGLE)],
             build_doa2u_cat([(1, 1, 0), (1, 5, 1), (1, 17, 2), (1, 0x80, 3)]))
-        lists = costume._doa3_lists(cat)
+        lists = fmt.doa3_lists(cat)
         self.assertEqual(sorted(lists), [0xFB, 0xFD, 0xFE])
         self.assertEqual(lists[0xFE], [4, 0, 4, 4, 4, 1] + [4] * 9)
         self.assertEqual(lists[0xFD], [2, 4])
@@ -357,7 +266,7 @@ class ListsTest(CostumeCase):
         xpr, cat = self.convert(
             [mesh(TRIANGLE)] * 18,
             build_doa2u_cat([(1, 0, 0)], low=[(0, 16)], shadow=shadow, extra=[17]))
-        lists = costume._doa3_lists(cat)
+        lists = fmt.doa3_lists(cat)
         self.assertEqual(lists[0xF9][0], 16)
         self.assertEqual(lists[0xF8], shadow)
         # 0xe0 is the script's way to write "none".
@@ -368,8 +277,8 @@ class ListsTest(CostumeCase):
         xpr, cat = self.convert(
             [mesh(TRIANGLE), mesh([(1.0, 0.0, 0.0)] * 3, indices=(2, 1, 0))],
             build_doa2u_cat([(1, 2, 0), (1, 2, 1)]))
-        self.assertEqual(costume._doa3_lists(cat)[0xFE][2], 0)
-        joined = costume.parse_doa3(xpr)[0]
+        self.assertEqual(fmt.doa3_lists(cat)[0xFE][2], 0)
+        joined = fmt.parse_doa3(xpr)[0]
         self.assertEqual(joined.vertex_count, 6)
         self.assertEqual(struct.unpack("<6H", joined.indices), (0, 1, 2, 5, 4, 3))
         self.assertEqual(len(costume._doa3_blocks(joined)), 2)
@@ -383,12 +292,12 @@ class ListsTest(CostumeCase):
                 (build_doa2u_cat([(1, 0, 0)], shadow=[0]), "1 shadow"),
                 (build_base()[1], "already a DOA3"),
                 (build_doa2u_cat([(1, 0, 0)])[:0x18], "malformed|size")):
-            with self.subTest(reason=reason), self.assertRaisesRegex(costume.CostumeError, reason):
+            with self.subTest(reason=reason), self.assertRaisesRegex(CostumeError, reason):
                 self.convert(one, cat)
-        with self.assertRaisesRegex(costume.CostumeError, "128 objects"):
+        with self.assertRaisesRegex(CostumeError, "128 objects"):
             self.convert([mesh(TRIANGLE)] * 128,
                          build_doa2u_cat([(1, bone, bone) for bone in range(15)]))
-        with self.assertRaisesRegex(costume.CostumeError, "does not have"):
+        with self.assertRaisesRegex(CostumeError, "does not have"):
             self.convert([mesh(TRIANGLE, indices=(0, 1, 9))], build_doa2u_cat([(1, 0, 0)]))
 
 
@@ -399,7 +308,7 @@ class PlacementTest(CostumeCase):
         self.assertPoints(points_of(xpr, 0), TRIANGLE)
         # Along the arm is x in DOA2U and -z in DOA3's left forearm.
         self.assertPoints(points_of(xpr, 1), [(0, 0, 0), (0, 0, -0.125), (0, 0.0625, 0)])
-        normal = struct.unpack_from("<3f", costume.parse_doa3(xpr)[1].vertices, 12)
+        normal = struct.unpack_from("<3f", fmt.parse_doa3(xpr)[1].vertices, 12)
         self.assertPoints([normal], [(1.0, 0.0, 0.0)])
 
     def test_a_longer_upper_arm_moves_the_elbow_and_keeps_the_wrist(self):
@@ -409,9 +318,9 @@ class PlacementTest(CostumeCase):
         xpr, cat = self.convert([mesh(ends), mesh(ends), mesh(TRIANGLE)],
                                 build_doa2u_cat([(1, 8, 0), (1, 4, 1)], joints=joints),
                                 base=build_base(target))
-        upper = [costume._turn(costume.DOA3_AXES[8], p) for p in points_of(xpr, 0)]
+        upper = [turn(fmt.DOA3_AXES[8], p) for p in points_of(xpr, 0)]
         self.assertPoints(upper, [(0, 0, 0), (0.3125, 0, 0), (0.15625, 0, 0)])
-        fore = [costume._turn(costume.DOA3_AXES[4], p) for p in points_of(xpr, 1)]
+        fore = [turn(fmt.DOA3_AXES[4], p) for p in points_of(xpr, 1)]
         self.assertPoints(fore, [(0, 0, 0), (0.1875, 0, 0), (0.09375, 0, 0)])
 
     def test_the_two_characters_with_other_eye_bones(self):
@@ -429,7 +338,7 @@ class PlacementTest(CostumeCase):
         xpr, _ = self.convert([mesh(TRIANGLE), mesh(TRIANGLE)],
                               build_doa2u_cat([(1, 0, 0)], physics=physics))
         self.assertPoints(points_of(xpr, 1),
-                          [costume._turn(costume._to_doa3(8), p) for p in TRIANGLE])
+                          [turn(fmt.TO_DOA3[8], p) for p in TRIANGLE])
 
 
 class JointTest(CostumeCase):
@@ -439,21 +348,21 @@ class JointTest(CostumeCase):
         xpr, cat = self.convert(
             [mesh(TRIANGLE), mesh(TRIANGLE)],
             build_doa2u_cat([(1, 0, 0)], joints=[build_joint(1, 7, 6, runs, offset)]))
-        joint, = costume._read_joints(cat, True)
+        joint, = fmt.read_joints(cat, True)
         self.assertEqual((joint.obj, joint.bone, joint.parent), (1, 7, 6))
         self.assertPoints(joint.pivots, [(0, 0, 0), offset, offset, (0, 0, 0)])
         self.assertEqual([(run[0], run[3]) for run in joint.runs], [(16, [0]), (4, [1, 2])])
         self.assertPoints([run[1] for run in joint.runs], [run[1] for run in runs])
         # The stored mesh has every vertex where the joint puts it in bind pose.
-        stored = [costume._turn(costume.DOA3_AXES[7], p) for p in points_of(xpr, 1)]
+        stored = [turn(fmt.DOA3_AXES[7], p) for p in points_of(xpr, 1)]
         self.assertPoints(stored, [(0, 0, 0), (0.125, 0, 0), (0.125, 0, 0)])
         # The rows' axes map the child's frame to the parent's.
         rows = u32(cat, 16) + u32(cat, u32(cat, 16) + u32(cat, u32(cat, 16)) + 4)
         for axis in range(3):
             child, parent = (struct.unpack_from("<3f", cat, rows + 32 * axis + 16 * side)
                              for side in range(2))
-            self.assertPoints([costume._turn(costume.DOA3_AXES[7], child)],
-                              [costume._turn(costume.DOA3_AXES[6], parent)])
+            self.assertPoints([turn(fmt.DOA3_AXES[7], child)],
+                              [turn(fmt.DOA3_AXES[6], parent)])
 
     def test_a_weighted_object_becomes_a_joint(self):
         knee = [(0.0, 0.0, 0.0), (0.0625, 0.0, 0.0), (0.0, -0.125, 0.0)]
@@ -462,13 +371,13 @@ class JointTest(CostumeCase):
         for base in (build_base(), build_base({bone: at for bone, at in SKELETON.items() if bone != 7})):
             # Without the knee in either costume, its offset comes from the seam.
             xpr, out = self.convert([mesh(thigh), mesh(knee, weights=[0.0, 0.5, 1.0])], cat, base=base)
-            joint, = costume._read_joints(out, True)
+            joint, = fmt.read_joints(out, True)
             self.assertEqual((joint.obj, joint.bone, joint.parent), (1, 7, 6))
             self.assertEqual([(run[0], run[3]) for run in joint.runs], [(16, [0]), (8, [1])])
             self.assertPoints([run[1] for run in joint.runs], [(0, -0.5, 0), (0.0625, 0, 0)])
-            obj = costume.parse_doa3(xpr)[1]
+            obj = fmt.parse_doa3(xpr)[1]
             self.assertEqual((obj.vertex_size, obj.vertex_count), (0x20, 3))
-            self.assertPoints([costume._turn(costume.DOA3_AXES[7], p) for p in points_of(xpr, 1)], knee)
+            self.assertPoints([turn(fmt.DOA3_AXES[7], p) for p in points_of(xpr, 1)], knee)
 
     def test_a_weighted_knee_moves_with_a_longer_thigh(self):
         thigh = [(0.0, -0.5, 0.0), (0.0, -0.25, 0.0), (0.0625, 0.0, 0.0)]
@@ -476,16 +385,16 @@ class JointTest(CostumeCase):
         xpr, out = self.convert(
             [mesh(thigh), mesh(knee, weights=[0.0, 0.5, 1.0])], build_doa2u_cat([(1, 6, 0), (2, 8, 1)]),
             base=build_base(SKELETON | {7: (0.0, -0.75, 0.0)}))
-        joint, = costume._read_joints(out, True)
+        joint, = fmt.read_joints(out, True)
         # The thigh's end and the knee's edge still meet, at DOA3's length.
         self.assertPoints([joint.runs[0][1]], [(0, -0.75, 0)])
-        self.assertPoints([costume._turn(costume.DOA3_AXES[6], p) for p in points_of(xpr, 0)],
+        self.assertPoints([turn(fmt.DOA3_AXES[6], p) for p in points_of(xpr, 0)],
                           [(0, -0.75, 0), (0, -0.375, 0), (0.0625, 0, 0)])
 
     def test_a_joint_may_not_share_its_bone_with_an_object_listed_first(self):
         joint = build_joint(1, 7, 6, [(16, (0.0, -0.5, 0.0), [0])], SKELETON[7])
         cat = build_doa2u_cat([(1, 7, 0), (1, 7, 1)], joints=[joint])
-        with self.assertRaisesRegex(costume.CostumeError, "shares its bone"):
+        with self.assertRaisesRegex(CostumeError, "shares its bone"):
             self.convert([mesh(TRIANGLE)] * 2, cat)
 
     def test_the_wrist_uses_the_forearms_second_half(self):
@@ -498,15 +407,15 @@ class JointTest(CostumeCase):
 
     def test_refuses_bad_joints(self):
         joint = build_joint(1, 7, 6, [(16, (0.0, -0.5, 0.0), [7])], SKELETON[7])
-        with self.assertRaises(costume.CostumeError):
+        with self.assertRaises(CostumeError):
             self.convert([mesh(TRIANGLE)] * 2, build_doa2u_cat([(1, 0, 0)], joints=[joint]))
-        with self.assertRaisesRegex(costume.CostumeError, "17 joints"):
+        with self.assertRaisesRegex(CostumeError, "17 joints"):
             costume._write_joints([None] * 17)
 
 
 class MaterialTest(CostumeCase):
     def block(self, xpr, index=0, number=0):
-        return costume._doa3_blocks(costume.parse_doa3(xpr)[index])[number]
+        return costume._doa3_blocks(fmt.parse_doa3(xpr)[index])[number]
 
     def colour(self, xpr, index=0, number=0):
         return struct.unpack_from("<f", self.block(xpr, index, number), 0x24)[0]
@@ -526,13 +435,15 @@ class MaterialTest(CostumeCase):
     def test_the_textures_come_along(self):
         xpr, _ = self.convert([mesh(TRIANGLE, [command(1)])], build_doa2u_cat([(1, 0, 0)]),
                               textures=[b"a" * 0x80, b"b" * 0x80])
-        entries, texels = costume._bank_textures(xpr)
+        entries, texels = fmt.bank_textures(xpr)
         self.assertEqual([u32(entry, 4) for entry in entries], [0, 0x80])
         self.assertEqual({u32(entry, 12) & 3 for entry in entries}, {2})
         self.assertEqual(texels, b"a" * 0x80 + b"b" * 0x80)
-        with self.assertRaisesRegex(costume.CostumeError, "names texture 1 of 1"):
+        with self.assertRaisesRegex(CostumeError, "names texture 1 of 1"):
             self.convert([mesh(TRIANGLE, [command(1)])], build_doa2u_cat([(1, 0, 0)]),
                          textures=[b"a" * 0x80])
+        with self.assertRaisesRegex(CostumeError, "257 textures"):
+            self.convert([mesh(TRIANGLE)], build_doa2u_cat([(1, 0, 0)]), textures=[b""] * 257)
 
     def test_a_texture_blended_over_itself_makes_room_for_the_others(self):
         def layers(*stages):
@@ -550,7 +461,7 @@ class MaterialTest(CostumeCase):
         self.assertEqual(modes((0, 3), (0, 4), (1, 4), (none, 5)), [(0, 3), (1, 4), (none, 5)])
         # With room for all of them, nothing changes.
         self.assertEqual(modes((0, 3), (0, 4), (none, 5)), [(0, 3), (0, 4), (none, 5)])
-        with self.assertRaisesRegex(costume.CostumeError, "a material has 4 textures"):
+        with self.assertRaisesRegex(CostumeError, "a material has 4 textures"):
             modes((0, 3), (1, 4), (1, 4), (none, 5))
 
     def test_the_cat_overrides_colours(self):
@@ -571,60 +482,36 @@ class MaterialTest(CostumeCase):
         self.assertEqual(self.colour(xpr), 0.5)
 
 
-class HookTest(CostumeCase):
+class SectionTest(CostumeCase):
+    """What the conversion gives the physics and face modules, and takes from them."""
+
     OBJECTS = [mesh(TRIANGLE), mesh(TRIANGLE)]
     CAT = build_doa2u_cat([(1, 2, 0), (1, 2, 1)])
 
-    def test_without_them_nothing_moves_by_itself(self):
-        _, cat = self.convert(self.OBJECTS, self.CAT)
-        self.assertEqual(section(cat, 2)[:8], struct.pack("<2I", 0xFF, 0))
-        self.assertEqual(section(cat, 3)[:32], struct.pack("<I7i", 7, *[-1] * 7))
-
     def test_they_get_the_layout_and_supply_the_sections(self):
-        seen = {}
-
-        def physics(cat, base_cat, layout, xpr):
-            seen["physics"] = layout
-            return b"PHYSICS!"
-
-        def face(cat, xpr, base_cat, base_xpr, layout):
-            seen["face"] = layout
-            return b"FACEFACE"
-
-        self.hooks = {"convert_physics_section": physics, "convert_face_section": face}
-        xpr, cat = self.convert(self.OBJECTS, self.CAT)
-        self.assertTrue(section(cat, 2).startswith(b"PHYSICS!"))
-        self.assertTrue(section(cat, 3).startswith(b"FACEFACE"))
-        layout = seen["physics"]
-        self.assertIs(layout, seen["face"])
+        with mock.patch.object(costume, "build_physics_section", return_value=(b"PHYSICS!", ["a strand"])) as physics, \
+                mock.patch.object(costume, "build_face_section", return_value=(b"FACEFACE", ["a blink"])) as face, \
+                self.assertLogs("doa2u_costume", "INFO") as logged:
+            _, cat = self.convert(self.OBJECTS, self.CAT)
+        self.assertTrue(cat[u32(cat, 8):].startswith(b"PHYSICS!"))
+        self.assertTrue(cat[u32(cat, 12):].startswith(b"FACEFACE"))
+        self.assertEqual([record.getMessage() for record in logged.records],
+                         ["left out: a strand", "left out: a blink"])
+        layout = physics.call_args.args[1]
+        self.assertIs(layout, face.call_args.args[2])
         # Object 1 was joined to object 0, after its three vertices.
-        self.assertEqual((layout.objects[1].index, layout.objects[1].vertex_map), (0, [3, 4, 5]))
-        at = layout.objects[1].vertex_offset + 32 * layout.objects[1].vertex_map[1]
-        self.assertEqual(struct.unpack_from("<3f", xpr, at), TRIANGLE[1])
-        self.assertEqual(layout.bones[24], 19)
-        self.assertPoints([layout.move[4](TRIANGLE[1])], [costume._turn(layout.turns[4], TRIANGLE[1])])
+        self.assertEqual(layout.objects[1], fmt.ObjectLayout(0, 3, 3))
+        self.assertPoints([layout.move[4](TRIANGLE[1])], [turn(fmt.TURNS[4], TRIANGLE[1])])
 
     def test_a_strands_link_objects_take_the_turn_it_names(self):
-        turn = ((0, -1, 0), (1, 0, 0), (0, 0, 1))
-        self.hooks = {"link_object_turns": lambda cat, layout: {1: turn}}
-        xpr, _ = self.convert(self.OBJECTS, build_doa2u_cat([(1, 2, 0)]))
-        self.assertPoints(points_of(xpr, 1), [costume._turn(turn, p) for p in TRIANGLE])
+        rows = ((0, -1, 0), (1, 0, 0), (0, 0, 1))
+        with mock.patch.object(costume, "link_object_turns", return_value={1: rows}):
+            xpr, _ = self.convert(self.OBJECTS, build_doa2u_cat([(1, 2, 0)]))
+        self.assertPoints(points_of(xpr, 1), [turn(rows, p) for p in TRIANGLE])
 
-    def test_a_strand_names_an_object_only_with_its_offset(self):
-        for offset, expected in ((0, []), (0x20, [(7, 4, True)])):
-            record = bytearray(0x50)
-            record[1:3] = bytes((4, 7))
-            struct.pack_into("<I", record, 0x44, offset)
-            physics = struct.pack("<3I", 1, 12, 0xFF) + record
-            cat = build_doa2u_cat([(1, 0, 0)], physics=physics)
-            self.assertEqual(list(costume._physics_bones(cat)), expected)
-
-    def test_a_converters_error_is_a_costume_error(self):
-        def physics(*_):
-            raise ValueError("no such strand")
-        self.hooks = {"convert_physics_section": physics}
-        with self.assertRaisesRegex(costume.CostumeError, "no such strand"):
-            self.convert(self.OBJECTS, self.CAT)
+    def test_malformed_physics_is_a_costume_error(self):
+        with self.assertRaisesRegex(CostumeError, "malformed costume"):
+            self.convert(self.OBJECTS, build_doa2u_cat([(1, 2, 0)], physics=struct.pack("<3I", 1, 0x7000, 0xFF)))
 
 
 class EntryTest(CostumeCase):
@@ -632,7 +519,7 @@ class EntryTest(CostumeCase):
         bank, cat = build_doa2u([mesh(TRIANGLE)]), build_doa2u_cat([(1, 0, 0)])
         base = build_base()
         self.assertEqual(
-            costume.convert_costume(costume.encrypt_xpr(bank), costume.encrypt_cat(cat), *base),
+            costume.convert_costume(encrypt(bank, 12, len(bank) - 12), encrypt(cat, 20, u32(cat, 16)), *base),
             costume.convert_costume(bank, cat, *base))
 
     def test_the_banks_layout(self):

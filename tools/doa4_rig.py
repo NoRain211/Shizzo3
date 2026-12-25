@@ -5,7 +5,7 @@ try:
 except ImportError:
     np = None
 
-import doa2u_costume
+import doa2u_format
 
 # Stock DOA2U left-eye bone (bone 17) offsets from head (bone 1) in model units;
 # right eye (bone 21) mirrors X. Measured from stock head/eye world matrices.
@@ -54,8 +54,8 @@ def moved_points(model, bone, xyz):
 
 def measure_stock_offsets(cat, xpr):
     """Yield (bone, xyz) joint offsets measured from one decrypted DOA2U costume."""
-    objects = doa2u_costume.parse_doa2u(xpr)
-    for joint in doa2u_costume._read_joints(cat, False):
+    objects = doa2u_format.parse_doa2u(xpr)
+    for joint in doa2u_format.read_joints(cat, False):
         a = joint.bone
         if a not in PARENT or joint.parent != WRIST.get(a, PARENT[a]):
             continue

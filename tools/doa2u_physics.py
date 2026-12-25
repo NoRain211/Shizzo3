@@ -10,34 +10,19 @@ The two games read almost the same records.  What differs is what they name: a
 converted costume has other object numbers, vertex order and bone axes, and
 DOA3 has less room.  So every record is written again, with its own copy of
 whatever DOA3 relocates.  ``docs/doa2u-physics.md`` describes the records.
-
-Everything here is stdlib only and works on bytes the caller already holds.
 """
 
 from __future__ import annotations
 
-import logging
 import math
 import struct
-from dataclasses import dataclass
+from collections.abc import Iterator
 
-import doa2u_costume
+from doa2u_format import (
+    BONES, IDENTITY, TURNS, CostumeError, CostumeLayout, Object, cat_section, doa2u_lists, transpose, turn, u32 as _u32,
+)
 
-__all__ = [
-    "EffectEntry",
-    "PhysicsError",
-    "build_physics_section",
-    "convert_physics_section",
-    "link_object_turns",
-    "read_effect_table",
-]
-
-log = logging.getLogger(__name__)
-
-#: ``.cat`` version word. DOA2U writes 0x20, DOA3 writes 1.
-DOA2U_CAT_VERSION = 0x20
-
-#: ``(kind, offset)`` pairs, one per record, and the kind that ends them.
+#: The table's ``(kind, offset)`` pairs, one per record, and the kind that ends them.
 EFFECT_ENTRY_SIZE = 8
 EFFECT_TERMINATOR = -1
 
@@ -90,21 +75,6 @@ EXTRA_JOINTS = {18: 17, 22: 18, 0x20: 15, 0x21: 16}
 #: Capsule colliders: the axes their two centre values lie on, by span axis.
 CAPSULE_AXES = ((2, 1), (0, 2), (0, 1))
 
-IDENTITY = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-
-
-class PhysicsError(ValueError):
-    """The bytes handed in are not a costume ``.cat`` this module reads."""
-
-
-@dataclass(frozen=True)
-class EffectEntry:
-    """One ``(kind, offset)`` pair of a costume's effect table."""
-
-    kind: int
-    offset: int
-    index: int
-
 
 class _Drop(Exception):
     """A record DOA3 cannot show; the message says why."""
@@ -112,10 +82,6 @@ class _Drop(Exception):
 
 def _u16(data, offset):
     return struct.unpack_from("<H", data, offset)[0]
-
-
-def _u32(data, offset):
-    return struct.unpack_from("<I", data, offset)[0]
 
 
 def _floats(data, offset, count):
@@ -136,11 +102,7 @@ def _unit(v):
 
 
 def _turn(rows, v):
-    return tuple(sum(row[j] * v[j] for j in range(3)) for row in rows)
-
-
-def _transpose(rows):
-    return tuple(zip(*rows))
+    return tuple(value + 0.0 for value in turn(rows, v))  # an axis swap must not write -0.0
 
 
 def _product(a, b):
@@ -169,20 +131,20 @@ def _link_frame(direction, draw_pass=1):
         z = _unit((0.0, direction[2], -direction[1])) or (0.0, 0.0, -1.0)
     else:
         z = _unit((-direction[2], 0.0, direction[0])) or (-1.0, 0.0, 0.0)
-    return _transpose((_cross(y, z), y, z))
+    return transpose((_cross(y, z), y, z))
 
 
-def _twist(frame, turn, draw_pass=1):
+def _twist(frame, turn, draw_pass):
     """Take link-space points to the frame DOA3 gives the same link."""
     direction = [-row[1] for row in frame]
     after = _link_frame(_turn(turn, direction), draw_pass)
-    return _product(_transpose(after), _product(turn, frame))
+    return _product(transpose(after), _product(turn, frame))
 
 
 def _triangle_axes(a, b, c):
     first = _unit(_sub(b, a))
     third = first and _unit(_cross(first, _sub(c, a)))
-    return third and _transpose((first, _cross(third, first), third))
+    return third and transpose((first, _cross(third, first), third))
 
 
 def _fit_rotation(pairs):
@@ -197,7 +159,7 @@ def _fit_rotation(pairs):
         return None
     before = _triangle_axes(a[0], b[0], c[0])
     after = _triangle_axes(a[1], b[1], c[1])
-    return after and _product(after, _transpose(before))
+    return after and _product(after, transpose(before))
 
 
 def _turn_angle(raw, axis, out, turn):
@@ -247,32 +209,14 @@ def _convert_collider(shape, values, turn, move):
     return shape, (float(out), *centre, radius, *span)
 
 
-def section_offsets(cat: bytes) -> tuple[int, int, int, int]:
-    """Return the four section offsets of a plaintext costume ``.cat``."""
-    if len(cat) < 20:
-        raise PhysicsError("costume .cat shorter than its header")
-    offsets = struct.unpack_from("<IIII", cat, 4)
-    for offset in offsets:
-        if offset < 20 or offset > len(cat):
-            raise PhysicsError("section offset %#x outside the file" % offset)
-    if list(offsets) != sorted(offsets):
-        raise PhysicsError("section offsets are not in order")
-    return offsets
-
-
-def read_effect_table(section: bytes) -> tuple[EffectEntry, ...]:
-    """Read the ``(kind, offset)`` table at the start of section 1."""
+def _effects(section: bytes) -> list[tuple[int, int]]:
+    """The ``(kind, offset)`` table at the start of section 1."""
     entries = []
     position = 0
-    while True:
-        if position + EFFECT_ENTRY_SIZE > len(section):
-            raise PhysicsError("effect table runs past the section")
-        kind = struct.unpack_from("<b", section, position)[0]
-        if kind == EFFECT_TERMINATOR:
-            return tuple(entries)
-        offset = struct.unpack_from("<I", section, position + 4)[0]
-        entries.append(EffectEntry(kind=kind, offset=offset, index=len(entries)))
+    while (kind := struct.unpack_from("<b", section, position)[0]) != EFFECT_TERMINATOR:
+        entries.append((kind, _u32(section, position + 4)))
         position += EFFECT_ENTRY_SIZE
+    return entries
 
 
 class _Group:
@@ -287,13 +231,14 @@ class _Group:
 class _Section:
     """Reads a DOA2U section 1 and writes the DOA3 one."""
 
-    def __init__(self, source, layout, xpr, lists):
-        self.source = source
+    def __init__(self, cat: bytes, layout: CostumeLayout, objects: list[Object]):
+        self.source = cat_section(cat, 2)
         self.layout = layout
+        self.source_objects = objects
+        lists = doa2u_lists(cat)
         #: The bone that draws each object; 0-14 are the same in both games.
         self.drawn_by = {obj: bone for bone, obj in lists.high + lists.low if bone < 15}
-        self.source_objects = doa2u_costume.parse_doa2u(xpr) if xpr else None
-        self.sizes = {n: len(place.vertex_map) for n, place in layout.objects.items()}
+        self.sizes = {n: place.count for n, place in layout.objects.items()}
         self.dropped = []
         self.ghosts = True
         self.blob = bytearray()
@@ -304,11 +249,11 @@ class _Section:
 
     def groups(self):
         groups = []
-        for entry in read_effect_table(self.source):
-            if entry.kind != -2:
-                groups.append(_Group(entry.kind, entry.offset))
+        for kind, offset in _effects(self.source):
+            if kind != -2:
+                groups.append(_Group(kind, offset))
             elif groups:
-                groups[-1].records.append(entry.offset)
+                groups[-1].records.append(offset)
         return groups
 
     def nodes(self, offset, count):
@@ -346,9 +291,7 @@ class _Section:
         return count
 
     def rest(self, number, reference):
-        """A source vertex's modelled position, or None without the model."""
-        if self.source_objects is None:
-            return None
+        """A source vertex's modelled position."""
         return self.source_objects[number].position(reference // 32)
 
     # mapping
@@ -358,19 +301,15 @@ class _Section:
         if place is None:
             raise _Drop("object %d is not in the converted model" % number)
         if place.index >= limit:
-            raise PhysicsError("object %d does not fit the record's field" % place.index)
+            raise CostumeError("object %d does not fit the record's field" % place.index)
         return place.index
 
     def vertex(self, number, reference, component=0):
         """Map one vertex offset, refusing any outside the object's own part."""
         vertex, at = divmod(reference, 32)
-        vertices = self.layout.objects[number].vertex_map
-        if at != component or vertex >= len(vertices):
-            raise PhysicsError("object %d has no vertex at %#x" % (number, reference))
-        mapped = vertices[vertex]
-        if mapped is None or mapped < 0:
-            raise PhysicsError("vertex %d of object %d was not converted" % (vertex, number))
-        return mapped * 32 + component
+        if at != component:
+            raise CostumeError(f"object {number} has no vertex at {reference:#x}")
+        return self.layout.objects[number].vertex(vertex) * 32 + component
 
     def bone(self, number):
         """DOA3's bone number, the turn into its axes and the position map."""
@@ -378,13 +317,12 @@ class _Section:
             return DOA3_MARKER_BONE, IDENTITY, tuple
         limb = LIMB_AXIS_BONES.get(number)
         number = number if limb is None else limb
-        if number not in self.layout.bones:
+        if number not in BONES:
             raise _Drop("bone %d is not in the converted skeleton" % number)
-        out = self.layout.bones[number]
-        turn, move = self.layout.turns[number], self.layout.move[number]
+        out, turn, move = BONES[number], TURNS[number], self.layout.move[number]
         if limb is None:
             return out, turn, move
-        back = _transpose(turn)
+        back = transpose(turn)
         return out, IDENTITY, lambda point: move(_turn(back, point))
 
     # writing
@@ -438,7 +376,7 @@ class _Section:
             head = 1 if _u32(source, at + 4) == NO_VERTEX else 3
             words = struct.unpack_from("<%dI" % (1 + head + _u32(source, at)), source, at)
             if any(point >= count for point in words[2:]):
-                raise PhysicsError("a normal chain names a point it does not have")
+                raise CostumeError("a normal chain names a point it does not have")
             used.update(words[2:])
             strips += words
             at += 4 * len(words)
@@ -453,7 +391,7 @@ class _Section:
             rows = b""
             while _u16(source, at) != 0xFFFF:
                 if _u16(source, at) >= count:
-                    raise PhysicsError("a normal chain names a point it does not have")
+                    raise CostumeError("a normal chain names a point it does not have")
                 normal = _turn(turn, _floats(source, at + 4, 3))
                 rows += source[at:at + 4] + struct.pack("<3f", *normal) + source[at + 16:at + 20]
                 at += 20
@@ -504,8 +442,6 @@ class _Section:
             # DOA3 takes +0x44 from the object's record, not from its vertices,
             # so the strand hangs from where the vertex was modelled instead.
             root = self.rest(record[2], anchor)
-            if root is None:
-                raise _Drop("it hangs from a vertex and the DOA2U model was not given")
             struct.pack_into("<I", record, 0x44, 0)
         record[2] = 0
         struct.pack_into("<3f", record, 0x14, *move(root))
@@ -533,13 +469,13 @@ class _Section:
         flat = self.references(references, sum(map(len, nodes)))
         if not _same_axes(turn):
             rest = iter(flat)
-            frame = None
+            frame, draw_pass = None, self.source[offset + 3]
             for link, points in enumerate(nodes):
                 pairs = [(point[:3], self.rest(number, found[0]))
                          for point, found in zip(points, [next(rest) for _ in points])
-                         if found and self.source_objects]
-                frame = _fit_rotation(pairs) or frame or _link_frame(self.settled(offset))
-                twist = _twist(frame, turn)
+                         if found]
+                frame = _fit_rotation(pairs) or frame or _link_frame(self.settled(offset), draw_pass)
+                twist = _twist(frame, turn, draw_pass)
                 nodes[link] = [(*_turn(twist, point), point[3]) for point in points]
         return (ids, self.add_nodes(nodes), self.add_references(number, flat), 0,
                 self.add_chain(chain, number, turn))
@@ -643,7 +579,7 @@ class _Section:
             words.append(self.vertex(origin, _u32(self.source, at)))
             found = self.references(at + 4, 1)[0]
             if not found:
-                raise PhysicsError("a vertex copy has no target")
+                raise CostumeError("a vertex copy has no target")
             words += self.flagged(target, found)
             at += 4 + 4 * len(found)
         # DOA2U's stage tag means "always". DOA3 (0x3ef90) copies for an even tag
@@ -725,7 +661,7 @@ class _Section:
                 lists = self.nodes(nodes, cells) if nodes else [[(0.0,) * 4]] * cells
                 flat = iter(self.references(at, sum(map(len, lists))))
                 found = [[next(flat) for _ in points] for points in lists]
-                if nodes and flags & 0x100 and self.source_objects:
+                if nodes and flags & 0x100:
                     lists = self.unhinged(number, rows, roots, lists, found)
                 order = [cell if cell // rows in writes else None for cell in order]
                 nodes = self.add_nodes([
@@ -754,7 +690,7 @@ class _Section:
             # strand's +0x44, so the edge stays where it was modelled.
             for column, root in enumerate(roots):
                 reference = _u32(source, _u32(source, offset + 0x50) + 4 * column)
-                if reference != NO_VERTEX and self.source_objects:
+                if reference != NO_VERTEX:
                     roots[column] = (*self.rest(number, reference), root[3])
         return roots
 
@@ -931,46 +867,42 @@ class _Section:
         return table.ljust(self.base, b"\0") + bytes(self.blob)
 
 
-def _open_section(cat, layout, xpr=None):
-    plain = doa2u_costume.decrypt_cat(cat)
-    if _u32(plain, 0) != DOA2U_CAT_VERSION:
-        raise PhysicsError("not a DOA2U costume .cat")
-    _, start, end, _ = section_offsets(plain)
-    return _Section(plain[start:end], layout, xpr, doa2u_costume._doa2u_lists(plain))
+def build_physics_section(cat: bytes, layout: CostumeLayout, objects: list[Object]) -> tuple[bytes, list[str]]:
+    """The DOA3 section 1 of a plain DOA2U ``.cat``, and a line for each thing left out.
 
-
-def build_physics_section(cat, layout, xpr=None) -> tuple[bytes, list[str]]:
-    """Return the DOA3 section 1 and a line for each thing left out.
-
-    See :func:`convert_physics_section`.
+    Every record gets the output's object numbers, vertex offsets and bone
+    axes; what DOA3 has no room or reader for is dropped.  ``objects`` is the
+    DOA2U model.
     """
-    try:
-        section = _open_section(cat, layout, xpr)
-        return section.build(), section.dropped
-    except (struct.error, IndexError) as error:
-        raise PhysicsError("a list or a physics record runs past its section") from error
+    section = _Section(cat, layout, objects)
+    return section.build(), section.dropped
 
 
-def convert_physics_section(cat, base_cat, layout, xpr=None) -> bytes:
-    """Rebuild a DOA2U costume's physics for its converted DOA3 model.
+def soft_body_bones(cat: bytes) -> Iterator[tuple[int, int, bool]]:
+    """``(object, DOA2U bone, stretches)`` for the objects the soft bodies draw.
 
-    ``layout`` is the converter's :class:`doa2u_costume.CostumeLayout`.  Every
-    record gets the output's object numbers, vertex offsets and bone axes, and
-    what DOA3 has no room or reader for is dropped and logged.  A
-    vertex outside the converted costume's own objects raises
-    :class:`PhysicsError`.
-
-    ``base_cat`` is not read: no record of the base costume survives.  ``xpr``
-    is the plain DOA2U model.  Without it, strands that hang from a vertex are
-    dropped, and tilted cloth is taken to hang straight down.
+    A strand (1) and a cloth (2) are in their bone's space and stretch with it;
+    a prop (3) has its own origin.
     """
-    section, dropped = build_physics_section(cat, layout, xpr)
-    for line in dropped:
-        log.info("physics: dropped %s", line)
-    return section
+    section = cat_section(cat, 2)
+    kind = 0
+    for entry, at in _effects(section):
+        kind = kind if entry == -2 else entry
+        if at == NO_CHANGE:
+            continue
+        if kind == 1:
+            if _u32(section, at + 0x44):  # without it the strand names no object, and the byte is 0
+                yield section[at + 2], section[at + 1], True
+            tag, obj = struct.unpack_from("<2H", section, _u32(section, at + 0x4C))
+            if tag >= 0xFFFE:
+                yield obj, section[at + 1], True
+        elif kind == 2:
+            yield section[at + 4], section[at + 2], True
+        elif kind == 3:
+            yield _u16(section, at), section[at + 3], False
 
 
-def link_object_turns(cat, layout) -> dict[int, tuple]:
+def link_object_turns(cat: bytes, objects: list[Object]) -> dict[int, tuple]:
     """How to turn the objects that a strand draws one for each link.
 
     Such an object is modelled in its link's axes, not a bone's.  Those follow
@@ -978,13 +910,13 @@ def link_object_turns(cat, layout) -> dict[int, tuple]:
     number -> 3x3 rows for its positions and normals; an object that needs no
     turn is left out.
     """
-    section = _open_section(cat, layout)
+    section = _Section(cat, CostumeLayout({}), objects)
     source, turns = section.source, {}
     for group in section.groups():
         for offset in group.records:
-            if group.kind != 1 or offset == NO_CHANGE or source[offset + 1] not in layout.turns:
+            if group.kind != 1 or offset == NO_CHANGE or source[offset + 1] not in TURNS:
                 continue
-            turn, draw_pass = layout.turns[source[offset + 1]], source[offset + 3]
+            turn, draw_pass = TURNS[source[offset + 1]], source[offset + 3]
             ids = _u32(source, offset + 0x4C)
             if _u16(source, ids) >= 0xFFFE or _same_axes(turn):
                 continue

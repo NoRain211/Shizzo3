@@ -19,7 +19,7 @@ except ImportError:
     np = None
 
 import disc_source
-import doa2u_costume
+import doa2u_format
 from doa4_format import (
     CAT_LIMIT,
     MAX_CHAIN_LINKS,
@@ -39,6 +39,7 @@ from doa4_format import (
 from doa4_physics import low_maps, mcl_objects, physics_section, records, vertex_indices
 from doa4_rig import PARENT, WRIST, adapt_skeleton, compare_skeleton, measure_stock_offsets, quantize
 import doa4_x360 as x360
+from xact import afs_index
 
 DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
@@ -63,9 +64,9 @@ RIG_OF = {"hyt": "ein", "cri": "kor", "bra": "jan"}
 
 def stock_shadow_prisms(cat, xpr):
     """The 15 shadow volumes of a stock DOA2U costume, one per bone."""
-    objects = doa2u_costume.parse_doa2u(xpr)
+    objects = doa2u_format.parse_doa2u(xpr)
     prisms = []
-    for number in doa2u_costume._doa2u_lists(cat).shadow:
+    for number in doa2u_format.doa2u_lists(cat).shadow:
         obj = objects[number]
         material = x360.Material(
             indices=np.frombuffer(obj.indices, "<u2").astype(np.int32),
@@ -76,32 +77,23 @@ def stock_shadow_prisms(cat, xpr):
 
 
 @lru_cache(maxsize=None)
-def load_stock_rig(stock, archive, host):
+def load_stock_rig(stock, host):
     """(``<host>00.cat``, 14 joint offsets, shadow prisms) from the DOA2U disc at ``stock``.
 
     A costume with weighted legs has no joints there to measure, so the offsets
     come from as many of the host's costumes as it takes.
     """
-    source = disc_source.open_source(str(stock))
-    try:
-        names, spans = disc_source.read_afs_index(source, archive)
-        spans = dict(zip(map(str.lower, names), spans))
-        offsets = {}
-        for number in range(25):
-            pair = [spans.get(f"{host}{number:02d}.{kind}") for kind in ("cat", "xpr")]
-            if None in pair:
-                if number == 0:
-                    raise ValueError(f"{host}00 is not on the DOA2U disc")
-                continue
-            cat, xpr = (source.read_at(archive, *span) for span in pair)
-            cat, xpr = doa2u_costume.decrypt_cat(cat), doa2u_costume.decrypt_xpr(xpr)
-            if number == 0:
-                template, prisms = cat, stock_shadow_prisms(cat, xpr)
-            offsets = {**dict(measure_stock_offsets(cat, xpr)), **offsets}
-            if offsets.keys() == PARENT.keys():
-                return template, offsets, prisms
-    finally:
-        source.close()
+    template, offsets = None, {}
+    for name in doa2u_format.list_costumes(stock):
+        if name[:3] != host:
+            continue
+        xpr, cat = doa2u_format.read_costume(stock, name)
+        cat, xpr = doa2u_format.decrypt_cat(cat), doa2u_format.decrypt_xpr(xpr)
+        if template is None:
+            template, prisms = cat, stock_shadow_prisms(cat, xpr)
+        offsets = {**dict(measure_stock_offsets(cat, xpr)), **offsets}
+        if offsets.keys() == PARENT.keys():
+            return template, offsets, prisms
     raise ValueError(f"no DOA2U costume of {host} has joints for bones {sorted(PARENT.keys() - offsets.keys())}")
 
 
@@ -976,7 +968,7 @@ def _shoulder_pivots(vertices, weights, mesh, delta):
 
 
 def joint_section(model, template):
-    stock = {(joint.bone, joint.parent): joint.pivots for joint in doa2u_costume._read_joints(template, False)}
+    stock = {(joint.bone, joint.parent): joint.pivots for joint in doa2u_format.read_joints(template, False)}
     leg_bones = leg_blend_objects(model)
     pairs = [(a, b) for a, b in PARENT.items() if a in model.joint and a not in leg_bones]
     out = bytearray(4 * (len(pairs) + 1))
@@ -1125,10 +1117,10 @@ def verify_converted(model, template, xpr, cat):
     """
     if len(cat) > CAT_LIMIT:
         raise ValueError(f"CAT size {len(cat)} exceeds limit {CAT_LIMIT}")
-    objects = doa2u_costume.parse_doa2u(xpr)
+    objects = doa2u_format.parse_doa2u(xpr)
     if len(objects) != len(model.mesh):
         raise ValueError("object count mismatch")
-    textures, texels = doa2u_costume._bank_textures(xpr)
+    textures, texels = doa2u_format.bank_textures(xpr)
     if len(textures) != len(model.textures):
         raise ValueError("texture count mismatch")
     for entry, (fmt, w, h, raw) in zip(textures, model.textures.values()):
@@ -1146,17 +1138,17 @@ def verify_converted(model, template, xpr, cat):
         if ix.size and ix.max() >= obj.vertex_count:
             raise ValueError(f"index out of range on OBJ {i}")
         for (command, start, count), src in zip(
-                doa2u_costume._doa2u_commands(obj), model.mesh[i].materials, strict=True):
+                doa2u_format.doa2u_commands(obj), model.mesh[i].materials, strict=True):
             if not np.isfinite(np.frombuffer(command, "<f4", 17, 0x20)).all():
                 raise ValueError(f"invalid material on OBJ {i}")
-            if any(u32(command, stage) >= len(textures) for stage in doa2u_costume._stages(command)):
+            if any(u32(command, stage) >= len(textures) for stage in doa2u_format.texture_stages(command)):
                 raise ValueError(f"texture index out of range on OBJ {i}")
             got = triangles(ix[start:start + count].tolist())
             expected = triangles(src.indices.tolist())
             if len(got) != len(expected) or not all(u == v or u == (v[1], v[0], v[2]) for u, v in zip(got, expected)):
                 raise ValueError(f"triangle mismatch on OBJ {i}")
     check_physics_limits(cat)
-    lists = doa2u_costume._doa2u_lists(cat)
+    lists = doa2u_format.doa2u_lists(cat)
     if max([*lists.shadow, *(obj for _bone, obj in lists.high + lists.low)]) >= len(objects):
         raise ValueError("draw list references invalid OBJ index")
     expected_legs = [(LEG_BLEND_PALETTE[b], obj) for b, obj in sorted(leg_bones.items())]
@@ -1173,7 +1165,7 @@ def verify_converted(model, template, xpr, cat):
             raise ValueError(f"APV set {k} rest pose mismatch")
         if len(ni) and (max(ni) >= len(model.vertices[mesh]) or not np.isfinite(ns).all()):
             raise ValueError(f"APV set {k} normals invalid")
-    for joint in doa2u_costume._read_joints(cat, False):
+    for joint in doa2u_format.read_joints(cat, False):
         a = joint.bone
         if a in leg_bones or model.joint[a] != joint.obj:
             raise ValueError(f"joint bone {a} object mismatch")
@@ -1195,7 +1187,7 @@ def verify_converted(model, template, xpr, cat):
 
 # ---- One costume from the discs ---------------------------------------------
 
-def convert_doa4_costume(name, body_tpr, body_cat, head_tpr, head_cat, host, rig):
+def convert_costume(name, body_tpr, body_cat, head_tpr, head_cat, host, rig):
     """Convert one DOA4 costume to a verified DOA2U (xpr, cat) at full resolution."""
     template, offsets, shadow_prisms = rig
     head = x360.Xpr2(f"{name[:3]}aa", head_tpr) if head_tpr is not None else None
@@ -1221,12 +1213,11 @@ def _disc_files(disc):
         raise ValueError("Choose a Dead or Alive 4 ISO or extracted disc folder")
     files = {}
     for archive in DOA4_ARCHIVES:
-        names, spans = disc_source.read_afs_index(disc, archive)
-        files.update((name.lower(), (archive, *span)) for name, span in zip(names, spans))
+        files.update((name, (archive, *span)) for name, span in afs_index(disc, archive).items())
     return files
 
 
-def list_doa4_costumes(source: Path) -> list[str]:
+def list_costumes(source: Path) -> list[str]:
     """Every costume stem on a DOA4 disc, including fighters no rig fits."""
     disc = disc_source.open_source(str(source))
     try:
@@ -1237,7 +1228,7 @@ def list_doa4_costumes(source: Path) -> list[str]:
                   if name.endswith(".tpr") and COSTUME_STEM.fullmatch(name[:-4]) and name[:-4] + ".cat" in files)
 
 
-def read_doa4_costume(source: Path, name: str):
+def read_costume(source: Path, name: str):
     """(body .tpr, body .cat, head .tpr, head .cat); no head files if the body draws its own head."""
     disc = disc_source.open_source(str(source))
     try:
@@ -1260,11 +1251,11 @@ def read_doa4_costume(source: Path, name: str):
         disc.close()
 
 
-def load_doa4_costume(source: Path, stock: Path, stock_archive: str, name: str) -> tuple[bytes, bytes]:
+def load_costume(source: Path, stock: Path, name: str) -> tuple[bytes, bytes]:
     """One costume of the DOA4 disc as a decrypted DOA2U (xpr, cat), on a rig of the DOA2U disc ``stock``."""
     host = RIG_OF.get(name[:3], name[:3])
     try:
-        return convert_doa4_costume(
-            name, *read_doa4_costume(source, name), host, load_stock_rig(stock, stock_archive, host))
+        return convert_costume(
+            name, *read_costume(source, name), host, load_stock_rig(stock, host))
     except (LookupError, struct.error) as error:
         raise ValueError(f"malformed costume: {error!r}") from error

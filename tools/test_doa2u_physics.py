@@ -3,41 +3,31 @@
 import struct
 import unittest
 
-import doa2u_costume as costume
 import doa2u_physics as physics
+from doa2u_format import TURNS, CostumeError, CostumeLayout, ObjectLayout, parse_doa2u, u32
 from test_doa2u_costume import build_doa2u, mesh
 
 TABLE = 0x800  # room for the effect table before a test's records
 SHOWN = 1
 
-STILL, LIMB = 1, 7
-#: The limb bone's axes: (x, y, z) -> (z, y, -x), then half a metre up.
-LIMB_TURN = ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0))
+#: A bone with the same axes in both games, and one whose move turns its points
+#: into DOA3's axes, (x, y, z) -> (z, y, -x), and then takes them half a metre up.
+STILL, LIMB = 1, 14
 
 
 def limb_move(point):
     return point[2], point[1] + 0.5, -point[0]
 
 
-#: Source object -> converted object and vertex order. Object 9 is not converted.
-VERTICES = [2, 0, 3, 1]
-LAYOUT = costume.CostumeLayout(
-    objects={0: costume.ObjectLayout(5, 0, VERTICES),
-             1: costume.ObjectLayout(6, 0, list(range(400, 0, -1)))},
-    bones={STILL: 1, LIMB: 6},
-    turns={STILL: physics.IDENTITY, LIMB: LIMB_TURN},
-    move={STILL: tuple, LIMB: limb_move})
+#: Objects 0 and 1 joined others in the output. Object 9 is not converted.
+LAYOUT = CostumeLayout({STILL: tuple, LIMB: limb_move}, {0: ObjectLayout(5, 10, 4), 1: ObjectLayout(6, 50, 400)})
 
 POINTS = [(0.0, 0.0, 0.0), (0.25, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, 0.0, 0.125)]
-MODEL = build_doa2u([mesh(POINTS)])
+MODEL = parse_doa2u(build_doa2u([mesh(POINTS)]))
 
 
 def u16(data, offset):
     return struct.unpack_from("<H", data, offset)[0]
-
-
-def u32(data, offset):
-    return struct.unpack_from("<I", data, offset)[0]
 
 
 def floats(data, offset, count):
@@ -119,34 +109,15 @@ class PhysicsCase(unittest.TestCase):
     def setUp(self):
         self.source = Source()
 
-    def build(self, xpr=MODEL):
+    def build(self):
         """The converted section, its ``(kind, offset)`` pairs and the dropped lines."""
-        section, dropped = physics.build_physics_section(self.source.cat(), LAYOUT, xpr)
-        entries = [(e.kind, e.offset) for e in physics.read_effect_table(section)]
-        return section, entries, dropped
+        section, dropped = physics.build_physics_section(self.source.cat(), LAYOUT, MODEL)
+        return section, physics._effects(section), dropped
 
     def assertNear(self, found, expected):
         self.assertEqual(len(found), len(expected))
         for a, b in zip(found, expected):
             self.assertAlmostEqual(a, b, places=5)
-
-
-class TableTest(unittest.TestCase):
-    def test_section_offsets_must_ascend_inside_the_file(self):
-        cat = bytearray(Source().cat())
-        self.assertEqual(physics.section_offsets(bytes(cat))[:2], (20, 40))
-        for bad in (22, 0xFFFF):
-            struct.pack_into("<I", cat, 12, bad)
-            with self.assertRaises(physics.PhysicsError):
-                physics.section_offsets(bytes(cat))
-
-    def test_a_table_needs_its_end(self):
-        with self.assertRaises(physics.PhysicsError):
-            physics.read_effect_table(struct.pack("<b3xI", 1, 0))
-
-    def test_an_empty_table(self):
-        section, dropped = physics.build_physics_section(Source().cat(), LAYOUT)
-        self.assertEqual((section, dropped), (struct.pack("<b3xI", -1, 0), []))
 
 
 class StrandTest(PhysicsCase):
@@ -160,12 +131,12 @@ class StrandTest(PhysicsCase):
         ids, points, references = struct.unpack_from("<3I", section, at + 0x4C)
         self.assertEqual(struct.unpack_from("<2H", section, ids), (0xFFFE, 5))
         self.assertEqual(floats(section, points + 16, 3), (1.0, 2.0, 3.0))
-        self.assertEqual(struct.unpack_from("<3I", section, references), (2 * 32 | 1, 0, 32))
+        self.assertEqual(struct.unpack_from("<3I", section, references), (10 * 32 | 1, 11 * 32, 13 * 32))
 
     def test_a_limb_turns_its_root_and_its_nodes(self):
         self.source.entry(1, self.source.strand([[(1.0, 2.0, 3.0)]], bone=LIMB))
-        section, [(_, at)], _ = self.build(None)
-        self.assertEqual(section[at + 1], 6)
+        section, [(_, at)], _ = self.build()
+        self.assertEqual(section[at + 1], LIMB)
         self.assertNear(floats(section, at + 0x14, 3), (0.75, 1.0, -0.25))
         # It hangs down in both, so its links' axes turn with the bone's.
         self.assertNear(floats(section, u32(section, at + 0x50), 3), (3.0, 2.0, -1.0))
@@ -176,38 +147,29 @@ class StrandTest(PhysicsCase):
         # runs along -Z with the axes (1, 0, 0), (0, 0, 1), (0, -1, 0).
         self.source.entry(1, self.source.strand([[(1.0, 2.0, 3.0)]], bone=LIMB,
                                                 push=(1.0, 0.0, 0.0)))
-        section, [(_, at)], _ = self.build(None)
+        section, [(_, at)], _ = self.build()
         self.assertNear(floats(section, u32(section, at + 0x50), 3), (-3.0, 2.0, 1.0))
 
     def test_a_vertex_outside_the_object_is_refused(self):
         for reference in (4 * 32, 8):
             self.source = Source()
             self.source.entry(1, self.source.strand(references=[reference]))
-            with self.assertRaises(physics.PhysicsError):
+            with self.assertRaises(CostumeError):
                 self.build()
-
-    def test_a_vertex_that_was_not_converted_is_refused(self):
-        layout = costume.CostumeLayout({0: costume.ObjectLayout(5, 0, [None])}, LAYOUT.bones,
-                                       LAYOUT.turns, LAYOUT.move)
-        self.source.entry(1, self.source.strand())
-        with self.assertRaises(physics.PhysicsError):
-            physics.build_physics_section(self.source.cat(), layout, MODEL)
 
     def test_an_object_or_bone_left_out_of_the_model_drops_it(self):
         self.source.entry(1, self.source.strand(name=9))
-        self.source.entry(1, self.source.strand(bone=3))
+        self.source.entry(1, self.source.strand(bone=22))
         _, entries, dropped = self.build()
         self.assertEqual(entries, [])
         self.assertIn("object 9", dropped[0])
-        self.assertIn("bone 3", dropped[1])
+        self.assertIn("bone 22", dropped[1])
 
     def test_a_vertex_it_hangs_from_becomes_its_root(self):
         self.source.entry(1, self.source.strand(bone=LIMB, anchor=32))
         section, [(_, at)], _ = self.build()
         self.assertNear(floats(section, at + 0x14, 3), limb_move(POINTS[1]))
         self.assertEqual(u32(section, at + 0x44), 0)
-        _, entries, dropped = self.build(None)
-        self.assertEqual((entries, len(dropped)), ([], 1))
 
     def test_too_many_links(self):
         self.source.entry(1, self.source.strand([[]] * 17, links=17))
@@ -217,30 +179,30 @@ class StrandTest(PhysicsCase):
 
     def test_colliders_turn_with_their_bone(self):
         rows = [(LIMB, 0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0), (0x80, 3, 1.0, 2.0, 3.0, 4.0, 0.0, 0.0),
-                (9, 3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0, 0xFF, *[0.0] * 6)]
+                (22, 3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0, 0xFF, *[0.0] * 6)]
         at = self.source.add(b"".join(struct.pack("<2B2x6f", *row) for row in rows))
         self.source.entry(1, self.source.strand(colliders=at))
         section, [(_, at)], dropped = self.build()
         at = u32(section, at + 0x48)
-        self.assertEqual(tuple(section[at:at + 2]), (6, 0))
+        self.assertEqual(tuple(section[at:at + 2]), (LIMB, 0))
         self.assertNear(floats(section, at + 4, 6), (5.0, 6.0, 3.5, 4.5, -2.0, -1.0))
         self.assertEqual(tuple(section[at + 28:at + 30]), (0xFF, 3))
         self.assertEqual(section[at + 57], 0xFF)
-        self.assertIn("bone 9", dropped[0])
+        self.assertIn("bone 22", dropped[0])
 
     def test_objects_drawn_one_per_link(self):
         ids = struct.pack("<2H", 0, 1)
         self.source.entry(1, self.source.strand([[], []], bone=LIMB, ids=ids))
         section, [(_, at)], _ = self.build()
         self.assertEqual(struct.unpack_from("<2H", section, u32(section, at + 0x4C)), (5, 6))
-        turns = physics.link_object_turns(self.source.cat(), LAYOUT)
+        turns = physics.link_object_turns(self.source.cat(), MODEL)
         self.assertEqual(sorted(turns), [0, 1])
-        for row, expected in zip(turns[0], LIMB_TURN):
+        for row, expected in zip(turns[0], TURNS[LIMB]):
             self.assertNear(row, expected)
 
     def test_objects_on_a_bone_with_the_same_axes_need_no_turn(self):
         self.source.entry(1, self.source.strand([[]], ids=struct.pack("<2H", 0, 0)))
-        self.assertEqual(physics.link_object_turns(self.source.cat(), LAYOUT), {})
+        self.assertEqual(physics.link_object_turns(self.source.cat(), MODEL), {})
 
 
 class SheetTest(PhysicsCase):
@@ -251,7 +213,7 @@ class SheetTest(PhysicsCase):
         self.source.entry(2, self.source.sheet(2, 2, references=[0, 32, 64, 0xFFFFFFFF]))
         section, [(_, at)], dropped = self.build()
         self.assertEqual((tuple(section[at:at + 8]), dropped), ((0, 1, 1, 1, 5, 2, 2, 0xFF), []))
-        self.assertEqual(self.references(section, at, 4), (64, 0, 96, 0xFFFFFFFF))
+        self.assertEqual(self.references(section, at, 4), (10 * 32, 11 * 32, 12 * 32, 0xFFFFFFFF))
 
     def written(self, section, at):
         """``(column, node, vertex)`` as DOA3 (0x3fa50) reads them: a cell whose
@@ -283,9 +245,9 @@ class SheetTest(PhysicsCase):
                 for column, node, vertex in self.written(section, at):
                     vertices.append(vertex)
                     self.assertEqual(node, nodes[0][0] if nodes else (0.0, 0.0, 0.0))
-                    # Vertex n of object 1 went to 400 - n, and hangs at x = n.
-                    self.assertEqual(floats(section, roots + 16 * column, 1)[0], 400 - vertex)
-            self.assertEqual(sorted(vertices), list(range(381, 401)))
+                    # Vertex n of object 1 went to 50 + n, and hangs at x = n.
+                    self.assertEqual(floats(section, roots + 16 * column, 1)[0], vertex - 50)
+            self.assertEqual(sorted(vertices), list(range(50, 70)))
 
     def test_the_matrix_pool_drops_the_least_visible(self):
         for drawn in (1, 0, 1):
@@ -307,7 +269,7 @@ class OtherKindsTest(PhysicsCase):
     def test_a_node_on_a_limb(self):
         self.source.entry(3, self.source.node(bone=LIMB, mode=4))
         section, [(_, at)], _ = self.build()
-        self.assertEqual((u16(section, at), section[at + 2], section[at + 3]), (5, 2, 6))
+        self.assertEqual((u16(section, at), section[at + 2], section[at + 3]), (5, 2, LIMB))
         self.assertNear(floats(section, at + 4, 3), (3.0, 2.5, -1.0))
 
     def test_a_third_node_is_drawn_by_a_strand(self):
@@ -337,14 +299,14 @@ class OtherKindsTest(PhysicsCase):
 
     def test_points(self):
         section, [(_, at)], _ = self.points(LIMB)
-        self.assertEqual((section[at], u16(section, at + 2)), (6, 5))
+        self.assertEqual((section[at], u16(section, at + 2)), (LIMB, 5))
         self.assertNear(floats(section, u32(section, at + 0x1C), 4), (3.0, 2.5, -1.0, 0.5))
-        self.assertEqual(u32(section, u32(section, at + 0x24)), 0)
+        self.assertEqual(u32(section, u32(section, at + 0x24)), 11 * 32)
 
     def test_points_follow_the_bone_that_draws_their_object(self):
         self.source.drawn = [(LIMB, 0)]
         section, [(_, at)], _ = self.points(STILL)
-        self.assertEqual(section[at], 6)
+        self.assertEqual(section[at], LIMB)
         self.assertNear(floats(section, u32(section, at + 0x1C), 3), (3.0, 2.5, -1.0))
 
     def test_an_emitter(self):
@@ -353,7 +315,7 @@ class OtherKindsTest(PhysicsCase):
         struct.pack_into("<3f", record, 0x1C, 1.0, 2.0, 3.0)
         self.source.entry(0, self.source.add(bytes(record)))
         section, [(_, at)], _ = self.build()
-        self.assertEqual((section[at + 1], u16(section, at + 0x32)), (6, 5))
+        self.assertEqual((section[at + 1], u16(section, at + 0x32)), (LIMB, 5))
         self.assertNear(floats(section, at + 0x1C, 3), (3.0, 2.5, -1.0))
 
     def test_copied_vertices(self):
@@ -363,7 +325,7 @@ class OtherKindsTest(PhysicsCase):
         # An odd tag would copy on one stage only.
         self.assertEqual(struct.unpack_from("<3H", section, at), (2, 5, 6))
         self.assertEqual(struct.unpack_from("<4I", section, u32(section, at + 8)),
-                         (0, 400 * 32 | 1, 398 * 32, 0xFFFFFFFF))
+                         (11 * 32, 50 * 32 | 1, 52 * 32, 0xFFFFFFFF))
 
     def test_moving_normals(self):
         chain = self.source.chain([0, 32, 64])
@@ -372,8 +334,8 @@ class OtherKindsTest(PhysicsCase):
         self.assertEqual((u16(section, at), dropped), (5, []))
         at = u32(section, at + 4)
         self.assertEqual(u16(section, at), 3)
-        self.assertEqual(struct.unpack_from("<3I", section, u32(section, at + 4)), (64, 0, 96))
-        self.assertEqual(struct.unpack_from("<2I", section, u32(section, at + 0x10)), (1, 76))
+        self.assertEqual(struct.unpack_from("<3I", section, u32(section, at + 4)), (10 * 32, 11 * 32, 12 * 32))
+        self.assertEqual(struct.unpack_from("<2I", section, u32(section, at + 0x10)), (1, 10 * 32 + 12))
 
     def test_too_many_moving_normals(self):
         self.source.entry(-5, self.source.words(1, self.source.chain([0] * 401, ())))
@@ -391,7 +353,7 @@ class CapacityTest(PhysicsCase):
         self.assertEqual((len(entries), len(dropped)), (40, 1))
         self.assertIn("DOA3 holds 40", dropped[0])
         for _, at in entries:
-            self.assertEqual(u32(section, u32(section, at + 0x54)), 65)
+            self.assertEqual(u32(section, u32(section, at + 0x54)), 10 * 32 | 1)
 
     def test_entries_that_share_a_record_get_their_own(self):
         at = self.source.strand()
@@ -417,29 +379,18 @@ class CapacityTest(PhysicsCase):
         self.assertEqual((entries[1], len(dropped)), ((-2, 0xFFFFFFFF), 1))
 
 
-class InputTest(PhysicsCase):
-    def test_what_is_dropped_is_logged(self):
-        self.source.entry(8, TABLE)
-        with self.assertLogs("doa2u_physics", "INFO") as logs:
-            section = physics.convert_physics_section(self.source.cat(), b"", LAYOUT)
-        self.assertEqual((section, len(logs.output)), (struct.pack("<b3xI", -1, 0), 1))
+class SoftBodyBonesTest(PhysicsCase):
+    def test_a_strand_names_the_object_it_hangs_from_only_with_an_offset(self):
+        for anchor, expected in ((0, [(0, STILL, True)]), (32, [(0, STILL, True), (0, STILL, True)])):
+            self.source = Source()
+            self.source.entry(1, self.source.strand(anchor=anchor))
+            self.assertEqual(list(physics.soft_body_bones(self.source.cat())), expected)
 
-    def test_encrypted_input(self):
-        self.source.entry(1, self.source.strand())
-        plain = self.source.cat()
-        cipher = costume.encrypt_cat(plain, 0x1234)
-        self.assertNotEqual(cipher, plain)
-        self.assertEqual(physics.build_physics_section(cipher, LAYOUT),
-                         physics.build_physics_section(plain, LAYOUT))
-
-    def test_a_doa3_cat_is_refused(self):
-        with self.assertRaises(physics.PhysicsError):
-            physics.build_physics_section(struct.pack("<I", 1) + self.source.cat()[4:], LAYOUT)
-
-    def test_a_record_past_the_section_is_refused(self):
-        self.source.entry(1, 0xFFFF)
-        with self.assertRaises(physics.PhysicsError):
-            self.build()
+    def test_a_cloth_and_a_prop(self):
+        self.source.entry(2, self.source.sheet(2, 2, name=1))
+        self.source.entry(3, self.source.node(name=0, bone=LIMB))
+        self.assertEqual(list(physics.soft_body_bones(self.source.cat())),
+                         [(1, STILL, True), (0, LIMB, False)])
 
 
 if __name__ == "__main__":

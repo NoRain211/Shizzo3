@@ -4330,17 +4330,13 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     }
     flushSegment(presenter);
 
-    if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
-        base -= RECOMP_XBOX_CACHED_ALIAS;
-    }
+    base = recomp_uncached_address(base);
     if (size == 0u || static_cast<uint64_t>(base) + size > UINT64_C(0x100000000)) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }
 
     const auto released = [&](uint32_t data) {
-        if (data >= RECOMP_XBOX_CACHED_ALIAS && data - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
-            data -= RECOMP_XBOX_CACHED_ALIAS;
-        }
+        data = recomp_uncached_address(data);
         return static_cast<uint64_t>(data) >= static_cast<uint64_t>(base) &&
                static_cast<uint64_t>(data) < static_cast<uint64_t>(base) + static_cast<uint64_t>(size);
     };

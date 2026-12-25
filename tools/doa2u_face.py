@@ -5,22 +5,15 @@ shapes: blinks, mouth shapes, expressions, and the same for the chest's bounce
 and the fingers.  DOA2U keeps the shapes in section 2 of the costume ``.cat``
 (``apv``) and which pose uses which shape in section 0 (``apa``); DOA3 keeps
 both in section 2 (``LNK``).  ``docs/doa2u-physics.md`` describes the two.
-
-Everything here is stdlib only and works on bytes the caller already holds.
 """
 
 from __future__ import annotations
 
-import logging
 import math
 import struct
 from dataclasses import dataclass
 
-import doa2u_costume
-
-__all__ = ["FaceError", "build_face_section", "convert_face_section"]
-
-log = logging.getLogger(__name__)
+from doa2u_format import TURNS, CostumeError, CostumeLayout, doa2u_lists, pose_tables, turn, u32 as _u32
 
 #: DOA3 stores positions as 16-bit fractions of a metre, normals as fractions.
 POSITION_SCALE = 32768
@@ -63,10 +56,6 @@ HALF_CLOSED = 27
 THREE_FRAME_POSES = (10,)
 
 
-class FaceError(ValueError):
-    """The bytes handed in are not shapes this module reads."""
-
-
 @dataclass
 class _Shapes:
     """One ``apv`` set, with the left hand's mirroring undone."""
@@ -76,10 +65,6 @@ class _Shapes:
     positions: list  # per shape, one point per vertex; shape 0 is the rest pose
     normal_vertices: list
     normals: list
-
-
-def _u32(data, offset):
-    return struct.unpack_from("<I", data, offset)[0]
 
 
 def _triples(data, offset, count, flip):
@@ -101,7 +86,7 @@ def _shape_sets(cat):
         references = struct.unpack_from("<%dI" % count, cat, base + places)
         normal_references = struct.unpack_from("<%dI" % normal_count, cat, base + normal_places)
         if any(r % 32 for r in references) or any(r % 32 != 12 for r in normal_references):
-            raise FaceError("shape set %d is not aligned to vertices" % number)
+            raise CostumeError("shape set %d is not aligned to vertices" % number)
         sets.append(_Shapes(
             mesh & 0x7FFFFFFF, [r // 32 for r in references],
             [_triples(cat, base + position, count, flip) for position, _ in offsets],
@@ -110,31 +95,12 @@ def _shape_sets(cat):
     return sets
 
 
-def _pose_tables(cat):
-    """Per table (hands, eyes, mouth): pose -> its shapes, the in-betweens first.
-
-    Offsets in this block count from file offset 0x14.
-    """
-    entry = 0x14
-    while _u32(cat, entry) and _u32(cat, entry + 4) != 6:
-        entry += 8
-    block = 0x14 + _u32(cat, entry)
-    if block == 0x14 or cat[block:block + 4] != b"apa\0":
-        return [{}, {}, {}]
+def _pose_shapes(cat):
+    """Per table (hands, eyes, mouth): pose -> its shapes, the in-betweens first."""
     tables = []
-    for number in range(_u32(cat, block + 4)):
-        count, poses, chain_count, chains = struct.unpack_from(
-            "<4I", cat, 0x14 + _u32(cat, block + 8 + 4 * number))
-        between = {}
-        lists = [struct.unpack_from("<2I", cat, 0x14 + chains + 8 * i) for i in range(chain_count)]
-        for _start, at in sorted(lists, key=lambda item: item[0] != 0):
-            at += 0x14
-            while cat[at] != 0xFF:
-                between.setdefault(cat[at], list(cat[at + 2:at + 2 + min(cat[at + 1], 2)]))
-                at += 4
+    for poses, between in pose_tables(cat) or [([], {})] * 3:
         table = {}
-        for i in range(count):
-            pose, shape = cat[0x14 + poses + 2 * i:0x16 + poses + 2 * i]
+        for pose, shape in poses:
             table.setdefault(pose, []).append([*between.get(shape, []), shape])
         tables.append(table)
     return tables
@@ -147,7 +113,7 @@ def _pack(values, scale, clamp=False):
         # A normal that turns right over changes by up to 2, twice the range.
         packed = [min(limit, max(-limit, value)) for value in packed]
     if any(abs(value) > limit for value in packed):
-        raise FaceError("a shape reaches further than DOA3's 16 bits hold")
+        raise CostumeError("a shape reaches further than DOA3's 16 bits hold")
     return packed
 
 
@@ -269,19 +235,11 @@ def _hand_poses(table):
     return poses
 
 
-def _mapped(vertices, places, mesh):
-    out = []
-    for vertex in vertices:
-        if vertex >= len(places) or places[vertex] is None or places[vertex] < 0:
-            raise FaceError("object %d has no vertex %d for its shapes" % (mesh, vertex))
-        if places[vertex] > 0x7FFF:
-            raise FaceError("vertex %d is past the 15 bits DOA3 reads" % places[vertex])
-        out.append(places[vertex])
+def _mapped(vertices, place):
+    out = [place.vertex(vertex) for vertex in vertices]
+    if max(out, default=0) > 0x7FFF:
+        raise CostumeError(f"vertex {max(out)} is past the 15 bits DOA3 reads")
     return out
-
-
-def _turn(rows, v):
-    return tuple(sum(row[j] * v[j] for j in range(3)) for row in rows)
 
 
 def _wanted(base, number):
@@ -296,87 +254,69 @@ def _wanted(base, number):
     return {pose for pose in range(1, count) if _u32(base.cat, at + 8 + 8 * pose)}
 
 
-def build_face_section(cat, base_cat, layout) -> tuple[bytes, list[str]]:
-    """Return the DOA3 section 2 and a line for each shape that stays at rest.
+def build_face_section(cat: bytes, base_cat: bytes, layout: CostumeLayout) -> tuple[bytes, list[str]]:
+    """The DOA3 section 2 of a plain DOA2U ``.cat``, and a line for each shape that stays at rest.
 
-    See :func:`convert_face_section`.
+    A pose DOA3 has and the DOA2U costume lacks stays at the modelled rest.
+    ``base_cat`` tells what the fighter's own expressions look like in DOA3.
     """
-    cat = doa2u_costume.decrypt_cat(cat)
     base, missing = _Base(base_cat), []
-    try:
-        sets, pose_tables = _shape_sets(cat), _pose_tables(cat)
-        drawn = {}
-        for bone, number in doa2u_costume._doa2u_lists(cat).high:
-            drawn.setdefault(bone, number)
-        entries = [None] * ENTRY_COUNT
-        tables = [_face_table({}, 0), _face_table({}, 0), _hand_table({}, 0), _hand_table({}, 0),
-                  CHEST_SPRING]
-        for number, (name, entry, normal_entry) in enumerate(SET_ENTRIES):
-            if number >= len(sets):
-                if number != CHEST:
-                    missing.append("%s: the costume has no shapes" % name)
+    sets, poses_of = _shape_sets(cat), _pose_shapes(cat)
+    drawn = {}
+    for bone, number in doa2u_lists(cat).high:
+        drawn.setdefault(bone, number)
+    entries = [None] * ENTRY_COUNT
+    tables = [_face_table({}, 0), _face_table({}, 0), _hand_table({}, 0), _hand_table({}, 0),
+              CHEST_SPRING]
+    for number, (name, entry, normal_entry) in enumerate(SET_ENTRIES):
+        if number >= len(sets):
+            if number != CHEST:
+                missing.append("%s: the costume has no shapes" % name)
+            continue
+        shapes, bone = sets[number], SET_BONES[number]
+        place, shown = layout.objects.get(shapes.mesh), layout.objects.get(drawn.get(bone))
+        if not place or not shown or place.index != shown.index:
+            missing.append("%s: DOA3 draws bone %d with another object" % (name, bone))
+            continue
+        table = {EYES: 0, MOUTH: 1, RIGHT_HAND: 2, LEFT_HAND: 3}.get(number)
+        if number == CHEST:
+            if len(shapes.positions) < 3:
+                missing.append("chest: the costume has no up and down shapes")
                 continue
-            shapes, bone = sets[number], SET_BONES[number]
-            place, shown = layout.objects.get(shapes.mesh), layout.objects.get(drawn.get(bone))
-            if not place or not shown or place.index != shown.index:
-                missing.append("%s: DOA3 draws bone %d with another object" % (name, bone))
-                continue
-            table = {EYES: 0, MOUTH: 1, RIGHT_HAND: 2, LEFT_HAND: 3}.get(number)
-            if number == CHEST:
-                if len(shapes.positions) < 3:
-                    missing.append("chest: the costume has no up and down shapes")
-                    continue
-                poses = {1: [1], 2: [2]}  # up, then down
-            elif number == EYES:
-                poses = _face_poses(pose_tables[1], EYE_POSES, shapes, base, entry, table)
-            elif number == MOUTH:
-                poses = _face_poses(pose_tables[2], MOUTH_POSES, shapes, base, entry, table)
-            else:
-                poses = _hand_poses(pose_tables[0])
-            if table is not None:
-                lost = sorted(_wanted(base, table) - poses.keys())
-                if lost:
-                    missing.append("%s: poses %s stay at rest" % (name, ", ".join(map(str, lost))))
-            used = list(dict.fromkeys(shape for frames in poses.values() for shape in frames))
-            if any(shape >= len(shapes.positions) for shape in used):
-                raise FaceError("%s: a pose names a shape that is not there" % name)
-            if table is not None and table < 2 and len(used) > FACE_SHAPES:
-                raise FaceError("%s: %d shapes, DOA3 mixes %d" % (name, len(used), FACE_SHAPES))
-            if not used or not shapes.vertices:
-                continue
-            move, turn = layout.move[bone], layout.turns[bone]
-            entries[entry] = _entry(
-                _mapped(shapes.vertices, place.vertex_map, shapes.mesh),
-                [[move(point) for point in shapes.positions[s]] for s in (0, *used)],
-                POSITION_SCALE)
-            if normal_entry is not None and shapes.normal_vertices:
-                entries[normal_entry] = _entry(
-                    _mapped(shapes.normal_vertices, place.vertex_map, shapes.mesh),
-                    [[_turn(turn, normal) for normal in shapes.normals[s]] for s in (0, *used)],
-                    NORMAL_SCALE, clamp=True)
-            order = {shape: i for i, shape in enumerate(used)}
-            numbered = {pose: [order[shape] for shape in frames] for pose, frames in poses.items()}
-            if table is not None and table < 2:
-                tables[table] = _face_table({p: f[0] for p, f in numbered.items()}, len(used))
-            elif table is not None:
-                tables[table] = _hand_table(numbered, len(used))
-    except (struct.error, IndexError) as error:
-        raise FaceError("the shapes run past the end of the .cat") from error
+            poses = {1: [1], 2: [2]}  # up, then down
+        elif number == EYES:
+            poses = _face_poses(poses_of[1], EYE_POSES, shapes, base, entry, table)
+        elif number == MOUTH:
+            poses = _face_poses(poses_of[2], MOUTH_POSES, shapes, base, entry, table)
+        else:
+            poses = _hand_poses(poses_of[0])
+        if table is not None:
+            lost = sorted(_wanted(base, table) - poses.keys())
+            if lost:
+                missing.append("%s: poses %s stay at rest" % (name, ", ".join(map(str, lost))))
+        used = list(dict.fromkeys(shape for frames in poses.values() for shape in frames))
+        if any(shape >= len(shapes.positions) for shape in used):
+            raise CostumeError("%s: a pose names a shape that is not there" % name)
+        if table is not None and table < 2 and len(used) > FACE_SHAPES:
+            raise CostumeError("%s: %d shapes, DOA3 mixes %d" % (name, len(used), FACE_SHAPES))
+        if not used or not shapes.vertices:
+            continue
+        move = layout.move[bone]
+        entries[entry] = _entry(
+            _mapped(shapes.vertices, place),
+            [[move(point) for point in shapes.positions[s]] for s in (0, *used)],
+            POSITION_SCALE)
+        if normal_entry is not None and shapes.normal_vertices:
+            entries[normal_entry] = _entry(
+                _mapped(shapes.normal_vertices, place),
+                [[turn(TURNS[bone], normal) for normal in shapes.normals[s]] for s in (0, *used)],
+                NORMAL_SCALE, clamp=True)
+        order = {shape: i for i, shape in enumerate(used)}
+        numbered = {pose: [order[shape] for shape in frames] for pose, frames in poses.items()}
+        if table is not None and table < 2:
+            tables[table] = _face_table({p: f[0] for p, f in numbered.items()}, len(used))
+        elif table is not None:
+            tables[table] = _hand_table(numbered, len(used))
     first = _with_offsets(entries)
     head = struct.pack("<4s4s6I", b"LNK\0", b"0100", 2, 0x10, 0x20, 0x20 + len(first), 0, 0)
     return head + first + _with_offsets(tables), missing
-
-
-def convert_face_section(cat, xpr, base_cat, base_xpr, layout) -> bytes:
-    """Rebuild a DOA2U costume's face, chest and hand shapes for DOA3.
-
-    ``layout`` is the converter's :class:`doa2u_costume.CostumeLayout`.  A pose
-    DOA3 has and the DOA2U costume lacks stays at the modelled rest and is
-    logged.  A shape vertex outside the converted costume's own object raises
-    :class:`FaceError`.  ``base_cat`` tells what the fighter's own expressions
-    look like in DOA3; the two models are not needed.
-    """
-    section, missing = build_face_section(cat, base_cat, layout)
-    for line in missing:
-        log.info("face: %s", line)
-    return section

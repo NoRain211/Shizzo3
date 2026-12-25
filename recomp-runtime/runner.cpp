@@ -1167,7 +1167,7 @@ std::vector<AnalogPulse> inputAnalogPulses;
     if (inputReplayFile != nullptr) {
         inputSource = sampleInputReplay;
     } else if (inputRecordFile != nullptr) {
-        inputRecordedSource = inputStartPulseEnabled ? sampleInputPulse : recomp_input_host_sample;
+        inputRecordedSource = inputSource;
         inputSource = sampleInputRecord;
     }
     ramHashBase = ram;

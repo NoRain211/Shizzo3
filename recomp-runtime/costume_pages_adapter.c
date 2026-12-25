@@ -831,8 +831,10 @@ static bool find_costume(const char *text, size_t length, uint8_t *select, uint8
     if (prefix == COSTUME_PREFIXES || pick > 0x18) return false;
     *select = (uint8_t)pick;
     if (text[3] == '@') {
-        *id = (uint8_t)strtoul(text + 4, NULL, 10);
-        return *id < 0x40;
+        char *end;
+        const unsigned long number = strtoul(text + 4, &end, 10);
+        *id = (uint8_t)number;
+        return end == text + length && number < 0x40;
     }
     const char *xpr, *cat;
     for (unsigned i = 0; costume_tables_get(&tables, prefix, i, &xpr, &cat); ++i) {

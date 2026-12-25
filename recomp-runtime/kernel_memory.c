@@ -400,12 +400,7 @@ static void bridge_mm_free_system_memory(void)
 
 static void bridge_mm_get_physical_address(void)
 {
-    uint32_t address = kernel_arg(1u);
-
-    if (address >= RECOMP_XBOX_CACHED_ALIAS && address - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
-        address -= RECOMP_XBOX_CACHED_ALIAS;
-    }
-    kernel_return(1u, address);
+    kernel_return(1u, recomp_uncached_address(kernel_arg(1u)));
 }
 
 static void bridge_mm_lock_unlock_buffer_pages(void)

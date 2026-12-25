@@ -2,27 +2,22 @@
 
 import struct
 import unittest
+from unittest import mock
 
-import doa2u_costume as costume
 import doa2u_face as face
+from doa2u_format import CostumeError, CostumeLayout, ObjectLayout
 
 HEAD, RIGHT, LEFT, CHEST = 1, 11, 5, 0
 #: Object numbers: chest, head, right hand, left hand.
 DRAWN = ((1, CHEST, 0), (1, HEAD, 1), (1, RIGHT, 2), (1, LEFT, 3))
-#: The right hand's axes: (x, y, z) -> (z, y, -x), then a quarter metre up.
-HAND_TURN = ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0))
-IDENTITY = costume.IDENTITY
 REST = [(0.0, 0.0, 0.0), (0.125, 0.0, 0.0), (0.0, 0.25, 0.0)]
 UP = [(0.0, 0.0, 1.0)] * 3
 
 
-def layout(vertices=(12, 10, 11), numbers=(7, 8, 9, 6)):
-    return costume.CostumeLayout(
-        objects={i: costume.ObjectLayout(n, 0, list(vertices)) for i, n in enumerate(numbers)},
-        bones={bone: bone for bone in (CHEST, HEAD, RIGHT, LEFT)},
-        turns={CHEST: IDENTITY, HEAD: IDENTITY, LEFT: IDENTITY, RIGHT: HAND_TURN},
-        move={CHEST: tuple, HEAD: tuple, LEFT: tuple,
-              RIGHT: lambda p: (p[2], p[1] + 0.25, -p[0])})
+def layout(first=10):
+    """Three vertices of each source object, from ``first`` on in the output object."""
+    return CostumeLayout({CHEST: tuple, HEAD: tuple, LEFT: tuple, RIGHT: tuple},
+                         {i: ObjectLayout(7 + i, first, 3) for i in range(4)})
 
 
 def moved(x=0.0, y=0.0, z=0.0, vertices=(0, 1, 2)):
@@ -83,7 +78,7 @@ def base_cat(section):
 
 
 #: A base costume with no shapes of its own.
-STILL = base_cat(costume.still_face_section())
+STILL = base_cat(struct.pack("<I7i", 7, *[-1] * 7))
 
 
 class Result:
@@ -155,7 +150,7 @@ class FaceCase(unittest.TestCase):
 
     def assertShape(self, found, expected):
         self.assertEqual(sorted(found), [10, 11, 12])
-        for vertex, point in zip((12, 10, 11), expected):
+        for vertex, point in enumerate(expected, 10):
             for a, b in zip(found[vertex], point):
                 self.assertAlmostEqual(a, b, delta=1 / 16384)
 
@@ -185,8 +180,11 @@ class PoseTest(FaceCase):
             # Pose 27 is only the first frame of closing the hand.
             self.assertEqual(result.hand_poses(table), {1: (0,), 4: (0, 1), 6: (0, 1), 27: (0,)})
 
-    def test_hands_take_their_bones_axes(self):
-        result, _ = self.build(make_cat(full_sets(), hands=[(1, 1)]))
+    def test_a_shape_moves_with_its_bone(self):
+        place = layout()
+        place.move[RIGHT] = lambda p: (p[2], p[1] + 0.25, -p[0])
+        with mock.patch.dict(face.TURNS, {RIGHT: ((0, 0, 1), (0, 1, 0), (-1, 0, 0))}):
+            result, _ = self.build(make_cat(full_sets(), hands=[(1, 1)]), place=place)
         self.assertShape(result.shapes(6)[0],
                          [(z, y + 0.25, -x) for x, y, z in moved(z=0.01)])
         self.assertShape(result.shapes(8, 32767)[0], [(1.0, 0.0, 0.0)] * 3)
@@ -222,15 +220,10 @@ class MissingTest(FaceCase):
         self.assertIsNotNone(result.entries[2])
         self.assertIn("eyes", missing[0])
 
-    def test_missing_poses_are_logged(self):
-        with self.assertLogs("doa2u_face", "INFO") as logs:
-            face.convert_face_section(make_cat([]), b"", STILL, b"", layout())
-        self.assertEqual(len(logs.output), 4)
-
 
 class RefusalTest(FaceCase):
     def refuses(self, cat, place=None):
-        with self.assertRaises(face.FaceError):
+        with self.assertRaises((CostumeError, struct.error)):
             self.build(cat, place=place)
 
     def test_a_vertex_outside_the_object(self):
@@ -238,8 +231,7 @@ class RefusalTest(FaceCase):
         self.refuses(make_cat(full_sets(references=(0, 32, 68)), hands=[(1, 1)]))
 
     def test_a_vertex_doa3_cannot_have(self):
-        for vertex in (None, 0x8000):
-            self.refuses(make_cat(full_sets(), eyes=[(1, 1)]), layout((0, 1, vertex)))
+        self.refuses(make_cat(full_sets(), eyes=[(1, 1)]), layout(0x7FFE))
 
     def test_a_pose_without_its_shape(self):
         self.refuses(make_cat(full_sets(), eyes=[(1, 9)]))

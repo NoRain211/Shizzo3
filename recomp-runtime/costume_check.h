@@ -22,7 +22,7 @@ extern "C" {
 void recomp_costume_check_draw(uint32_t swap, uint32_t count, uint32_t index_data,
     uint32_t vertex_data, uint32_t stride, const uint16_t *indices, const float world[16]);
 /* Whether RECOMP_COSTUME_CHECK is on, read once. */
-int recomp_costume_check_enabled(void);
+bool recomp_costume_check_enabled(void);
 /* At a battle's start: the RECOMP_FORCE_COSTUME entry it should wear, the
    next one once the last is done. */
 unsigned recomp_costume_check_battle(void);

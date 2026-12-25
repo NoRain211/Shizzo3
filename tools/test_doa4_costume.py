@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-import doa2u_costume
+import doa2u_format
 import doa4_costume
 import doa4_format
 import doa4_physics
@@ -91,15 +91,15 @@ class Doa4ReaderTests(unittest.TestCase):
                 "hak00.tpr": b"HAK_T", "hak00.cat": no_head,
                 "kas07.tpr": b"ORPHAN",
             })
-            self.assertEqual(doa4_costume.list_doa4_costumes(disc), ["aya00", "hak00", "hel01", "kas06"])
-            self.assertEqual(doa4_costume.read_doa4_costume(disc, "kas06"), (b"KAS_T", own_head, None, None))
+            self.assertEqual(doa4_costume.list_costumes(disc), ["aya00", "hak00", "hel01", "kas06"])
+            self.assertEqual(doa4_costume.read_costume(disc, "kas06"), (b"KAS_T", own_head, None, None))
             # Helena's heads share one mesh; each costume has its own bow.
-            self.assertEqual(doa4_costume.read_doa4_costume(disc, "hel01"), (b"HEL_T", no_head, b"HELAA_T", b"HELAB_C"))
+            self.assertEqual(doa4_costume.read_costume(disc, "hel01"), (b"HEL_T", no_head, b"HELAA_T", b"HELAB_C"))
             with self.assertRaisesRegex(ValueError, "ayaaa.tpr is not on the DOA4 disc"):
-                doa4_costume.read_doa4_costume(disc, "aya00")
+                doa4_costume.read_costume(disc, "aya00")
             (disc / "snd.afs").unlink()
             with self.assertRaisesRegex(ValueError, "Choose a Dead or Alive 4"):
-                doa4_costume.list_doa4_costumes(disc)
+                doa4_costume.list_costumes(disc)
 
     def test_doa4_cat_commands_and_lists(self):
         stream = bytes([
@@ -393,7 +393,7 @@ class Doa4ConversionTests(unittest.TestCase):
         )
         sec = doa4_costume.joint_section(model, tmpl)
         cat = struct.pack("<5I", 0x20, 20, 20, 20, 20) + bytes(sec)
-        pivots = {joint.bone: np.array(joint.pivots) for joint in doa2u_costume._read_joints(cat, False)}
+        pivots = {joint.bone: np.array(joint.pivots) for joint in doa2u_format.read_joints(cat, False)}
         # Neck keeps template pivot.
         self.assertTrue(np.allclose(pivots[1], np.reshape(neck_piv, (4, 4))[:, :3], atol=1e-6))
         # Shoulder uses boundary centroids p0=(0.05,0,0), p1=(-0.05,0,0) ignoring unused v5.
@@ -434,7 +434,7 @@ class Doa4ConversionTests(unittest.TestCase):
             textures={(0, 0): (15, 4, 4, bytes(16))},
         )
         xpr = doa4_costume.make_xpr(model)
-        objs = doa2u_costume.parse_doa2u(xpr)
+        objs = doa2u_format.parse_doa2u(xpr)
         self.assertEqual([obj.weights for obj in objs], [0, 1])
         v9 = np.frombuffer(objs[1].vertices, "<f4").reshape(3, 9)
         self.assertTrue(np.allclose(v9[:, 3], [0.75, 0.5, 0.1], atol=1e-6))
@@ -446,8 +446,8 @@ class Doa4ConversionTests(unittest.TestCase):
              mock.patch.object(doa4_costume, "morph_sets", return_value=[]), \
              mock.patch.object(doa4_costume, "_fit_morphs", return_value=b""):
             cat = doa4_costume.make_cat(model, tmpl)
-        self.assertEqual(doa2u_costume._doa2u_lists(cat).weighted, [(doa4_costume.LEG_BLEND_PALETTE[6], 1)])
-        self.assertEqual([joint.bone for joint in doa2u_costume._read_joints(cat, False)], [1])
+        self.assertEqual(doa2u_format.doa2u_lists(cat).weighted, [(doa4_costume.LEG_BLEND_PALETTE[6], 1)])
+        self.assertEqual([joint.bone for joint in doa2u_format.read_joints(cat, False)], [1])
 
     def test_female_skin_shading_jann_hair_and_helena_bow_materials(self):
         np = doa4_format.np
