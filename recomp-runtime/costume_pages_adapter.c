@@ -23,6 +23,7 @@ static bool rewinds;
 void recomp_costume_pages_install(bool frames_rewind)
 {
     rewinds = frames_rewind;
+    memset(loaded_costumes, 0, sizeof loaded_costumes);
     /* costume_check.c draws only the frames it saves. */
     if (recomp_costume_check_enabled()) recomp_d3d_frame_adapter_set_suppressed(true, true);
 }
@@ -168,7 +169,8 @@ static void costume_scan(void)
             guest_string(find_data + 0x2c, name, sizeof name);
             for (char *c = name; *c; ++c)
                 if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
-            costume_tables_add(&tables, prefix, name, u32(find_data + 0x20));
+            costume_tables_add(&tables, prefix, name,
+                u32(find_data + 0x1c) != 0 ? UINT32_MAX : u32(find_data + 0x20));
         } while (call(FIND_NEXT, (const uint32_t[]){handle, find_data}, 2) != 0);
         call(FIND_CLOSE, &handle, 1);
         set_u8(COUNTS + prefix, (uint8_t)costume_tables_count(&tables, prefix));
@@ -206,7 +208,7 @@ static void decrement_pending(void)
    costume's names lent to the name table, and where each file goes. */
 typedef struct {
     uint32_t xpr, cat, xpr_at, cat_at;
-    const CostumeFile *save; /* a save costume's .xpr; NULL for the disc's */
+    const CostumeFile *save, *save_cat; /* a save costume's files; NULL for the disc's */
 } CostumeLoad;
 
 static CostumeLoad costume_load(unsigned select, unsigned id, uint32_t player)
@@ -235,6 +237,7 @@ static CostumeLoad costume_load(unsigned select, unsigned id, uint32_t player)
     load.xpr = 0x8000u | slot;
     load.cat = 0x8000u | (slot + 1);
     load.save = xpr;
+    load.save_cat = cat;
     const uint32_t block = RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE + (player & 3) * COSTUME_BLOCK_SIZE;
     if (xpr->size > COSTUME_BUFFER_XPR) load.xpr_at = block;
     if (cat->size > COSTUME_BUFFER_CAT) load.cat_at = block + COSTUME_BLOCK_XPR;
@@ -244,19 +247,27 @@ static CostumeLoad costume_load(unsigned select, unsigned id, uint32_t player)
 static void register_model(uint32_t player, uint32_t file);
 static void relocate_info(uint32_t player);
 
+static void load_files(const CostumeLoad *load)
+{
+    call(u32(LOADER), (const uint32_t[]){load->xpr, load->xpr_at}, 2);
+    call(u32(LOADER), (const uint32_t[]){load->cat, load->cat_at}, 2);
+}
+
 /* The body of costume_model_load. The game's pointer to the .xpr buffer stays,
    because movies and pictures borrow that memory; only this load reads a
    model through it. Every reader of the .cat goes through its pointer. */
 static void load_model(unsigned select, unsigned id, uint32_t player)
 {
     CostumeLoad load = costume_load(select, id, player);
-    call(u32(LOADER), (const uint32_t[]){load.xpr, load.xpr_at}, 2);
+    load_files(&load);
     if (load.save != NULL) {
         const char *problem = costume_xpr_problem(recomp_memory(load.xpr_at, load.save->size), load.save->size);
+        if (problem == NULL)
+            problem = costume_cat_problem(recomp_memory(load.cat_at, load.save_cat->size), load.save_cat->size);
         if (problem != NULL) {
             fprintf(stderr, "recomp costumes: %s %s; showing the disc's\n", load.save->name, problem);
             load = costume_load(select, 0, player);
-            call(u32(LOADER), (const uint32_t[]){load.xpr, load.xpr_at}, 2);
+            load_files(&load);
         }
     }
     decrement_pending();
@@ -273,7 +284,6 @@ static void load_model(unsigned select, unsigned id, uint32_t player)
     }
     decrement_pending();
     set_u32(MODEL_BUFFERS + player * 0x1c + 8, load.cat_at);
-    call(u32(LOADER), (const uint32_t[]){load.cat, load.cat_at}, 2);
     relocate_info(player);
     decrement_pending();
 }
@@ -820,6 +830,9 @@ static bool find_costume(const char *text, size_t length, uint8_t *select, uint8
 
 void recomp_costume_force_picks(uint32_t picks, uint32_t costumes, uint32_t fighter, uint32_t side_record)
 {
+#ifdef RECOMP_DOA3_EUR_BINDINGS
+    return; /* its costume tables are not found yet; those above are Japan's */
+#endif
     const char *text = getenv("RECOMP_FORCE_COSTUME");
     if (recomp_game_attract_demo()) return;
     if (recomp_costume_check_enabled()) {

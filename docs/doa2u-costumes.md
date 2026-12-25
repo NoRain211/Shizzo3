@@ -12,9 +12,8 @@ convert_costume(xpr, cat, base_xpr, base_cat) -> (xpr, cat)
 are any DOA3 costume of the target character, as stored in `loadfile.afs` or
 plain. Anything DOA3 cannot hold raises `CostumeError` with the reason.
 
-Status: every fighter's stock costumes convert and pass the offline checks
-[below](#what-was-checked). The converted files have **not** been run in the
-game by this work.
+Status: every fighter's stock costumes convert, and all 164 were run in a fight
+([what was checked](#what-was-checked)).
 
 ## Fighters
 
@@ -258,15 +257,14 @@ doa2u-re's reader and a second implementation of the joints:
   that are that far off its own mesh;
 - two are over 2 MiB, `bas00` and `ryu04`, by 4,480 bytes each.
 
-Not checked: anything in the game, and the look of the skin colours, blending
-and culling, which follow the retail files' statistics.
+Each was then worn in a Versus fight on USA 3.0 and Japan 3.1 with
+`RECOMP_COSTUME_CHECK` ([runtime options](runtime-options.md)), which checks
+every draw of its parts until it has been knocked down. On USA 3.0 all were also
+looked at standing.
+
+Not checked: the same poses side by side with DOA2U, and most moves and stages.
 
 ## Tracing a part in game
-
-`RECOMP_PART_BONE_LOG=1` logs each part's vertex buffer, first vertices and
-matching bone at the draw ([runtime options](runtime-options.md)). The matrix's
-rotation is the bone's. A part is known by its vertex buffer, not by the draw's
-index count, because DOA3 draws an object in pieces.
 
 If vertices move wrongly, a write watch on one names the writer. The usual ones
 are the joints (`FUN_0004f5b8`), the soft bodies (section 1) and the face

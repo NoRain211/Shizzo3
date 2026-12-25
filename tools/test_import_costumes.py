@@ -56,27 +56,6 @@ def make_afs(entries: list[tuple[str, bytes]]) -> bytes:
     return bytes(chunks)
 
 
-def make_synthetic_doa3_cat(scrambled_seed: int | None = None) -> bytes:
-    """Build a tiny synthetic DOA3 version-1 .cat, optionally XOR-header-scrambled."""
-    sec0 = 0x14
-    sec1 = 0x20
-    sec2 = 0x30
-    sec3 = 0x40
-    body = bytearray(0x50)
-    struct.pack_into("<I", body, sec0, 0x100)
-    body[sec2:sec2 + 4] = b"LNK\0"
-    if scrambled_seed is None:
-        struct.pack_into("<5I", body, 0, 1, sec0, sec1, sec2, sec3)
-    else:
-        key = scrambled_seed >> 5
-        raw = []
-        for value in (sec0, sec1, sec2, sec3):
-            raw.append(value ^ key)
-            key = key * 5 // 7
-        struct.pack_into("<5I", body, 0, scrambled_seed, *raw)
-    return bytes(body)
-
-
 def make_doa2u_disc(root: Path, costumes: dict[str, tuple[bytes, bytes]]) -> Path:
     """Create a synthetic extracted DOA2U disc folder with DOA2/datahdd2.afs."""
     entries: list[tuple[str, bytes]] = [("dmy.bin", b"dummy")]
@@ -231,14 +210,6 @@ class MappingAndSourceTests(unittest.TestCase):
             self.assertTrue((saves / "nin70.xpr").is_file())
             self.assertTrue((saves / "sui71.cat").is_file())
 
-    def test_plain_doa3_cat_unscrambles_xor_header_and_keeps_plain(self):
-        plain = make_synthetic_doa3_cat(scrambled_seed=None)
-        self.assertEqual(ic.plain_doa3_cat(plain), plain)
-
-        scrambled = make_synthetic_doa3_cat(scrambled_seed=0x00D8B731)
-        self.assertNotEqual(scrambled[:4], plain[:4])
-        self.assertEqual(ic.plain_doa3_cat(scrambled), plain)
-
 
 class FullCharacterAndSlotTests(unittest.TestCase):
     def test_full_character_list_respects_64_slot_limit_and_reports_left_out(self):
@@ -339,6 +310,14 @@ class RecordLifecycleTests(unittest.TestCase):
                         converter=fake_converter_v1, jobs=1, emit=lambda _line: None,
                     )
                 self.assertEqual([path.name for path in saves.iterdir()], [ic.RECORD_FILENAME])
+
+    def test_a_record_that_names_a_file_elsewhere_stops_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / ic.RECORD_FILENAME
+            for target in ("../../kas50", "C:kas50", "DOA3SAVE", None):
+                record.write_text(json.dumps({"entries": {"doa2u:kas00": {"target": target}}}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "no costume name"):
+                    ic.remove_installed_costumes(Path(tmp), emit=lambda _line: None)
 
     def test_rerun_updates_only_importer_owned_files_in_place(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,6 +491,36 @@ class AtomicityAndFailureTests(unittest.TestCase):
             self.assertEqual((saves / "kas50.xpr").read_bytes(), b"old-xpr")
             self.assertEqual((saves / "kas50.cat").read_bytes(), b"old-cat")
             self.assertEqual(sorted(p.name for p in saves.iterdir()), ["kas50.cat", "kas50.xpr"])
+
+    def test_a_run_killed_between_the_renames_is_undone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saves = Path(tmp)
+            # An update: the new .xpr is in place, the new .cat is not.
+            write_pair(saves, "kas50", xpr=b"new", cat=b"old cat")
+            (saves / "kas50.xpr.bak.tmp").write_bytes(b"old")
+            (saves / "kas50.cat.tmp").write_bytes(b"new cat")
+            # An install at the same point, and one that had renamed nothing.
+            (saves / "kas51.xpr").write_bytes(b"new")
+            (saves / "kas51.cat.tmp").write_bytes(b"new cat")
+            write_pair(saves, "kas52", xpr=b"old", cat=b"old cat")
+            for part in ("xpr", "xpr.bak", "cat"):
+                (saves / f"kas52.{part}.tmp").write_bytes(b"half")
+            ic._cleanup_stale_temps(saves)
+            self.assertEqual({path.name: path.read_bytes() for path in saves.iterdir()}, {
+                "kas50.xpr": b"old", "kas50.cat": b"old cat", "kas52.xpr": b"old", "kas52.cat": b"old cat"})
+
+    def test_the_record_knows_each_costume_as_soon_as_it_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saves = Path(tmp)
+            known = []
+
+            def emit(line):
+                if "(installed)" in line:
+                    known.append(len(ic.load_record(saves / ic.RECORD_FILENAME)))
+            ic.install_costume_source(
+                [ic.SourceCostume(name=f"kas0{n}", fighter="kas", host="kas", xpr=b"x", cat=b"c") for n in range(3)],
+                saves, base_loader=fake_base_loader, converter=fake_converter_v1, jobs=1, emit=emit)
+            self.assertEqual(known, [1, 2, 3])
 
     def test_one_failing_costume_does_not_stop_the_rest_and_reports_reason(self):
         with tempfile.TemporaryDirectory() as tmp:

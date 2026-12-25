@@ -223,7 +223,7 @@ class MissingTest(FaceCase):
         self.assertIn("eyes", missing[0])
 
     def test_missing_poses_are_logged(self):
-        with self.assertLogs("doa2u_face", "WARNING") as logs:
+        with self.assertLogs("doa2u_face", "INFO") as logs:
             face.convert_face_section(make_cat([]), b"", STILL, b"", layout())
         self.assertEqual(len(logs.output), 4)
 

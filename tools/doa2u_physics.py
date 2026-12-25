@@ -966,7 +966,7 @@ def convert_physics_section(cat, base_cat, layout, xpr=None) -> bytes:
     """
     section, dropped = build_physics_section(cat, layout, xpr)
     for line in dropped:
-        log.warning("physics: dropped %s", line)
+        log.info("physics: dropped %s", line)
     return section
 
 

@@ -285,7 +285,7 @@ Dead or Alive 4's:
   DOA3's own kinds and fields that DOA2U lacks, from skeletons of other lengths,
   and from shapes that the first tool replaces.
 
-- 123 costumes were run in the game. Standing, their skirts lay over the thighs,
+- Every costume was run in the game. Standing, their skirts lay over the thighs,
   their trousers on the legs and their trims on the capes. Twenty of them were
   also looked at while hit or knocked down.
 

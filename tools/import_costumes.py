@@ -278,11 +278,6 @@ def resolve_target(
         info = _default_installed_version(root)
 
     resolved_play = play_dir if play_dir is not None else root / "private" / str(info["play_disc"])
-    if play_dir is not None and version is None:
-        detected = _detect_play_dir_version(resolved_play)
-        if detected is not None:
-            info = detected
-
     title = str(info["title"])
     resolved_saves = (
         saves_dir
@@ -341,27 +336,6 @@ def _default_installed_version(root: Path) -> dict[str, object]:
     )
 
 
-def plain_doa3_cat(cat: bytes) -> bytes:
-    """Return a DOA3 .cat with a plain version-1 header, unscrambling loadfile.afs XOR headers."""
-    if len(cat) < 0x20:
-        raise doa2u_costume.CostumeError("DOA3 base .cat is too short")
-    if struct.unpack_from("<I", cat, 0)[0] == 1:
-        return bytes(cat)
-    seed, *raw_offsets = struct.unpack_from("<5I", cat, 0)
-    key = seed >> 5
-    decoded = []
-    for word in raw_offsets:
-        decoded.append(word ^ key)
-        key = key * 5 // 7
-    if (
-        decoded[0] == 0x14
-        and 0x14 < decoded[1] < decoded[2] < decoded[3] < len(cat)
-        and cat[decoded[2]:decoded[2] + 3] == b"LNK"
-    ):
-        return struct.pack("<5I", 1, *decoded) + bytes(cat[0x14:])
-    raise doa2u_costume.CostumeError(f"unrecognized DOA3 base .cat header ({seed:#x})")
-
-
 def _find_case_insensitive(folder: Path, filename: str) -> Path | None:
     target = filename.lower()
     try:
@@ -379,7 +353,7 @@ def load_doa3_bases(
     *,
     jp: bool | None = None,
 ) -> dict[str, tuple[bytes, bytes]]:
-    """Load each needed DOA3 host fighter's base (xpr, plain_cat) from play_dir/loadfile.afs."""
+    """Load each needed DOA3 host fighter's base (xpr, cat) from play_dir/loadfile.afs."""
     needed = sorted({host.lower() for host in hosts if host})
     if not needed:
         return {}
@@ -437,7 +411,7 @@ def load_doa3_bases(
             afs_file.seek(xpr_off)
             base_xpr = afs_file.read(xpr_len)
             afs_file.seek(cat_off)
-            base_cat = plain_doa3_cat(afs_file.read(cat_len))
+            base_cat = afs_file.read(cat_len)
             bases[host] = (base_xpr, base_cat)
     return bases
 
@@ -468,11 +442,12 @@ def load_record(path: Path) -> dict[str, dict[str, str]]:
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, dict):
         raise ValueError(f"{path} is damaged (no entries); fix or delete it")
-    return {
-        str(key): dict(value)
-        for key, value in entries.items()
-        if isinstance(value, dict) and isinstance(value.get("target"), str)
-    }
+    for key, value in entries.items():
+        # The target names the files to write and delete, so it must be a costume's name.
+        target = value.get("target") if isinstance(value, dict) else None
+        if not isinstance(target, str) or not _HEX_COSTUME.fullmatch(target.lower()):
+            raise ValueError(f"{path} is damaged ({key} has no costume name); fix or delete it")
+    return entries
 
 
 def save_record(path: Path, entries: dict[str, dict[str, str]]) -> None:
@@ -539,8 +514,18 @@ def write_costume_pair(saves: Path, target: str, xpr: bytes, cat: bytes) -> None
 
 
 def _cleanup_stale_temps(saves: Path) -> None:
+    """Undo a pair that a killed run left half renamed, then delete its temporary files."""
     if not saves.is_dir():
         return
+    for cat_tmp in saves.glob("*.cat.tmp"):
+        stem = cat_tmp.name.removesuffix(".cat.tmp")
+        if not _TEMP_FILE.fullmatch(cat_tmp.name) or (saves / f"{stem}.xpr.tmp").exists():
+            continue  # the .xpr was not renamed yet
+        backup, xpr = saves / f"{stem}.xpr.bak.tmp", saves / f"{stem}.xpr"
+        if backup.is_file():
+            os.replace(backup, xpr)
+        elif not (saves / f"{stem}.cat").exists():
+            xpr.unlink(missing_ok=True)
     for entry in saves.iterdir():
         if entry.is_file() and _TEMP_FILE.fullmatch(entry.name):
             entry.unlink(missing_ok=True)
@@ -858,46 +843,45 @@ def install_costume_source(
             raise ValueError("base_loader is required when converting costumes")
         bases = base_loader(needed_hosts)
 
-    try:
-        for source_name, target, out_xpr, out_cat, error in _run_conversions(
-            work_jobs, bases, converter=converter, jobs_count=jobs
-        ):
-            costume, key, is_update = planned[(source_name, target)]
-            if error is not None or out_xpr is None or out_cat is None:
-                reason = error or "converter returned empty output"
-                summary.failed.append((source_name, reason))
-                emit(f"  {source_name} -> {target} (failed: {reason})")
-                continue
-            try:
-                write_costume_pair(saves, target, out_xpr, out_cat)
-            except OSError as write_error:
-                reason = str(write_error)
-                summary.failed.append((source_name, reason))
-                emit(f"  {source_name} -> {target} (failed: {reason})")
-                continue
+    if records_dirty:
+        save_record(rec_path, records)
+    for source_name, target, out_xpr, out_cat, error in _run_conversions(
+        work_jobs, bases, converter=converter, jobs_count=jobs
+    ):
+        costume, key, is_update = planned[(source_name, target)]
+        if error is not None or out_xpr is None or out_cat is None:
+            reason = error or "converter returned empty output"
+            summary.failed.append((source_name, reason))
+            emit(f"  {source_name} -> {target} (failed: {reason})")
+            continue
+        try:
+            write_costume_pair(saves, target, out_xpr, out_cat)
+        except OSError as write_error:
+            reason = str(write_error)
+            summary.failed.append((source_name, reason))
+            emit(f"  {source_name} -> {target} (failed: {reason})")
+            continue
 
-            records[key] = {
-                "source": source_tag,
-                "name": costume.name,
-                "fighter": costume.fighter,
-                "host": costume.host or "",
-                "target": target,
-                "xpr_sha256": _sha256_bytes(out_xpr),
-                "cat_sha256": _sha256_bytes(out_cat),
-                "status": "installed",
-            }
-            records_dirty = True
-            if is_update:
-                summary.updated.append((source_name, target))
-                emit(f"  {source_name} -> {target} (updated)")
-            else:
-                summary.installed.append((source_name, target))
-                assert costume.host is not None
-                summary.room_after[costume.host] = max(0, summary.room_after[costume.host] - 1)
-                emit(f"  {source_name} -> {target} (installed)")
-    finally:
-        if records_dirty:
-            save_record(rec_path, records)
+        records[key] = {
+            "source": source_tag,
+            "name": costume.name,
+            "fighter": costume.fighter,
+            "host": costume.host or "",
+            "target": target,
+            "xpr_sha256": _sha256_bytes(out_xpr),
+            "cat_sha256": _sha256_bytes(out_cat),
+            "status": "installed",
+        }
+        # After each pair, so that a killed run leaves no costume that --remove does not know.
+        save_record(rec_path, records)
+        if is_update:
+            summary.updated.append((source_name, target))
+            emit(f"  {source_name} -> {target} (updated)")
+        else:
+            summary.installed.append((source_name, target))
+            assert costume.host is not None
+            summary.room_after[costume.host] = max(0, summary.room_after[costume.host] - 1)
+            emit(f"  {source_name} -> {target} (installed)")
 
     return summary
 
