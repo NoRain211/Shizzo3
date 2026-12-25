@@ -39,6 +39,7 @@
     "docs/doa3-fibers.md",
     "docs/doa3-hud-text.md",
     "docs/doa3-input.md",
+    "docs/doa4-costumes.md",
     "docs/doaxbv-swimsuits.md",
     "docs/free-camera.md",
     "docs/history.md",
@@ -114,6 +115,12 @@
     "docs/doa2u-physics.md",
     "tools/doa2u_physics.py",
     "tools/test_doa2u_physics.py",
+    "tools/doa4_costume.py",
+    "tools/doa4_format.py",
+    "tools/doa4_physics.py",
+    "tools/doa4_rig.py",
+    "tools/doa4_x360.py",
+    "tools/test_doa4_costume.py",
     "recipes/doaxbv-suits.pack.gz"
   ],
   "quarantine": [

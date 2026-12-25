@@ -10,7 +10,10 @@ version's title save folder (``.recomp-storage/partition1/TDATA/<title>``).
     python tools/import_costumes.py --doa2u <ISO or disc folder>
     python tools/import_costumes.py --doa2u <ISO or disc folder> --only kas00 aya03
     python tools/import_costumes.py --doa2u <ISO or disc folder> --version "Japan 3.1" --dry-run
+    python tools/import_costumes.py --doa4 <ISO or disc folder> --doa2u <ISO or disc folder>
     python tools/import_costumes.py --remove --version "USA 3.0"
+
+DOA4 costumes are fitted to DOA2U's rigs first, so --doa4 needs both discs and numpy.
 """
 from __future__ import annotations
 
@@ -63,6 +66,24 @@ DOA2U_TO_DOA3: dict[str, str | None] = {
     "tin": "tin",
     "tng": None,
     "zac": "zac",
+}
+
+# DOA4 fighter prefix -> DOA3 save-folder prefix. gok is Christie and sui Brad Wong
+# (DOA3_CODES in import_soundtrack.py). The rest are not in DOA3.
+DOA4_TO_DOA3 = {
+    **{prefix: host for prefix, host in DOA2U_TO_DOA3.items() if host},
+    "hyt": "nin",
+    "cri": "gok",
+    "bra": "sui",
+}
+DOA4_ONLY = {
+    "alp": "Alpha-152",
+    "boy": "Eliot",
+    "hak": "Kokoro",
+    "lis": "La Mariposa",
+    "rtm": "a cutscene extra",
+    "spa": "the Spartan",
+    "tng": "Tengu",
 }
 
 # Target DOA3 versions that read save-folder costumes (Europe 3.2 has none).
@@ -217,6 +238,31 @@ def iter_doa2u_costumes(
             cat=cat,
             notes=notes,
         )
+
+
+def iter_doa4_source(
+    disc: Path, stock: Path, *, only: Iterable[str] | None = None, load_bytes: bool = True
+) -> Iterator[SourceCostume]:
+    """Yield every DOA4 costume as a SourceCostume; those DOA3 has no fighter for carry the reason."""
+    import doa4_costume  # needs numpy, which a DOA2U-only import does not
+
+    wanted = {item.lower() for item in only} if only is not None else None
+    portable = set()
+    for name in doa4_costume.list_doa4_costumes(disc):
+        if wanted is not None and name not in wanted:
+            continue
+        host = DOA4_TO_DOA3.get(name[:3])
+        if host is None:
+            fighter = DOA4_ONLY.get(name[:3], name[:3])
+            yield SourceCostume(name, name[:3], None, notes=f"{fighter} has no DOA3 fighter")
+        elif load_bytes:
+            portable.add(name)
+        else:
+            yield SourceCostume(name, name[:3], host)
+    if portable:
+        for costume in doa4_costume.iter_doa4_costumes(disc, stock, only=portable):
+            yield SourceCostume(costume.name, costume.fighter, DOA4_TO_DOA3[costume.fighter],
+                                costume.xpr, costume.cat, "; ".join(costume.notes))
 
 
 # ---- DOA3 target resolution and base costumes ---------------------------------
@@ -990,9 +1036,11 @@ def format_remove_summary(summary: RemoveSummary, *, dry_run: bool = False) -> s
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Convert costumes from a player-owned DOA2U disc and install them into DOA3."
+        description="Convert costumes from a player-owned DOA2U or DOA4 disc and install them into DOA3."
     )
     parser.add_argument("--doa2u", type=Path, help="DOA2U ISO image or extracted disc folder")
+    parser.add_argument("--doa4", type=Path,
+                        help="DOA4 ISO image or extracted disc folder: import its costumes instead, on --doa2u's rigs")
     parser.add_argument("--only", nargs="+", metavar="COSTUME", help="import or remove only these costume names")
     parser.add_argument(
         "--version",
@@ -1036,20 +1084,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--doa2u is required unless --remove is given")
 
     try:
-        source = open_source(str(args.doa2u))
-    except (OSError, ValueError) as error:
+        if args.doa4 is not None:
+            costumes = list(iter_doa4_source(args.doa4, args.doa2u, only=args.only, load_bytes=not args.dry_run))
+        else:
+            source = open_source(str(args.doa2u))
+            try:
+                costumes = list(iter_doa2u_costumes(source, only=args.only, load_bytes=not args.dry_run))
+            finally:
+                source.close()
+    except (ImportError, OSError, KeyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-
-    try:
-        costumes = list(
-            iter_doa2u_costumes(source, only=args.only, load_bytes=not args.dry_run)
-        )
-    except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-    finally:
-        source.close()
 
     def _load_bases(hosts: Iterable[str]) -> dict[str, tuple[bytes, bytes]]:
         return load_doa3_bases(play_dir, hosts, jp=bool(target_info["jp"]))
@@ -1058,7 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = install_costume_source(
             costumes,
             saves_dir,
-            source_tag="doa2u",
+            source_tag="doa4" if args.doa4 is not None else "doa2u",
             base_loader=_load_bases,
             dry_run=args.dry_run,
             jobs=args.jobs,

@@ -145,6 +145,23 @@ class MappingAndSourceTests(unittest.TestCase):
         self.assertIsNone(host)
         self.assertIn("xyz", reason)
 
+    def test_doa4_source_maps_fighters_and_names_the_ones_doa3_lacks(self):
+        import doa4_costume
+
+        stems = ["bra01", "cri00", "hak00", "hyt01", "kas06"]
+        converted = [doa4_costume.Doa4Costume("hyt01", "hyt", "ein", b"x", b"c", ["fitted", "trimmed"])]
+        with mock.patch.object(doa4_costume, "list_doa4_costumes", return_value=stems), \
+                mock.patch.object(doa4_costume, "iter_doa4_costumes", return_value=iter(converted)) as convert:
+            planned = list(ic.iter_doa4_source(Path("doa4"), Path("doa2u"), load_bytes=False))
+            convert.assert_not_called()
+            loaded = list(ic.iter_doa4_source(Path("doa4"), Path("doa2u"), only=["HYT01", "hak00"]))
+        self.assertEqual({item.name: item.host for item in planned},
+                         {"bra01": "sui", "cri00": "gok", "hak00": None, "hyt01": "nin", "kas06": "kas"})
+        self.assertEqual([(item.name, item.host, item.xpr, item.notes) for item in loaded],
+                         [("hak00", None, b"", "Kokoro has no DOA3 fighter"),
+                          ("hyt01", "nin", b"x", "fitted; trimmed")])
+        self.assertEqual(convert.call_args.kwargs["only"], {"hyt01"})
+
     def test_iter_doa2u_costumes_reads_pairs_and_skips_orphans(self):
         with tempfile.TemporaryDirectory() as tmp:
             disc = make_doa2u_disc(
