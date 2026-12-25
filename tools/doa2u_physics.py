@@ -956,7 +956,7 @@ def convert_physics_section(cat, base_cat, layout, xpr=None) -> bytes:
 
     ``layout`` is the converter's :class:`doa2u_costume.CostumeLayout`.  Every
     record gets the output's object numbers, vertex offsets and bone axes, and
-    what DOA3 has no room or reader for is dropped with a logged warning.  A
+    what DOA3 has no room or reader for is dropped and logged.  A
     vertex outside the converted costume's own objects raises
     :class:`PhysicsError`.
 

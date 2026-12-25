@@ -169,8 +169,7 @@ static void costume_scan(void)
             guest_string(find_data + 0x2c, name, sizeof name);
             for (char *c = name; *c; ++c)
                 if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
-            costume_tables_add(&tables, prefix, name,
-                u32(find_data + 0x1c) != 0 ? UINT32_MAX : u32(find_data + 0x20));
+            costume_tables_add(&tables, prefix, name);
         } while (call(FIND_NEXT, (const uint32_t[]){handle, find_data}, 2) != 0);
         call(FIND_CLOSE, &handle, 1);
         set_u8(COUNTS + prefix, (uint8_t)costume_tables_count(&tables, prefix));
@@ -208,8 +207,26 @@ static void decrement_pending(void)
    costume's names lent to the name table, and where each file goes. */
 typedef struct {
     uint32_t xpr, cat, xpr_at, cat_at;
-    const CostumeFile *save, *save_cat; /* a save costume's files; NULL for the disc's */
+    const char *save; /* a save costume's .xpr; NULL for the disc's */
+    uint32_t xpr_size, cat_size;
 } CostumeLoad;
+
+/* A save file's size now, since the player may have changed the folder after
+   the scan; UINT32_MAX if it is gone, which the loader would wait for forever. */
+static uint32_t save_file_size(const char *name)
+{
+    const uint32_t sp = recomp_runtime.registers.esp, path = sp - 0x40, find_data = sp - 0x200;
+    snprintf((char *)recomp_memory(path, 0x40), 0x40, "T:\\%s", name);
+    recomp_runtime.registers.esp = sp - 0x240;
+    uint32_t size = UINT32_MAX;
+    const uint32_t handle = call(FIND_FIRST, (const uint32_t[]){path, find_data}, 2);
+    if (handle != 0xffffffffu) {
+        if (u32(find_data + 0x1c) == 0) size = u32(find_data + 0x20);
+        call(FIND_CLOSE, &handle, 1);
+    }
+    recomp_runtime.registers.esp = sp;
+    return size;
+}
 
 static CostumeLoad costume_load(unsigned select, unsigned id, uint32_t player)
 {
@@ -221,26 +238,29 @@ static CostumeLoad costume_load(unsigned select, unsigned id, uint32_t player)
         load.cat = u16(entry);
         return load;
     }
-    const CostumeFile *xpr, *cat;
+    const char *xpr, *cat;
     unsigned slot = LOANED_NAMES + (player & 3) * 2;
     if (!costume_tables_get(&tables, u8(SELECT_TO_PREFIX + select), id - 0x40, &xpr, &cat)) return load;
-    if (xpr->size > COSTUME_BLOCK_XPR || cat->size > COSTUME_BLOCK_CAT) {
-        fprintf(stderr, "recomp costumes: %s is over 12 MiB, or its .cat over 4 MiB; showing the disc's\n", xpr->name);
+    const uint32_t xpr_size = save_file_size(xpr), cat_size = save_file_size(cat);
+    if (xpr_size > COSTUME_BLOCK_XPR || cat_size > COSTUME_BLOCK_CAT) {
+        fprintf(stderr, "recomp costumes: %s is gone or over 12 MiB, or its .cat gone or over 4 MiB; "
+            "showing the disc's\n", xpr);
         return costume_load(select, 0, player);
     }
-    if ((xpr->size > COSTUME_BUFFER_XPR || cat->size > COSTUME_BUFFER_CAT) && rewinds) {
-        fprintf(stderr, "recomp costumes: %s needs memory a rewind does not restore; showing the disc's\n", xpr->name);
+    if ((xpr_size > COSTUME_BUFFER_XPR || cat_size > COSTUME_BUFFER_CAT) && rewinds) {
+        fprintf(stderr, "recomp costumes: %s needs memory a rewind does not restore; showing the disc's\n", xpr);
         return costume_load(select, 0, player);
     }
-    loan_name(slot, xpr->name);
-    loan_name(slot + 1, cat->name);
+    loan_name(slot, xpr);
+    loan_name(slot + 1, cat);
     load.xpr = 0x8000u | slot;
     load.cat = 0x8000u | (slot + 1);
     load.save = xpr;
-    load.save_cat = cat;
+    load.xpr_size = xpr_size;
+    load.cat_size = cat_size;
     const uint32_t block = RECOMP_XBOX_CACHED_ALIAS + XBOX_MOD_RAM_BASE + (player & 3) * COSTUME_BLOCK_SIZE;
-    if (xpr->size > COSTUME_BUFFER_XPR) load.xpr_at = block;
-    if (cat->size > COSTUME_BUFFER_CAT) load.cat_at = block + COSTUME_BLOCK_XPR;
+    if (xpr_size > COSTUME_BUFFER_XPR) load.xpr_at = block;
+    if (cat_size > COSTUME_BUFFER_CAT) load.cat_at = block + COSTUME_BLOCK_XPR;
     return load;
 }
 
@@ -261,11 +281,11 @@ static void load_model(unsigned select, unsigned id, uint32_t player)
     CostumeLoad load = costume_load(select, id, player);
     load_files(&load);
     if (load.save != NULL) {
-        const char *problem = costume_xpr_problem(recomp_memory(load.xpr_at, load.save->size), load.save->size);
+        const char *problem = costume_xpr_problem(recomp_memory(load.xpr_at, load.xpr_size), load.xpr_size);
         if (problem == NULL)
-            problem = costume_cat_problem(recomp_memory(load.cat_at, load.save_cat->size), load.save_cat->size);
+            problem = costume_cat_problem(recomp_memory(load.cat_at, load.cat_size), load.cat_size);
         if (problem != NULL) {
-            fprintf(stderr, "recomp costumes: %s %s; showing the disc's\n", load.save->name, problem);
+            fprintf(stderr, "recomp costumes: %s %s; showing the disc's\n", load.save, problem);
             load = costume_load(select, 0, player);
             load_files(&load);
         }
@@ -273,7 +293,7 @@ static void load_model(unsigned select, unsigned id, uint32_t player)
     decrement_pending();
     RecompLoadedCostume *loaded = &loaded_costumes[player & 3];
     *loaded = (RecompLoadedCostume){load.xpr_at, u32(load.xpr_at + 8), u32(load.xpr_at + 4), ""};
-    if (load.save != NULL) memcpy(loaded->name, load.save->name, sizeof loaded->name);
+    if (load.save != NULL) snprintf(loaded->name, sizeof loaded->name, "%s", load.save);
     if (recomp_costume_check_enabled())
         fprintf(stderr, "recomp costumes: player %u loads character %u costume 0x%02x at 0x%08x, .cat at 0x%08x\n",
             (unsigned)player, select, id, (unsigned)load.xpr_at, (unsigned)load.cat_at);
@@ -814,13 +834,13 @@ static bool find_costume(const char *text, size_t length, uint8_t *select, uint8
         *id = (uint8_t)strtoul(text + 4, NULL, 10);
         return *id < 0x40;
     }
-    const CostumeFile *xpr, *cat;
+    const char *xpr, *cat;
     for (unsigned i = 0; costume_tables_get(&tables, prefix, i, &xpr, &cat); ++i) {
-        const char *dot = strchr(xpr->name, '.');
-        if ((size_t)(dot - xpr->name) != length) continue;
+        const char *dot = strchr(xpr, '.');
+        if ((size_t)(dot - xpr) != length) continue;
         size_t at = 0;
         /* The scan lowercased the names. */
-        while (at < length && (text[at] >= 'A' && text[at] <= 'Z' ? text[at] + 32 : text[at]) == xpr->name[at]) ++at;
+        while (at < length && (text[at] >= 'A' && text[at] <= 'Z' ? text[at] + 32 : text[at]) == xpr[at]) ++at;
         if (at < length) continue;
         *id = (uint8_t)(0x40 + i);
         return true;
