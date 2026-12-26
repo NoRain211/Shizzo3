@@ -124,23 +124,32 @@ def load_record(saves: Path) -> dict[str, dict[str, str]]:
     raise ValueError(f"{path} is damaged; fix or delete it")
 
 
-def open_record(saves: Path, dry_run: bool) -> dict[str, dict[str, str]]:
-    """The record, after settling the costume that an interrupted run was writing."""
+def open_record(saves: Path, dry_run: bool) -> tuple[dict[str, dict[str, str]], set[str]]:
+    """The record, after settling the costume that an interrupted run was writing.
+
+    A dry run settles it in the record only. The names it returns too are those
+    whose lone new .xpr a real run would have deleted.
+    """
     records = load_record(saves)
+    leftover = set()
     for key, entry in list(records.items()):
         previous = entry.pop("previous", None)
         if previous is None:
             continue
-        if not dry_run:
-            _undo_half_pair(saves, entry["target"], entry["xpr_sha256"])
+        target, written = entry["target"], entry["xpr_sha256"]
+        still_there = _undo_half_pair(saves, target, written, dry_run) and dry_run
         if player_change(saves, entry) is None:
             continue  # both files were written
         # Never take the hashes of what is there: it can be the player's edit.
         if previous:
             entry.update(previous)
-        elif not any((saves / f"{entry['target']}.{kind}").is_file() for kind in ("xpr", "cat")):
+            if still_there:
+                entry["xpr_sha256"] = written
+        elif still_there or not any((saves / f"{target}.{kind}").is_file() for kind in ("xpr", "cat")):
             del records[key]
-    return records
+            if still_there:
+                leftover.add(target)
+    return records, leftover
 
 
 def save_record(saves: Path, entries: dict[str, dict[str, str]]) -> None:
@@ -204,21 +213,25 @@ def write_costume_pair(saves: Path, target: str, xpr: bytes, cat: bytes) -> None
     xpr_bak.unlink(missing_ok=True)
 
 
-def _undo_half_pair(saves: Path, target: str, written: str) -> None:
-    """Undo a pair left half renamed, then delete its temporary files.
+def _undo_half_pair(saves: Path, target: str, written: str, dry_run: bool = False) -> bool:
+    """Undo a pair left half renamed, then delete its temporary files. Returns whether it was.
 
     ``written`` is the new .xpr's hash: any other .xpr there is the old one or the player's.
     """
     xpr = saves / f"{target}.xpr"
     xpr_tmp, cat_tmp, xpr_bak = (saves / f"{target}.{part}.tmp" for part in ("xpr", "cat", "xpr.bak"))
-    if cat_tmp.is_file() and not xpr_tmp.exists() and xpr.is_file() and sha256(xpr) == written:
-        if xpr_bak.is_file():
-            _replace(xpr_bak, xpr)
-        elif not (saves / f"{target}.cat").exists():
-            xpr.unlink()
+    half = (cat_tmp.is_file() and not xpr_tmp.exists() and xpr.is_file() and sha256(xpr) == written
+            and (xpr_bak.is_file() or not (saves / f"{target}.cat").exists()))
+    if dry_run:
+        return half
+    if half and xpr_bak.is_file():
+        _replace(xpr_bak, xpr)
+    elif half:
+        xpr.unlink()
     # The .cat.tmp goes before the .xpr.tmp: alone it would mean a renamed .xpr.
     for temp in (cat_tmp, xpr_tmp, xpr_bak):
         temp.unlink(missing_ok=True)
+    return half
 
 
 # ---- Install and remove --------------------------------------------------------
@@ -238,8 +251,8 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
     report = Report()
     for name in sorted(set(only).difference(names)):
         report.add("failed", f"{name} is not on the disc")
-    records = open_record(saves, dry_run)
-    present = {path.stem.lower() for path in saves.glob("*") if path.suffix.lower() in (".xpr", ".cat")}
+    records, leftover = open_record(saves, dry_run)
+    present = {path.stem.lower() for path in saves.glob("*") if path.suffix.lower() in (".xpr", ".cat")} - leftover
     room = {host: slots - sum(re.fullmatch(host + "[0-9a-f]{2}", stem) is not None for stem in present)
             for host, slots in build_game.COSTUME_SLOTS.items()}
     # The name of a costume the player deleted stays taken, so that no other one brings it back.
@@ -306,7 +319,7 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
 def remove(saves: Path, *, only: Iterable[str] = (), dry_run: bool = False) -> Report:
     """Delete the installed costumes, all or ``only`` some, except those the player edited."""
     report = Report()
-    records = open_record(saves, dry_run)
+    records, _leftover = open_record(saves, dry_run)
     for key, entry in sorted(records.items()):
         name = key.partition(":")[2]
         if only and name not in only:

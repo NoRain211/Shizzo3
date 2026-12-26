@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import contextlib
+from functools import partial
 import hashlib
 import io
 import itertools
@@ -254,14 +255,21 @@ class FailureTests(ImporterTest):
                         self.install("kas00")
                     self.killed_install(rename)
                     if edit:
-                        if not edit.is_file():
-                            continue
                         edit.write_bytes(b"my edit")
-                    outcomes = self.install("kas00", version=b"v2") if run == "install" else self.remove()
+                    act = partial(self.install, "kas00", version=b"v2") if run == "install" else self.remove
+                    found = contents(self.saves)
+                    preview = act(dry_run=True)
+                    self.assertEqual(contents(self.saves), found)
+                    outcomes = act()
+                    self.assertEqual({outcome.removeprefix("would be "): each for outcome, each in preview.items()},
+                                     outcomes)
                     if edit:
+                        self.assertEqual(edit.read_bytes(), b"my edit")
+                    if edit and not update and rename == 1:  # no record yet: the file is only the player's
+                        self.assertEqual(outcomes, {"installed": ["kas00 -> kas51"]} if run == "install" else {})
+                    elif edit:
                         self.assertEqual(outcomes, {"skipped" if run == "install" else "left alone":
                                                     ["kas00 -> kas50, edited by the player"]})
-                        self.assertEqual(edit.read_bytes(), b"my edit")
                     elif run == "install":
                         written = update or rename == 4
                         self.assertEqual(outcomes, {"updated" if written else "installed": ["kas00 -> kas50"]})
