@@ -73,7 +73,7 @@ bool costume_tables_get(const CostumeTables *tables, unsigned prefix, unsigned i
     return false;
 }
 
-enum { VERTEX_BUFFER = 0x00000u, TEXTURE = 0x40000u };
+enum { VERTEX_BUFFER = 0x00000u, TEXTURE = 0x40000u, VERTEX_SIZE = 32u };
 
 static uint32_t get32(const uint8_t *p)
 {
@@ -126,14 +126,28 @@ const char *costume_xpr_problem(const uint8_t *bytes, uint32_t size)
     const uint32_t objects = get32(bytes + model + 4u), base = model - 0x14u;
     if (objects > COSTUME_MAX_OBJECTS) return "has more than 127 objects";
     if (objects > (header_size - model - 0x14u) / 4u) return "is cut short";
-    uint32_t vertex_lists = 0u, index_lists = 0u;
+    uint32_t buffer_at = 0xcu, ignored, index_lists = 0u;
     for (uint32_t i = 0u; i < objects; ++i) {
         const uint32_t offset = get32(bytes + model + 0x14u + 4u * i);
         if (offset > header_size - base || header_size - base - offset < 0x60u) return "has an object past its header";
         const uint8_t *object = bytes + base + offset;
         for (uint32_t pair = 0u; pair < 4u; ++pair) {
-            vertex_lists += get32(object + 0x10u + 0x10u * pair) != 0u;
-            index_lists += get32(object + 0x18u + 0x10u * pair) != 0u;
+            const uint32_t vertices = get32(object + 0x10u + 0x10u * pair);
+            const uint32_t indices = get32(object + 0x18u + 0x10u * pair);
+            if (vertices != 0u) {
+                /* Vertex lists take the file's vertex buffers in turn. */
+                do record = next_resource(bytes, header_size, &buffer_at, &type, &ignored);
+                while (record != 0u && type != VERTEX_BUFFER);
+                if (record == 0u) return "has fewer vertex buffers than its objects use";
+                if (vertices > (total - header_size - get32(bytes + record + 4u)) / VERTEX_SIZE)
+                    return "has vertices past its end";
+            }
+            if (indices != 0u) {
+                const uint32_t list = get32(object + 0x1cu + 0x10u * pair);
+                if (list > header_size - base || indices > (header_size - base - list) / 2u)
+                    return "has indices past its header";
+                ++index_lists;
+            }
         }
         /* Its material blocks, up to a zero: a marker, the size in dwords, and
            at 0x68 the texture stages, each 16 bytes with its texture first
@@ -154,13 +168,113 @@ const char *costume_xpr_problem(const uint8_t *bytes, uint32_t size)
         }
         if (header_size - block < 4u) return "has a damaged material";
     }
-    if (vertex_lists > buffers) return "has fewer vertex buffers than its objects use";
     if (index_lists > COSTUME_MAX_INDEX_BUFFERS) return "has more than 512 index lists";
     return NULL;
 }
 
+/* The .cat's sections. The game follows the offsets below unchecked, and writes
+   through most as it loads the file. `room` is the file from the section's
+   start on, at least 4 bytes. The vertices and numbers that the offsets lead to
+   are not checked. */
+
+/* Whether a record has `count` offsets from +first on, each in the file or 0. */
+static bool offsets_fit(const uint8_t *section, uint32_t room, uint32_t record, uint32_t first, uint32_t count)
+{
+    if (record > room || room - record < first + 4u * count) return false;
+    for (uint32_t i = 0u; i < count; ++i)
+        if (get32(section + record + first + 4u * i) > room - 4u) return false;
+    return true;
+}
+
+/* Kinds up to a 0; 1, 3 and 4 have an offset (USA 0x46820). */
+static bool object_lists_fit(const uint8_t *section, uint32_t room)
+{
+    for (uint32_t at = 4u; at <= room - 4u; at += 4u) {
+        const uint32_t kind = get32(section + at);
+        if (kind == 0u) return true;
+        if (kind != 1u && kind != 3u && kind != 4u) continue;
+        if (!offsets_fit(section, room, at, 4u, 1u)) return false;
+        at += 4u;
+        uint32_t list = get32(section + at);
+        if (kind == 1u && memchr(section + list, 0xff, room - list) == NULL) return false;
+        for (; kind == 4u && get32(section + list) != 0u; list += 4u)
+            if (!offsets_fit(section, room, list, 0u, 2u)) return false;
+    }
+    return false;
+}
+
+static bool normal_chain_fits(const uint8_t *section, uint32_t room, uint32_t chain)
+{
+    return chain == 0u || offsets_fit(section, room, chain, 4u, 5u);
+}
+
+/* (kind, offset) pairs up to kind 0xff; 0xfe is another record of the kind
+   before it, or -1 (USA 0x42240 and 0x3f060, docs/doa2u-physics.md). */
+static bool soft_bodies_fit(const uint8_t *section, uint32_t room)
+{
+    static const struct { uint8_t kind, first, count, chain; } records[] = {
+        {1u, 0x48u, 7u, 0x5cu}, {2u, 0x34u, 10u, 0x4cu}, {4u, 0x38u, 11u, 0x50u}, {5u, 0x1cu, 6u, 0x28u},
+        {0xfau, 8u, 1u, 0u}, {0xfbu, 4u, 1u, 4u}};
+    uint8_t kind = 0xffu;
+    for (uint32_t at = 0u; at <= room - 4u; at += 8u) {
+        if (section[at] == 0xffu) return true;
+        if (room - at < 8u) return false;
+        const uint32_t record = get32(section + at + 4u);
+        if (section[at] != 0xfeu) kind = section[at];
+        else if (record == 0xffffffffu) continue;
+        if (record > room - 4u) return false;
+        for (unsigned i = 0u; i < sizeof records / sizeof *records; ++i) {
+            if (records[i].kind != kind) continue;
+            if (record == 0u || !offsets_fit(section, room, record, records[i].first, records[i].count)) return false;
+            if (records[i].chain != 0u && !normal_chain_fits(section, room, get32(section + record + records[i].chain)))
+                return false;
+            const uint32_t second_pass = kind == 1u ? get32(section + record + 0x60u) : 0u;
+            if (second_pass != 0u && (!offsets_fit(section, room, second_pass, 0u, 5u) ||
+                !normal_chain_fits(section, room, get32(section + second_pass + 0x10u)))) return false;
+        }
+    }
+    return false;
+}
+
+/* One block, or LNK\0 and two: a count, then offsets from the block, negative
+   for none (USA 0x4b920). */
+static bool shapes_fit(const uint8_t *section, uint32_t room)
+{
+    const bool linked = get32(section) == 0x004b4e4cu;
+    if (linked && (room < 0x18u || get32(section + 8u) < 2u)) return false;
+    for (uint32_t i = 0u; i < (linked ? 2u : 1u); ++i) {
+        const uint32_t block = linked ? get32(section + 0x10u + 4u * i) : 0u;
+        if (block > room - 4u) return false;
+        const uint32_t count = get32(section + block);
+        if (count > (room - block - 4u) / 4u) return false;
+        for (uint32_t entry = 1u; entry <= count; ++entry) {
+            const uint32_t offset = get32(section + block + 4u * entry);
+            if (offset < 0x80000000u && offset > room - block - 4u) return false;
+        }
+    }
+    return true;
+}
+
+/* Up to 16 records, ended by a 0: two offsets, four bytes, and two more
+   offsets that the last byte switches on (USA 0x4f4b9). */
+static bool joints_fit(const uint8_t *section, uint32_t room)
+{
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        if (4u * i > room - 4u) return false;
+        const uint32_t record = get32(section + 4u * i);
+        if (record == 0u) return true;
+        if (record > room || room - record < 0xcu || !offsets_fit(section, room, record, 0u, 2u)) return false;
+        const uint8_t flags = section[record + 0xbu];
+        if ((flags & 0x10u) != 0u && !offsets_fit(section, room, record, 0xcu, 1u)) return false;
+        if ((flags & 0x20u) != 0u && !offsets_fit(section, room, record, 0x10u, 1u)) return false;
+    }
+    return true;
+}
+
 const char *costume_cat_problem(const uint8_t *bytes, uint32_t size)
 {
+    static bool (*const section_fits[4])(const uint8_t *, uint32_t) = {
+        object_lists_fit, soft_bodies_fit, shapes_fit, joints_fit};
     enum { HEADER = 0x14 };
     if (size < HEADER + 4u) return "has a .cat that is cut short";
     /* The offsets as the game decodes them (USA 0x46b40): a disc file hides
@@ -173,6 +287,7 @@ const char *costume_cat_problem(const uint8_t *bytes, uint32_t size)
         const uint32_t offset = get32(bytes + 4u + 4u * i) ^ key;
         if (i == 0u ? offset != HEADER : offset != 0u && (offset < HEADER || offset > size - 4u))
             return "has a .cat that is damaged or another game's";
+        if (offset != 0u && !section_fits[i](bytes + offset, size - offset)) return "has a .cat that is damaged";
     }
     return NULL;
 }
