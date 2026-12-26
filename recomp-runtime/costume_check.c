@@ -19,8 +19,9 @@
 
 /* A model slot's object table holds a pointer per part of the loaded .xpr,
    ended by 0; a part's record has up to four (vertex count, vertex buffer)
-   pairs from +0x10. The bone bank holds 23 world matrices. Europe's object
-   table is not known, so the check stays off there. */
+   pairs from +0x10. The bone bank holds player 1's 23 world matrices, from
+   whichever slot their costume draws. Europe's object table is not known, so
+   the check stays off there. */
 enum {
     OBJECTS = DOA3(0x00484360, 0x0059c670, 0), OBJECTS_STRIDE = 0x200, MAX_OBJECTS = 128,
     BONES = DOA3(0x004785d0, 0x00590850, 0x00591290), BONE_COUNT = 23,

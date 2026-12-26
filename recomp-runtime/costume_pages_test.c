@@ -72,6 +72,66 @@ static bool problem_is(uint32_t size, const char *expected)
     return expected == NULL ? problem == NULL : problem != NULL && strcmp(problem, expected) == 0;
 }
 
+/* A .cat with something in every section. Each word that the game follows as
+   an offset, and each end mark, is then broken in turn. */
+static void check_cat_sections(void)
+{
+    enum { LISTS = 0x14, BODIES = 0x40, SHAPES = 0x180, JOINTS = 0x1c0, SIZE = 0x200 };
+    static const struct { uint32_t at, value; } words[] = {
+        {0u, 1u}, {4u, LISTS}, {8u, BODIES}, {0xcu, SHAPES}, {0x10u, JOINTS},
+        /* Lists: a script, and two overrides behind a list of their own. */
+        {LISTS, 0x100u}, {LISTS + 4u, 1u}, {LISTS + 8u, 0x18u}, {LISTS + 0xcu, 4u}, {LISTS + 0x10u, 0x1cu},
+        {LISTS + 0x18u, 0xff0100feu}, {LISTS + 0x1cu, 0x18u},
+        /* A strand with a second pass, its variant "no change", and a sheet. */
+        {BODIES, 1u}, {BODIES + 4u, 0x20u}, {BODIES + 8u, 0xfeu}, {BODIES + 0xcu, 0xffffffffu},
+        {BODIES + 0x10u, 2u}, {BODIES + 0x14u, 0xa0u}, {BODIES + 0x18u, 0xffu},
+        {BODIES + 0x20u + 0x48u, 0x100u}, {BODIES + 0x20u + 0x5cu, 0x100u}, {BODIES + 0x20u + 0x60u, 0x84u},
+        {BODIES + 0x84u + 0x10u, 0x100u}, {BODIES + 0xa0u + 0x58u, 0x100u}, {BODIES + 0x100u + 0x14u, 0x100u},
+        /* Shapes: two blocks, the first with an entry switched off. */
+        {SHAPES, 0x004b4e4cu}, {SHAPES + 8u, 2u}, {SHAPES + 0x10u, 0x18u}, {SHAPES + 0x14u, 0x24u},
+        {SHAPES + 0x18u, 2u}, {SHAPES + 0x1cu, 0xffffffffu}, {SHAPES + 0x20u, 0xcu}, {SHAPES + 0x24u, 0u},
+        /* A joint that copies another object's vertices. */
+        {JOINTS, 8u}, {JOINTS + 8u, 0x20u}, {JOINTS + 0xcu, 0x20u}, {JOINTS + 0x10u, 0x10000000u},
+        {JOINTS + 0x14u, 0x20u},
+    };
+    static const struct { uint32_t at, value; const char *what; } breaks[] = {
+        {LISTS + 8u, 0x1000u, "a script outside the file"},
+        {LISTS + 0x10u, 0x1000u, "a list outside the file"},
+        {LISTS + 0x1cu, 0x1000u, "a list's entry outside the file"},
+        {BODIES + 4u, 0x1000u, "a strand outside the file"},
+        {BODIES + 4u, 0x1a0u, "a strand cut by the file's end"},
+        {BODIES + 4u, 0u, "a strand without a record"},
+        {BODIES + 0xcu, 0x1000u, "a strand's variant outside the file"},
+        {BODIES + 0x20u + 0x48u, 0x1000u, "a strand's list outside the file"},
+        {BODIES + 0x20u + 0x5cu, 0x1b0u, "a normal chain cut by the file's end"},
+        {BODIES + 0x20u + 0x60u, 0x1000u, "a second pass outside the file"},
+        {BODIES + 0x84u + 0x10u, 0x1b0u, "a second pass's normal chain cut by the file's end"},
+        {BODIES + 0xa0u + 0x58u, 0x1000u, "a sheet's list outside the file"},
+        {BODIES + 0x100u + 0x14u, 0x1000u, "a normal chain's list outside the file"},
+        {SHAPES + 8u, 1u, "shapes without poses"},
+        {SHAPES + 0x14u, 0x1000u, "poses outside the file"},
+        {SHAPES + 0x18u, 0x1000u, "more shapes than the file holds"},
+        {SHAPES + 0x20u, 0x1000u, "a shape outside the file"},
+        {JOINTS, 0x1000u, "a joint outside the file"},
+        {JOINTS + 0xcu, 0x1000u, "a joint's rows outside the file"},
+        {JOINTS + 0x14u, 0x1000u, "a joint's copied vertices outside the file"},
+    };
+    uint8_t cat[SIZE];
+    memset(cat, 0, sizeof cat);
+    for (unsigned i = 0u; i < sizeof words / sizeof *words; ++i) memcpy(cat + words[i].at, &words[i].value, 4u);
+    check(costume_cat_problem(cat, SIZE) == NULL, "a .cat with every section loads");
+    for (unsigned i = 0u; i < sizeof breaks / sizeof *breaks; ++i) {
+        uint8_t broken[SIZE];
+        memcpy(broken, cat, sizeof broken);
+        memcpy(broken + breaks[i].at, &breaks[i].value, 4u);
+        const char *problem = costume_cat_problem(broken, SIZE);
+        check(problem != NULL && strcmp(problem, "has a .cat that is damaged") == 0, breaks[i].what);
+    }
+
+    /* The soft bodies start 4 bytes before the end: no room for an entry or its end. */
+    static const uint32_t cut[7] = {1u, 0x14u, 0x18u, 0u, 0u, 0u, 1u};
+    check(costume_cat_problem((const uint8_t *)cut, sizeof cut) != NULL, "soft bodies without an end are refused");
+}
 static void check_models(void)
 {
     uint32_t resources, size = make_xpr(127u, 256u, &resources);
@@ -89,6 +149,21 @@ static void check_models(void)
     size = make_xpr(2u, 1u, &resources);
     put(0x14u + 0x14u + 8u + 0x20u, 3u); /* a second vertex list on the first object */
     check(problem_is(size, "has fewer vertex buffers than its objects use"), "every vertex list needs a buffer");
+    size = make_xpr(2u, 1u, &resources);
+    const uint32_t object = 0x14u + 0x14u + 8u, last = object + OBJECT_SIZE;
+    put(last + 0x10u, 5u); /* its 32 bytes, and the texture's 128 after them */
+    check(problem_is(size, NULL), "vertices up to the file's end load");
+    put(last + 0x10u, 6u);
+    check(problem_is(size, "has vertices past its end"), "a vertex past the file is refused");
+    put(last + 0x10u, 0xffffffffu);
+    check(problem_is(size, "has vertices past its end"), "a vertex count that overflows is refused");
+    size = make_xpr(2u, 1u, &resources);
+    put(object + 0x1cu, get(8u) - 6u);
+    check(problem_is(size, NULL), "indices up to the header's end load");
+    put(object + 0x18u, 4u);
+    check(problem_is(size, "has indices past its header"), "an index past the header is refused");
+    put(object + 0x1cu, 0xfffffff0u);
+    check(problem_is(size, "has indices past its header"), "an index list outside the file is refused");
     size = make_xpr(2u, 1u, &resources);
     const uint32_t material = 0x14u + 0x14u + 8u + 0x60u;
     put(material + 0x68u, 3u);
@@ -117,6 +192,7 @@ static void check_models(void)
     uint8_t cat[0x40] = {1};
     uint32_t offsets[4] = {0x14u, 0x20u, 0u, 0x30u};
     memcpy(cat + 4, offsets, sizeof offsets);
+    cat[0x20] = 0xff; /* no soft bodies */
     check(costume_cat_problem(cat, sizeof cat) == NULL, "a .cat with plain offsets loads, one of them absent");
     check(costume_cat_problem(cat, 0x30u) != NULL && costume_cat_problem(cat, 0x14u) != NULL &&
           costume_cat_problem(cat, 0u) != NULL, "a cut .cat is refused");
@@ -129,7 +205,7 @@ static void check_models(void)
     check(costume_cat_problem(cat, sizeof cat) == NULL, "a .cat with hidden offsets loads");
     cat[4] ^= 1u;
     check(costume_cat_problem(cat, sizeof cat) != NULL, "a .cat whose offsets make no sense is refused");
-
+    check_cat_sections();
     /* What the game's registration leaves of a block at 0x85000000: the low
        26 bits. The raise puts bit 26 back on both buffers and the texture. */
     make_xpr(2u, 1u, &resources);
