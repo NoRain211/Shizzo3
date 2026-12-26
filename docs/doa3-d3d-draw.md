@@ -227,10 +227,17 @@ slot).
 |---|---|---|---|
 | Road | `0x3C` | 471, 472 | 476, 477 |
 | Floor | `0x35` | 45 | 45 |
+| Ice | `0x37` | 103 to 110 | 103 to 110 |
 
 The numbers come from the stage files of all four discs. The road's models also
 hold painted lines, light streaks and lamp glows, the only DXT5 textures there
 under 256 wide; the adapter skips those, as their soft edges are not puddles.
+
+ICE CAVE's ice is made the same way: translucent DXT5 256x256 blocks over an
+upside-down cave, without the fighters. Its snowy rim has the only DXT5 texture
+over 256 wide and is skipped. The pool beside it is the planar reflection
+described under [Floor reflections](#floor-reflections), which holds the
+fighters already; the host leaves it to the game.
 
 Unless `RECOMP_D3D_WATER=0`, the host redraws the ripples and keeps the rest
 of the game's picture. The adapter matches the Beach by render state alone: the first
@@ -269,7 +276,8 @@ DOATEC HK's ground is drawn at once, as the game does, so everything that lies
 on it keeps its order. A second draw of the same vertices waits. It only traces
 the reflected ray, off a nearly flat surface, and lays what it finds over the
 ground by its wetness. The street's lamp beams test depth with ALWAYS and rely
-on the fighters being drawn after them, so they do not wait.
+on the fighters being drawn after them, so they do not wait. ICE CAVE's ice
+takes the same path.
 
 The result is premultiplied (blend ONE, INV_SRC_ALPHA). The ripple sheet has
 no depth below it, so its vertex alpha stands in for depth. Without a scene

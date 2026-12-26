@@ -180,8 +180,8 @@ float4 water_shade(Water s, float4 shaded, float coverage, float3 p, float2 pixe
     float2 uv = pixel * WATER(flow).zw;
     float hit = 0.0;
     if (kind > 3.5) {
-        // DOATEC HK's street and floor are drawn already, blended over a mirrored scene, so their alpha says
-        // where the puddles and the polish are. This lays over them what the trace finds, such as the
+        // DOATEC HK's street and floor and ICE CAVE's ice are drawn already, blended over a mirrored scene, so
+        // their alpha says where the puddles and the polish are. This lays over them what the trace finds, such as the
         // fighters, whom the game does not mirror.
         float puddle = saturate((1.0 - saturate(shaded.a)) * (kind < 4.5 ? 3.0 : 2.5));
         float grazing = pow(1.0 - saturate(s.v.y), 5.0);

@@ -139,9 +139,9 @@ typedef struct RecompD3dFog {
 /* Creek: a masked mirror (the Forest stream). Film: a sheet draped just above
    the sand, whose vertex alpha is its coverage (the Beach shallows by day).
    Shore: the open sea over the game's own mirrored scene, whose vertex alpha
-   rises from the waterline (the Beach at dusk). Street and floor: DOATEC HK's
-   wet road and polished floor. The frame adapter draws those as the game does,
-   then once more for the reflections alone. */
+   rises from the waterline (the Beach at dusk). Street: DOATEC HK's wet
+   road. Floor: its polished floor and ICE CAVE's ice. The frame adapter draws
+   those as the game does, then once more for the reflections alone. */
 enum { RECOMP_D3D_WATER_CREEK, RECOMP_D3D_WATER_FILM, RECOMP_D3D_WATER_SHORE,
     RECOMP_D3D_WATER_STREET, RECOMP_D3D_WATER_FLOOR };
 typedef struct RecompD3dWater {

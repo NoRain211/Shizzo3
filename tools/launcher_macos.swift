@@ -203,7 +203,7 @@ final class LauncherView: NSView {
                   ["4:3", "Stretched"], boolSetting("stretch_hud") ? 1 : 0)
     let msaa = Row("MSAA", "Smooths polygon edges with multisampling", samples.map { $0 == 1 ? "Off" : "\($0)x" },
                    samples.firstIndex(of: intSetting("msaa", 1)) ?? 0, section: "Image Quality")
-    let water = Row("Water", "The beach, the forest stream and wet floors. Original is the Xbox look",
+    let water = Row("Water", "Water, wet floors and ice. Original is the Xbox look",
                     ["Original", "Enhanced"], boolSetting("enhanced_water", true) ? 1 : 0, defaultIndex: 1)
     let volume = Row("Volume", "Sets the master volume", volumes.map { "\($0)%" },
                      volumes.firstIndex(of: intSetting("volume", 100)) ?? volumes.count - 1,
