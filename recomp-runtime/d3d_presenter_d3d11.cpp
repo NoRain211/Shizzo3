@@ -6,6 +6,7 @@
 #include "input_keyboard_win32.h"
 #include "overlay_d3d11.h"
 #include "screenshot.h"
+#include "water_shader.h"
 #include "widescreen.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -133,87 +134,11 @@ constexpr char kDrawShaderPrologue[] =
     "Texture2D alpha_mask : register(t1);\n"
     "SamplerState mask_sampler : register(s1);\n"
     "\n"
-    /* Modern water. The surface is eight travelling waves in world X/Z with
-       sharp crests (exp(sin - 1)) and deep-water speeds (sqrt k); a current
-       advects them and narrows their directions around it. A wave too fine
-       for the pixel footprint fades out and its slope variance moves into the
-       sun lobe's roughness, so distant water calms instead of shimmering.
-       Returns the slope (xy), crest height 0..1 and the faded variance.
-       water_caustic is Dave Hoskins' tileable caustic. water_trace marches a
-       reflected ray through the scene copy's depth (screen-space
-       reflections). Sizes, speeds and colors are tuned by eye. */
+    /* The copies that modern water (water_shader.h) reads. */
     "Texture2D scene_color : register(t2);\n"
     "Texture2D<float> scene_depth : register(t3);\n"
     "Texture2DMS<float> scene_depth_ms : register(t4);\n"
     "SamplerState scene_sampler : register(s2);\n"
-    "float4 water_surface(float2 p, float t, float footprint, float2 flow, float k, float a) {\n"
-    "    float2 g = 0; float h = 0, variance = 0, a0 = a;\n"
-    "    bool current = dot(flow, flow) > 0;\n"
-    "    float base = current ? atan2(flow.y, flow.x) : 0.0f, spread = current ? 0.9f : 3.14159f;\n"
-    "    [unroll] for (int i = 0; i < 8; ++i) {\n"
-    "        float angle = base + spread * sin(2.39996f * i + 0.4f);\n"
-    "        float2 d = float2(cos(angle), sin(angle));\n"
-    "        float fade = saturate(1.5f - k * footprint);\n"
-    "        float x = k * dot(d, p - flow * t) + 0.8f * sqrt(k) * t;\n"
-    "        float s = exp(sin(x) - 1.0f);\n"
-    "        h += a * s * fade;\n"
-    "        g += (a * k * s * cos(x) * fade) * d;\n"
-    "        variance += 0.25f * a * a * k * k * (1.0f - fade * fade);\n"
-    "        k *= 1.31f; a *= 0.72f;\n"
-    "    }\n"
-    "    return float4(g, h / (3.6f * a0), variance);\n"
-    "}\n"
-    "float water_caustic(float2 xz, float t) {\n"
-    "    float2 p = frac(xz * 0.3f) * 6.28318f - 250.0f, i = p;\n"
-    "    float c = 1.0f;\n"
-    "    [unroll] for (int n = 0; n < 4; ++n) {\n"
-    "        float tt = t * (1.0f - 3.5f / (n + 1));\n"
-    "        i = p + float2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));\n"
-    "        c += 1.0f / length(float2(p.x / (sin(i.x + tt) / 0.005f), p.y / (cos(i.y + tt) / 0.005f)));\n"
-    "    }\n"
-    "    c = 1.17f - pow(c / 4.0f, 1.4f);\n"
-    "    return saturate(pow(abs(c), 8.0f));\n"
-    "}\n"
-    "float water_depth_at(float2 uv) {\n"
-    "    int2 size = int2(round(1.0f / water_flow.zw));\n"
-    "    int2 p = clamp(int2(uv * size), 0, size - 1);\n"
-    "    return water_scene.y > 0.5f ? scene_depth_ms.Load(p, 0) : scene_depth.Load(int3(p, 0));\n"
-    "}\n"
-    "float3 water_world_at(float2 uv, float d) {\n"
-    "    float4 w = mul(float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, d, 1.0f), water_inv_view_proj);\n"
-    "    return w.xyz / w.w;\n"
-    "}\n"
-    "float2 water_project(float3 p, out float z) {\n"
-    "    float4 c = mul(float4(p, 1.0f), water_view_proj);\n"
-    "    z = c.w > 0.0f ? c.z / c.w : -1.0f;\n"
-    "    return float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f);\n"
-    "}\n"
-    "float3 water_trace(float3 p, float3 r, float2 pixel, out float hit) {\n"
-    "    hit = 0.0f;\n"
-    "    float step = 0.06f, travelled = step * frac(52.9829f * frac(dot(pixel, float2(0.06711f, 0.00584f))));\n"
-    "    float3 last = p;\n"
-    "    [loop] for (int i = 0; i < 24; ++i) {\n"
-    "        float3 q = p + r * travelled;\n"
-    "        float z; float2 uv = water_project(q, z);\n"
-    "        if (any(uv < 0.0f) || any(uv > 1.0f) || z < 0.0f || z > 1.0f) break;\n"
-    "        float scene = water_depth_at(uv);\n"
-    "        float3 seen = water_world_at(uv, scene);\n"
-    /* The scene copy holds the bed under the water; a hit there is not a reflection. */
-    "        if (z > scene && seen.y > p.y - 0.02f && distance(seen, q) < 2.0f * step + 0.05f) {\n"
-    "            float3 a = last, b = q;\n"
-    "            [unroll] for (int j = 0; j < 4; ++j) {\n"
-    "                float3 m = 0.5f * (a + b); float mz; float2 muv = water_project(m, mz);\n"
-    "                if (mz > water_depth_at(muv)) b = m; else a = m;\n"
-    "            }\n"
-    "            uv = water_project(b, z);\n"
-    "            float2 edge = saturate((0.5f - abs(uv - 0.5f)) * 12.0f);\n"
-    "            hit = edge.x * edge.y;\n"
-    "            return scene_color.SampleLevel(scene_sampler, uv, 0).rgb;\n"
-    "        }\n"
-    "        last = q; travelled += step; step *= 1.25f;\n"
-    "    }\n"
-    "    return 0;\n"
-    "}\n"
     ;
 
 /* Builds the draw shader for one decoded vertex layout. Only the components
@@ -2027,99 +1952,19 @@ bool drawShaderSource(
                       "    if (input.normal.y > 0.5f && water_normal.y > 0.0f) output.water_tilt = water_normal.xz / water_normal.y;\n"
                     : "    output.water_pos = mul(float4(input.position, 1), water_world).xyz;\n") ||
             !insert_after("    float4 shaded = input.color;\n",
-                "    float water_fresnel = 0, water_crest = 0;\n"
-                "    float3 water_n = float3(0, 1, 0), water_v = float3(0, 1, 0), water_spec = 0, water_scatter = 0;\n"
+                "    Water water = (Water)0;\n"
+                "    float water_fog = fog_params.x > 0.5f ? input.fog : 1.0f;\n"
                 "    float water_footprint = length(fwidth(input.water_pos.xz));\n"
                 "    if (water_sun.w > 0.5f) {\n"
-                "        bool beach = water_sun.w > 1.5f;\n"
-                "        float4 w = water_surface(input.water_pos.xz, water_eye.w, water_footprint, water_flow.xy,\n"
-                "            beach ? 1.6f : 7.0f, beach ? 0.05f : 0.03f);\n"
-                "        w.xy -= input.water_tilt;\n"
-                "        water_n = normalize(float3(-w.x, 1.0f, -w.y));\n"
-                "        water_v = normalize(water_eye.xyz - input.water_pos);\n"
-                "        float3 hv = normalize(water_v + water_sun.xyz);\n"
-                "        float nv = max(dot(water_n, water_v), 0.001f), nh = saturate(dot(water_n, hv));\n"
-                "        water_fresnel = 0.02f + 0.98f * pow(1.0f - nv, 5.0f);\n"
-                "        float a2 = 0.002f + 2.0f * w.w, dn = nh * nh * (a2 - 1.0f) + 1.0f;\n"
-                "        float sun_fresnel = 0.02f + 0.98f * pow(1.0f - saturate(dot(water_v, hv)), 5.0f);\n"
-                "        water_spec = water_sun_color.rgb * (4.0f * a2 / (3.14159f * dn * dn) * sun_fresnel *\n"
-                "            saturate(dot(water_n, water_sun.xyz)) / (4.0f * nv));\n"
-                "        if (fog_params.x > 0.5f) water_spec *= input.fog;\n"
-                "        float back = pow(saturate(dot(normalize(-water_v.xz + 0.0001f), normalize(water_sun.xz + 0.0001f))), 4.0f);\n"
-                "        water_crest = saturate(w.z);\n"
-                "        water_scatter = water_sun_color.rgb * (water_crest * water_crest * (0.3f + 0.7f * back));\n"
-                "        float3 r = mul(float4(reflect(-water_v, water_n), 0), water_view).xyz;\n"
-                "        if (!beach) input.texcoord = mul(float4(r, 1), reflection_transform).xy;\n"
+                "        water = water_begin(input.water_pos, input.water_tilt, water_footprint, water_fog);\n"
+                "        if (water_sun.w < 1.5f) input.texcoord = water_mirror(water, reflection_transform);\n"
                 "    }\n")) return false;
         const auto done = compiled_source.find("    return shaded;\n");
         if (done == std::string::npos) return false;
         compiled_source.insert(done,
-                "    if (water_sun.w > 0.5f) {\n"
-                "        float3 r = reflect(-water_v, water_n);\n"
-                /* Steep ripple normals can bounce the view ray under the surface. */
-                "        r = normalize(float3(r.x, max(r.y, 0.02f), r.z));\n"
-                "        float2 uv = input.position.xy * water_flow.zw;\n"
-                "        if (water_sun.w > 1.5f && water_scene.x < 0.5f) {\n"
-                /* Without the scene copy the beach keeps the game's additive layer. */
-                "            shaded = float4(shaded.rgb * shaded.a, 0.0f);\n"
-                "        } else if (water_sun.w > 1.5f) {\n"
-                /* The beach keeps the game's picture. What lies under the surface (the
-                   sand by day, the mirrored rocks and sun at dusk) shows through, bent by
-                   the waves; the layer's own ripple texture goes on top. */
-                "            bool film = water_sun.w < 2.5f;\n"
-                "            float cover = saturate(input.color.a * (film ? 3.0f : 4.0f));\n"
-                "            float3 tilt = mul(float4(water_n.x, 0, water_n.z, 0), water_view).xyz;\n"
-                "            float2 bent = uv + float2(tilt.x, -tilt.y - 0.6f * tilt.z) * (film ? 0.06f : 0.3f) * cover;\n"
-                "            float3 bed = water_world_at(bent, water_depth_at(bent));\n"
-                "            if (bed.y > input.water_pos.y + 0.02f) { bent = uv; bed = water_world_at(uv, water_depth_at(uv)); }\n"
-                "            float3 color = scene_color.SampleLevel(scene_sampler, bent, 0).rgb;\n"
-                "            float hit;\n"
-                "            float3 traced = water_trace(input.water_pos, r, input.position.xy, hit);\n"
-                "            float light = dot(color, 0.333f), glint = 0.5f * light;\n"
-                "            if (film) {\n"
-                "                color *= 1.0f + 1.5f * water_caustic(bed.xz, water_eye.w) * water_sun_color.rgb;\n"
-                "                color *= exp(-float3(0.3f, 0.06f, 0.04f) * (0.02f + 0.12f * cover) / max(water_v.y, 0.15f));\n"
-                "                float3 sky = lerp(water_sky.rgb, water_sky.rgb * float3(0.55f, 0.7f, 1.0f), saturate(r.y));\n"
-                "                color = lerp(color, lerp(sky, traced, hit), min(water_fresnel, 0.14f));\n"
-                "                glint = 0.4f;\n"
-                "            } else {\n"
-                /* The mirrored scene is already a reflection: only what it lacks,
-                   such as the fighters, is added where it is dark. */
-                "                color = lerp(color, traced, hit * clamp(water_fresnel, 0.1f, 0.6f) * saturate(1.0f - light));\n"
-                "            }\n"
-                "            color += min(water_spec, 0.8f) * glint;\n"
-                "            shaded = float4(color * cover + shaded.rgb * shaded.a, cover);\n"
-                "        } else {\n"
-                "            float cover = saturate(shaded.a);\n"
-                "            float3 mirror = shaded.rgb * 0.9f;\n"
-                "            float3 body = dot(water_sky.rgb, 0.333f) * float3(0.02f, 0.05f, 0.04f);\n"
-                "            float3 under = body;\n"
-                "            float depth = 10.0f, opacity = 0.5f + 0.5f * water_fresnel;\n"
-                "            if (water_scene.x > 0.5f) {\n"
-                "                float3 bed = water_world_at(uv, water_depth_at(uv));\n"
-                "                depth = input.water_pos.y - bed.y;\n"
-                "                float2 bent = uv + water_n.xz * 0.03f * saturate(depth);\n"
-                "                float3 bent_bed = water_world_at(bent, water_depth_at(bent));\n"
-                "                if (bent_bed.y > input.water_pos.y) { bent = uv; bent_bed = bed; }\n"
-                "                float3 bed_color = scene_color.SampleLevel(scene_sampler, bent, 0).rgb;\n"
-                "                float3 through = exp(-float3(1.2f, 0.55f, 0.7f) * distance(bent_bed, input.water_pos));\n"
-                "                under = bed_color * through + body * (1.0f - through);\n"
-                "                float hit;\n"
-                "                float3 traced = water_trace(input.water_pos, r, input.position.xy, hit);\n"
-                "                mirror = lerp(mirror, traced, hit);\n"
-                "                opacity = 1.0f;\n"
-                "            }\n"
-                /* Still water seen from a fighting-game camera reflects more
-                   than a rippled Schlick term gives; the floor stands in for
-                   the calmer surface between waves. */
-                "            float reflectance = max(water_fresnel, 0.55f);\n"
-                "            float3 color = lerp(under + body * water_scatter * 3.0f, mirror, reflectance) + water_spec;\n"
-                "            float foam = saturate(1.0f - depth / 0.06f) * saturate(0.4f + water_crest);\n"
-                "            color = lerp(color, dot(water_sky.rgb, 0.333f) * 1.1f + 0.2f * water_sun_color.rgb, 0.8f * foam);\n"
-                "            float alpha = cover * max(opacity * saturate(depth / 0.02f), 0.8f * foam);\n"
-                "            shaded = float4(color * alpha, alpha);\n"
-                "        }\n"
-                "    }\n");
+                "    if (water_sun.w > 0.5f) shaded = water_shade(water, shaded, input.color.a,\n"
+                "        input.water_pos, input.position.xy);\n");
+        compiled_source.insert(compiled_source.find("struct VSIn {"), std::string(kWaterMacrosHlsl) + kWaterShader);
     }
     if (pipeline.program_count) {
         if (fvf != 0x112u) return false;

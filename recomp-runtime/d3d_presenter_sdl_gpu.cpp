@@ -9,6 +9,7 @@
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_texture_model.h"
 #include "d3d_vertex_program.h"
+#include "water_shader.h"
 #include "widescreen.h"
 
 #include <SDL3/SDL.h>
@@ -97,79 +98,6 @@ struct TransformUniforms {
 struct ProgramConstants {
     float4 vc[192];
 };
-
-// Modern water, as in the D3D11 presenter: eight sharp-crested travelling waves advected by a current
-// (slope, crest height and the variance of waves too fine for the pixel), Dave Hoskins' tileable
-// caustic, and a reflected ray marched through the scene depth.
-float4 water_surface(float2 p, float t, float footprint, float2 flow, float k, float a) {
-    float2 g = float2(0.0);
-    float h = 0.0, variance = 0.0, a0 = a;
-    bool current = dot(flow, flow) > 0.0;
-    float base = current ? atan2(flow.y, flow.x) : 0.0, spread = current ? 0.9 : 3.14159;
-    for (int i = 0; i < 8; ++i) {
-        float angle = base + spread * sin(2.39996 * float(i) + 0.4);
-        float2 d = float2(cos(angle), sin(angle));
-        float fade = saturate(1.5 - k * footprint);
-        float x = k * dot(d, p - flow * t) + 0.8 * sqrt(k) * t;
-        float s = exp(sin(x) - 1.0);
-        h += a * s * fade;
-        g += (a * k * s * cos(x) * fade) * d;
-        variance += 0.25 * a * a * k * k * (1.0 - fade * fade);
-        k *= 1.31; a *= 0.72;
-    }
-    return float4(g, h / (3.6 * a0), variance);
-}
-float water_caustic(float2 xz, float t) {
-    float2 p = fract(xz * 0.3) * 6.28318 - 250.0, i = p;
-    float c = 1.0;
-    for (int n = 0; n < 4; ++n) {
-        float tt = t * (1.0 - 3.5 / float(n + 1));
-        i = p + float2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-        c += 1.0 / length(float2(p.x / (sin(i.x + tt) / 0.005), p.y / (cos(i.y + tt) / 0.005)));
-    }
-    c = 1.17 - pow(c / 4.0, 1.4);
-    return saturate(pow(abs(c), 8.0));
-}
-float water_depth_at(float2 uv, constant TransformUniforms &u, depth2d<float> depth) {
-    int2 size = int2(round(1.0 / u.water_flow.zw));
-    return depth.read(uint2(clamp(int2(uv * float2(size)), int2(0), size - 1)));
-}
-float3 water_world_at(float2 uv, float d, constant TransformUniforms &u) {
-    float4 w = u.water_inv_view_proj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    return w.xyz / w.w;
-}
-float2 water_project(float3 p, thread float &z, constant TransformUniforms &u) {
-    float4 c = u.water_view_proj * float4(p, 1.0);
-    z = c.w > 0.0 ? c.z / c.w : -1.0;
-    return float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-}
-float3 water_trace(float3 p, float3 r, float2 pixel, thread float &hit, constant TransformUniforms &u,
-                   texture2d<float> color, sampler color_sampler, depth2d<float> depth) {
-    hit = 0.0;
-    float stride = 0.06, travelled = stride * fract(52.9829 * fract(dot(pixel, float2(0.06711, 0.00584))));
-    float3 last = p;
-    for (int i = 0; i < 24; ++i) {
-        float3 q = p + r * travelled;
-        float z; float2 uv = water_project(q, z, u);
-        if (any(uv < 0.0) || any(uv > 1.0) || z < 0.0 || z > 1.0) break;
-        float scene = water_depth_at(uv, u, depth);
-        float3 seen = water_world_at(uv, scene, u);
-        // The scene depth holds the bed under the water; a hit there is not a reflection.
-        if (z > scene && seen.y > p.y - 0.02 && distance(seen, q) < 2.0 * stride + 0.05) {
-            float3 a = last, b = q;
-            for (int j = 0; j < 4; ++j) {
-                float3 m = 0.5 * (a + b); float mz; float2 muv = water_project(m, mz, u);
-                if (mz > water_depth_at(muv, u, depth)) b = m; else a = m;
-            }
-            uv = water_project(b, z, u);
-            float2 edge = saturate((0.5 - abs(uv - 0.5)) * 12.0);
-            hit = edge.x * edge.y;
-            return color.sample(color_sampler, uv, level(0.0)).rgb;
-        }
-        last = q; travelled += stride; stride *= 1.25;
-    }
-    return float3(0.0);
-}
 )";
 
 struct TextureEntry {
@@ -1286,6 +1214,8 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     std::string s;
     s.reserve(4096);
     s += kMslShaderPrologue;
+    s += kWaterMacrosMsl;
+    s += kWaterShader;
 
     // VSIn
     s += "struct VSIn {\n";
@@ -1515,29 +1445,12 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
         s += "    if (u.reflection_flags.z > 0.5) in.reflection_coord /= in.program_q.y;\n";
     }
     s += "    float4 shaded = in.color;\n";
-    s += "    float water_fresnel = 0.0, water_crest = 0.0;\n";
-    s += "    float3 water_n = float3(0.0, 1.0, 0.0), water_v = float3(0.0, 1.0, 0.0), water_spec = float3(0.0), water_scatter = float3(0.0);\n";
+    s += "    Water water;\n";
+    s += "    float water_fog = u.fog_params.x > 0.5 ? in.fog : 1.0;\n";
     s += "    float water_footprint = length(fwidth(in.water_pos.xz));\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool beach = u.water_sun.w > 1.5;\n";
-    s += "        float4 w = water_surface(in.water_pos.xz, u.water_eye.w, water_footprint, u.water_flow.xy,\n";
-    s += "            beach ? 1.6 : 7.0, beach ? 0.05 : 0.03);\n";
-    s += "        w.xy -= in.water_tilt;\n";
-    s += "        water_n = normalize(float3(-w.x, 1.0, -w.y));\n";
-    s += "        water_v = normalize(u.water_eye.xyz - in.water_pos);\n";
-    s += "        float3 hv = normalize(water_v + u.water_sun.xyz);\n";
-    s += "        float nv = max(dot(water_n, water_v), 0.001), nh = saturate(dot(water_n, hv));\n";
-    s += "        water_fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);\n";
-    s += "        float a2 = 0.002 + 2.0 * w.w, dn = nh * nh * (a2 - 1.0) + 1.0;\n";
-    s += "        float sun_fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(water_v, hv)), 5.0);\n";
-    s += "        water_spec = u.water_sun_color.rgb * (4.0 * a2 / (3.14159 * dn * dn) * sun_fresnel *\n";
-    s += "            saturate(dot(water_n, u.water_sun.xyz)) / (4.0 * nv));\n";
-    s += "        if (u.fog_params.x > 0.5) water_spec *= in.fog;\n";
-    s += "        float back = pow(saturate(dot(normalize(-water_v.xz + 0.0001), normalize(u.water_sun.xz + 0.0001))), 4.0);\n";
-    s += "        water_crest = saturate(w.z);\n";
-    s += "        water_scatter = u.water_sun_color.rgb * (water_crest * water_crest * (0.3 + 0.7 * back));\n";
-    s += "        float3 r = (u.water_view * float4(reflect(-water_v, water_n), 0.0)).xyz;\n";
-    s += "        if (!beach) in.texcoord = (u.reflection_transform * float4(r, 1.0)).xy;\n";
+    s += "        water = water_begin(in.water_pos, in.water_tilt, water_footprint, water_fog WATER_PASS);\n";
+    s += "        if (u.water_sun.w < 1.5) in.texcoord = water_mirror(water, u.reflection_transform WATER_PASS);\n";
     s += "    }\n";
     s += "    if (u.reflection_flags.x > 0.5 && u.reflection_flags.x < 2.5) {\n";
     s += "        float4 base = guest_texture.sample(guest_sampler, in.texcoord);\n";
@@ -1606,72 +1519,8 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "            (func == 6 && alpha >= ref);\n";
     s += "        if (!alpha_pass) discard_fragment();\n";
     s += "    }\n";
-    s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        float3 r = reflect(-water_v, water_n);\n";
-    // Steep ripple normals can bounce the view ray under the surface.
-    s += "        r = normalize(float3(r.x, max(r.y, 0.02), r.z));\n";
-    s += "        float2 uv = in.position.xy * u.water_flow.zw;\n";
-    s += "        if (u.water_sun.w > 1.5 && u.water_scene.x < 0.5) {\n";
-    // Without the scene copy the beach keeps the game's additive layer.
-    s += "            shaded = float4(shaded.rgb * shaded.a, 0.0);\n";
-    s += "        } else if (u.water_sun.w > 1.5) {\n";
-    // The beach keeps the game's picture. What lies under the surface (the
-    // sand by day, the mirrored rocks and sun at dusk) shows through, bent by
-    // the waves; the layer's own ripple texture goes on top.
-    s += "            bool film = u.water_sun.w < 2.5;\n";
-    s += "            float cover = saturate(in.color.a * (film ? 3.0 : 4.0));\n";
-    s += "            float3 tilt = (u.water_view * float4(water_n.x, 0.0, water_n.z, 0.0)).xyz;\n";
-    s += "            float2 bent = uv + float2(tilt.x, -tilt.y - 0.6 * tilt.z) * (film ? 0.06 : 0.3) * cover;\n";
-    s += "            float3 bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
-    s += "            if (bed.y > in.water_pos.y + 0.02) { bent = uv; bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u); }\n";
-    s += "            float3 color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
-    s += "            float hit;\n";
-    s += "            float3 traced = water_trace(in.water_pos, r, in.position.xy, hit, u, scene_color, scene_sampler, scene_depth);\n";
-    s += "            float light = dot(color, float3(0.333)), glint = 0.5 * light;\n";
-    s += "            if (film) {\n";
-    s += "                color *= 1.0 + 1.5 * water_caustic(bed.xz, u.water_eye.w) * u.water_sun_color.rgb;\n";
-    s += "                color *= exp(-float3(0.3, 0.06, 0.04) * (0.02 + 0.12 * cover) / max(water_v.y, 0.15));\n";
-    s += "                float3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * float3(0.55, 0.7, 1.0), saturate(r.y));\n";
-    s += "                color = mix(color, mix(sky, traced, hit), min(water_fresnel, 0.14));\n";
-    s += "                glint = 0.4;\n";
-    s += "            } else {\n";
-    // The mirrored scene is already a reflection: only what it lacks,
-    // such as the fighters, is added where it is dark.
-    s += "                color = mix(color, traced, hit * clamp(water_fresnel, 0.1, 0.6) * saturate(1.0 - light));\n";
-    s += "            }\n";
-    s += "            color += min(water_spec, float3(0.8)) * glint;\n";
-    s += "            shaded = float4(color * cover + shaded.rgb * shaded.a, cover);\n";
-    s += "        } else {\n";
-    s += "            float cover = saturate(shaded.a);\n";
-    s += "            float3 mirror = shaded.rgb * 0.9;\n";
-    s += "            float3 body = dot(u.water_sky.rgb, float3(0.333)) * float3(0.02, 0.05, 0.04);\n";
-    s += "            float3 under = body;\n";
-    s += "            float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
-    s += "            if (u.water_scene.x > 0.5) {\n";
-    s += "                float3 bed = water_world_at(uv, water_depth_at(uv, u, scene_depth), u);\n";
-    s += "                depth = in.water_pos.y - bed.y;\n";
-    s += "                float2 bent = uv + water_n.xz * 0.03 * saturate(depth);\n";
-    s += "                float3 bent_bed = water_world_at(bent, water_depth_at(bent, u, scene_depth), u);\n";
-    s += "                if (bent_bed.y > in.water_pos.y) { bent = uv; bent_bed = bed; }\n";
-    s += "                float3 bed_color = scene_color.sample(scene_sampler, bent, level(0.0)).rgb;\n";
-    s += "                float3 through = exp(-float3(1.2, 0.55, 0.7) * distance(bent_bed, in.water_pos));\n";
-    s += "                under = bed_color * through + body * (1.0 - through);\n";
-    s += "                float hit;\n";
-    s += "                float3 traced = water_trace(in.water_pos, r, in.position.xy, hit, u, scene_color, scene_sampler, scene_depth);\n";
-    s += "                mirror = mix(mirror, traced, hit);\n";
-    s += "                opacity = 1.0;\n";
-    s += "            }\n";
-    // Still water seen from a fighting-game camera reflects more
-    // than a rippled Schlick term gives; the floor stands in for
-    // the calmer surface between waves.
-    s += "            float reflectance = max(water_fresnel, 0.55);\n";
-    s += "            float3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
-    s += "            float foam = saturate(1.0 - depth / 0.06) * saturate(0.4 + water_crest);\n";
-    s += "            color = mix(color, dot(u.water_sky.rgb, float3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
-    s += "            float alpha = cover * max(opacity * saturate(depth / 0.02), 0.8 * foam);\n";
-    s += "            shaded = float4(color * alpha, alpha);\n";
-    s += "        }\n";
-    s += "    }\n";
+    s += "    if (u.water_sun.w > 0.5) shaded = water_shade(water, shaded, in.color.a,\n";
+    s += "        in.water_pos, in.position.xy WATER_PASS);\n";
     s += "    return shaded;\n";
     s += "}\n";
 
@@ -1763,78 +1612,6 @@ layout(set = 3, binding = 0, std140) uniform TransformUniforms {
 
 layout(set = 2, binding = 2) uniform sampler2D scene_color;
 layout(set = 2, binding = 3) uniform sampler2D scene_depth;
-
-// Modern water, as in the D3D11 presenter: eight sharp-crested travelling waves advected by a current
-// (slope, crest height and the variance of waves too fine for the pixel), Dave Hoskins' tileable
-// caustic, and a reflected ray marched through the scene depth.
-vec4 water_surface(vec2 p, float t, float footprint, vec2 flow, float k, float a) {
-    vec2 g = vec2(0.0);
-    float h = 0.0, variance = 0.0, a0 = a;
-    bool current = dot(flow, flow) > 0.0;
-    float base = current ? atan(flow.y, flow.x) : 0.0, spread = current ? 0.9 : 3.14159;
-    for (int i = 0; i < 8; ++i) {
-        float angle = base + spread * sin(2.39996 * float(i) + 0.4);
-        vec2 d = vec2(cos(angle), sin(angle));
-        float fade = clamp(1.5 - k * footprint, 0.0, 1.0);
-        float x = k * dot(d, p - flow * t) + 0.8 * sqrt(k) * t;
-        float s = exp(sin(x) - 1.0);
-        h += a * s * fade;
-        g += (a * k * s * cos(x) * fade) * d;
-        variance += 0.25 * a * a * k * k * (1.0 - fade * fade);
-        k *= 1.31; a *= 0.72;
-    }
-    return vec4(g, h / (3.6 * a0), variance);
-}
-float water_caustic(vec2 xz, float t) {
-    vec2 p = fract(xz * 0.3) * 6.28318 - 250.0, i = p;
-    float c = 1.0;
-    for (int n = 0; n < 4; ++n) {
-        float tt = t * (1.0 - 3.5 / float(n + 1));
-        i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-        c += 1.0 / length(vec2(p.x / (sin(i.x + tt) / 0.005), p.y / (cos(i.y + tt) / 0.005)));
-    }
-    c = 1.17 - pow(c / 4.0, 1.4);
-    return clamp(pow(abs(c), 8.0), 0.0, 1.0);
-}
-float water_depth_at(vec2 uv) {
-    ivec2 size = ivec2(round(1.0 / u.water_flow.zw));
-    return texelFetch(scene_depth, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).r;
-}
-vec3 water_world_at(vec2 uv, float d) {
-    vec4 w = u.water_inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    return w.xyz / w.w;
-}
-vec2 water_project(vec3 p, out float z) {
-    vec4 c = u.water_view_proj * vec4(p, 1.0);
-    z = c.w > 0.0 ? c.z / c.w : -1.0;
-    return vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-}
-vec3 water_trace(vec3 p, vec3 r, vec2 pixel, out float hit) {
-    hit = 0.0;
-    float stride = 0.06, travelled = stride * fract(52.9829 * fract(dot(pixel, vec2(0.06711, 0.00584))));
-    vec3 last = p;
-    for (int i = 0; i < 24; ++i) {
-        vec3 q = p + r * travelled;
-        float z; vec2 uv = water_project(q, z);
-        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || z < 0.0 || z > 1.0) break;
-        float scene = water_depth_at(uv);
-        vec3 seen = water_world_at(uv, scene);
-        // The scene depth holds the bed under the water; a hit there is not a reflection.
-        if (z > scene && seen.y > p.y - 0.02 && distance(seen, q) < 2.0 * stride + 0.05) {
-            vec3 a = last, b = q;
-            for (int j = 0; j < 4; ++j) {
-                vec3 m = 0.5 * (a + b); float mz; vec2 muv = water_project(m, mz);
-                if (mz > water_depth_at(muv)) b = m; else a = m;
-            }
-            uv = water_project(b, z);
-            vec2 edge = clamp((0.5 - abs(uv - 0.5)) * 12.0, 0.0, 1.0);
-            hit = edge.x * edge.y;
-            return textureLod(scene_color, uv, 0.0).rgb;
-        }
-        last = q; travelled += stride; stride *= 1.25;
-    }
-    return vec3(0.0);
-}
 )";
 
 std::string buildGlslVertexShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
@@ -2072,6 +1849,8 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s.reserve(4096);
     s += "#version 450\n";
     s += kGlslUniformsFragment;
+    s += kWaterMacrosGlsl;
+    s += kWaterShader;
     s += "layout(set = 2, binding = 0) uniform sampler2D guest_texture;\n";
     s += "layout(set = 2, binding = 1) uniform sampler2D alpha_mask;\n";
     s += "layout(location = 0) in vec4 v_color;\n";
@@ -2101,29 +1880,12 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
         s += "    if (u.reflection_flags.z > 0.5) refl_tc /= v_program_q.y;\n";
     }
     s += "    vec4 shaded = v_color;\n";
-    s += "    float water_fresnel = 0.0, water_crest = 0.0;\n";
-    s += "    vec3 water_n = vec3(0.0, 1.0, 0.0), water_v = vec3(0.0, 1.0, 0.0), water_spec = vec3(0.0), water_scatter = vec3(0.0);\n";
+    s += "    Water water;\n";
+    s += "    float water_fog = u.fog_params.x > 0.5 ? v_fog : 1.0;\n";
     s += "    float water_footprint = length(fwidth(v_water_pos.xz));\n";
     s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        bool beach = u.water_sun.w > 1.5;\n";
-    s += "        vec4 w = water_surface(v_water_pos.xz, u.water_eye.w, water_footprint, u.water_flow.xy,\n";
-    s += "            beach ? 1.6 : 7.0, beach ? 0.05 : 0.03);\n";
-    s += "        w.xy -= v_water_tilt;\n";
-    s += "        water_n = normalize(vec3(-w.x, 1.0, -w.y));\n";
-    s += "        water_v = normalize(u.water_eye.xyz - v_water_pos);\n";
-    s += "        vec3 hv = normalize(water_v + u.water_sun.xyz);\n";
-    s += "        float nv = max(dot(water_n, water_v), 0.001), nh = clamp(dot(water_n, hv), 0.0, 1.0);\n";
-    s += "        water_fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);\n";
-    s += "        float a2 = 0.002 + 2.0 * w.w, dn = nh * nh * (a2 - 1.0) + 1.0;\n";
-    s += "        float sun_fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(water_v, hv), 0.0, 1.0), 5.0);\n";
-    s += "        water_spec = u.water_sun_color.rgb * (4.0 * a2 / (3.14159 * dn * dn) * sun_fresnel *\n";
-    s += "            clamp(dot(water_n, u.water_sun.xyz), 0.0, 1.0) / (4.0 * nv));\n";
-    s += "        if (u.fog_params.x > 0.5) water_spec *= v_fog;\n";
-    s += "        float back = pow(clamp(dot(normalize(-water_v.xz + 0.0001), normalize(u.water_sun.xz + 0.0001)), 0.0, 1.0), 4.0);\n";
-    s += "        water_crest = clamp(w.z, 0.0, 1.0);\n";
-    s += "        water_scatter = u.water_sun_color.rgb * (water_crest * water_crest * (0.3 + 0.7 * back));\n";
-    s += "        vec3 r = (u.water_view * vec4(reflect(-water_v, water_n), 0.0)).xyz;\n";
-    s += "        if (!beach) tc = (u.reflection_transform * vec4(r, 1.0)).xy;\n";
+    s += "        water = water_begin(v_water_pos, v_water_tilt, water_footprint, water_fog WATER_PASS);\n";
+    s += "        if (u.water_sun.w < 1.5) tc = water_mirror(water, u.reflection_transform WATER_PASS);\n";
     s += "    }\n";
     s += "    if (u.reflection_flags.x > 0.5 && u.reflection_flags.x < 2.5) {\n";
     s += "        vec4 base = texture(guest_texture, tc);\n";
@@ -2191,72 +1953,8 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "            (func == 6 && alpha >= ref);\n";
     s += "        if (!alpha_pass) discard;\n";
     s += "    }\n";
-    s += "    if (u.water_sun.w > 0.5) {\n";
-    s += "        vec3 r = reflect(-water_v, water_n);\n";
-    // Steep ripple normals can bounce the view ray under the surface.
-    s += "        r = normalize(vec3(r.x, max(r.y, 0.02), r.z));\n";
-    s += "        vec2 uv = gl_FragCoord.xy * u.water_flow.zw;\n";
-    s += "        if (u.water_sun.w > 1.5 && u.water_scene.x < 0.5) {\n";
-    // Without the scene copy the beach keeps the game's additive layer.
-    s += "            shaded = vec4(shaded.rgb * shaded.a, 0.0);\n";
-    s += "        } else if (u.water_sun.w > 1.5) {\n";
-    // The beach keeps the game's picture. What lies under the surface (the
-    // sand by day, the mirrored rocks and sun at dusk) shows through, bent by
-    // the waves; the layer's own ripple texture goes on top.
-    s += "            bool film = u.water_sun.w < 2.5;\n";
-    s += "            float cover = clamp(v_color.a * (film ? 3.0 : 4.0), 0.0, 1.0);\n";
-    s += "            vec3 tilt = (u.water_view * vec4(water_n.x, 0.0, water_n.z, 0.0)).xyz;\n";
-    s += "            vec2 bent = uv + vec2(tilt.x, -tilt.y - 0.6 * tilt.z) * (film ? 0.06 : 0.3) * cover;\n";
-    s += "            vec3 bed = water_world_at(bent, water_depth_at(bent));\n";
-    s += "            if (bed.y > v_water_pos.y + 0.02) { bent = uv; bed = water_world_at(uv, water_depth_at(uv)); }\n";
-    s += "            vec3 color = textureLod(scene_color, bent, 0.0).rgb;\n";
-    s += "            float hit;\n";
-    s += "            vec3 traced = water_trace(v_water_pos, r, gl_FragCoord.xy, hit);\n";
-    s += "            float light = dot(color, vec3(0.333)), glint = 0.5 * light;\n";
-    s += "            if (film) {\n";
-    s += "                color *= 1.0 + 1.5 * water_caustic(bed.xz, u.water_eye.w) * u.water_sun_color.rgb;\n";
-    s += "                color *= exp(-vec3(0.3, 0.06, 0.04) * (0.02 + 0.12 * cover) / max(water_v.y, 0.15));\n";
-    s += "                vec3 sky = mix(u.water_sky.rgb, u.water_sky.rgb * vec3(0.55, 0.7, 1.0), clamp(r.y, 0.0, 1.0));\n";
-    s += "                color = mix(color, mix(sky, traced, hit), min(water_fresnel, 0.14));\n";
-    s += "                glint = 0.4;\n";
-    s += "            } else {\n";
-    // The mirrored scene is already a reflection: only what it lacks,
-    // such as the fighters, is added where it is dark.
-    s += "                color = mix(color, traced, hit * clamp(water_fresnel, 0.1, 0.6) * clamp(1.0 - light, 0.0, 1.0));\n";
-    s += "            }\n";
-    s += "            color += min(water_spec, 0.8) * glint;\n";
-    s += "            shaded = vec4(color * cover + shaded.rgb * shaded.a, cover);\n";
-    s += "        } else {\n";
-    s += "            float cover = clamp(shaded.a, 0.0, 1.0);\n";
-    s += "            vec3 mirror = shaded.rgb * 0.9;\n";
-    s += "            vec3 body = dot(u.water_sky.rgb, vec3(0.333)) * vec3(0.02, 0.05, 0.04);\n";
-    s += "            vec3 under = body;\n";
-    s += "            float depth = 10.0, opacity = 0.5 + 0.5 * water_fresnel;\n";
-    s += "            if (u.water_scene.x > 0.5) {\n";
-    s += "                vec3 bed = water_world_at(uv, water_depth_at(uv));\n";
-    s += "                depth = v_water_pos.y - bed.y;\n";
-    s += "                vec2 bent = uv + water_n.xz * 0.03 * clamp(depth, 0.0, 1.0);\n";
-    s += "                vec3 bent_bed = water_world_at(bent, water_depth_at(bent));\n";
-    s += "                if (bent_bed.y > v_water_pos.y) { bent = uv; bent_bed = bed; }\n";
-    s += "                vec3 bed_color = textureLod(scene_color, bent, 0.0).rgb;\n";
-    s += "                vec3 through = exp(-vec3(1.2, 0.55, 0.7) * distance(bent_bed, v_water_pos));\n";
-    s += "                under = bed_color * through + body * (1.0 - through);\n";
-    s += "                float hit;\n";
-    s += "                vec3 traced = water_trace(v_water_pos, r, gl_FragCoord.xy, hit);\n";
-    s += "                mirror = mix(mirror, traced, hit);\n";
-    s += "                opacity = 1.0;\n";
-    s += "            }\n";
-    // Still water seen from a fighting-game camera reflects more
-    // than a rippled Schlick term gives; the floor stands in for
-    // the calmer surface between waves.
-    s += "            float reflectance = max(water_fresnel, 0.55);\n";
-    s += "            vec3 color = mix(under + body * water_scatter * 3.0, mirror, reflectance) + water_spec;\n";
-    s += "            float foam = clamp(1.0 - depth / 0.06, 0.0, 1.0) * clamp(0.4 + water_crest, 0.0, 1.0);\n";
-    s += "            color = mix(color, dot(u.water_sky.rgb, vec3(0.333)) * 1.1 + 0.2 * u.water_sun_color.rgb, 0.8 * foam);\n";
-    s += "            float alpha = cover * max(opacity * clamp(depth / 0.02, 0.0, 1.0), 0.8 * foam);\n";
-    s += "            shaded = vec4(color * alpha, alpha);\n";
-    s += "        }\n";
-    s += "    }\n";
+    s += "    if (u.water_sun.w > 0.5) shaded = water_shade(water, shaded, v_color.a,\n";
+    s += "        v_water_pos, gl_FragCoord.xy WATER_PASS);\n";
     s += "    out_color = shaded;\n";
     s += "}\n";
 
