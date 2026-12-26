@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pc_settings.h"
+#include "pc_settings_input.h"
 #include "settings_file.h"
 
 #include <cstdio>
@@ -163,6 +164,79 @@ int main()
         env("RECOMP_REMEMBER_PICKS") == "(unset)" && env("RECOMP_KEYBOARD_PORT") == "(unset)");
 
     std::filesystem::remove_all(folder);
+
+    // PC Settings navigation input: held/stuck sticks never fire or repeat on open.
+    {
+        using Key = RecompPcInput::Key;
+        RecompPcInput input;
+        const auto run = [&](std::uint32_t port, const RecompInputGamepad *pad, std::uint16_t host, int frames) {
+            std::uint16_t seen = 0u;
+            for (int f = 0; f < frames; ++f) {
+                input.samplePad(port, pad, true);
+                input.sampleHost(host);
+                seen |= input.takeFrameKeys();
+            }
+            return seen;
+        };
+
+        RecompInputGamepad stuck{};
+        stuck.thumb_lx = stuck.thumb_ly = -32768;
+        input.samplePad(0u, &stuck, false);
+        input.open(0u);
+        std::uint16_t wobble = 0u;
+        for (int f = 0; f < 60; ++f) {
+            stuck.thumb_lx = static_cast<std::int16_t>(-22000 + (f % 2) * 200);
+            stuck.thumb_ly = static_cast<std::int16_t>(-22000 - (f % 2) * 200);
+            wobble |= run(0u, &stuck, 0u, 1);
+        }
+        expect("stuck diagonal stick never fires or repeats", wobble == 0u);
+
+        // D-pad presses, repeats after 30 frames then every 5, and stops on release despite the stuck stick.
+        RecompInputGamepad dpad = stuck;
+        dpad.buttons = Key::Down;
+        expect("dpad presses alongside stuck stick", run(0u, &dpad, 0u, 1) == Key::Down);
+        expect("no repeat before 30 frames", run(0u, &dpad, 0u, 29) == 0u);
+        expect("repeats at frame 30", run(0u, &dpad, 0u, 1) == Key::Down);
+        int repeats = 0;
+        for (int f = 0; f < 10; ++f) repeats += run(0u, &dpad, 0u, 1) == Key::Down;
+        expect("repeats every 5 frames", repeats == 2);
+        expect("releasing dpad stops despite stuck stick", run(0u, &stuck, 0u, 40) == 0u);
+
+        // Reopening while a key is held resets repeat and waits for a fresh press.
+        expect("host key presses", run(0u, &stuck, Key::Down, 1) == Key::Down);
+        (void)run(0u, &stuck, Key::Down, 35);
+        input.close();
+        input.open(Key::Down);
+        expect("held key across reopen never repeats", run(0u, &stuck, Key::Down, 40) == 0u);
+        (void)run(0u, &stuck, 0u, 1);
+        expect("fresh press after reopen fires", run(0u, &stuck, Key::Down, 1) == Key::Down);
+        expect("repeat delay resets on reopen", run(0u, &stuck, Key::Down, 29) == 0u);
+
+        // Stick deadzone, hysteresis, single-axis output, disconnect, and hotplug baseline.
+        RecompInputGamepad pad{};
+        input.samplePad(1u, &pad, false);
+        input.open(0u);
+        pad.thumb_ly = -18000;
+        pad.thumb_lx = 18000;
+        expect("sub-threshold drift ignored", run(1u, &pad, 0u, 1) == 0u);
+        pad.thumb_ly = -26000;
+        pad.thumb_lx = 22000;
+        expect("diagonal stick picks dominant axis only", run(1u, &pad, 0u, 1) == Key::Down);
+        pad.thumb_ly = -16000;
+        pad.thumb_lx = 16000;
+        expect("hysteresis holds without re-firing", run(1u, &pad, 0u, 1) == 0u);
+        pad.thumb_ly = -24000;
+        pad.thumb_lx = 24000;
+        expect("re-entering engage while held does not double-fire", run(1u, &pad, 0u, 1) == 0u);
+        pad.thumb_ly = -14000;
+        pad.thumb_lx = 26000;
+        expect("rolling past switch margin changes axis", run(1u, &pad, 0u, 1) == Key::Right);
+
+        (void)run(1u, &pad, 0u, 30);
+        expect("disconnect stops repeat", run(1u, nullptr, 0u, 15) == 0u);
+        expect("hotplug deflected stick never fires or repeats", run(1u, &pad, 0u, 40) == 0u);
+    }
+
     if (fails == 0) std::printf("pc settings: ok\n");
     return fails == 0 ? 0 : 1;
 }
