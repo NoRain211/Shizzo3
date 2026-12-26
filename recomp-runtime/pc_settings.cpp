@@ -63,7 +63,7 @@ const RecompPcSetting recomp_pc_settings[] = {
 #endif
     {Page::Graphics, "Sharpening", "AMD FidelityFX CAS.", "sharpen", "RECOMP_D3D_SHARPEN",
         CHOICES(Sharpness), 0, true, false, false, Apply::NextStart},
-    {Page::Graphics, "Water", "Beach and forest. Original is the Xbox look.", "enhanced_water", "RECOMP_D3D_WATER",
+    {Page::Graphics, "Water", "Water, wet floors. Original is the Xbox look.", "enhanced_water", "RECOMP_D3D_WATER",
         CHOICES(Waters), 1, false, true, false, Apply::NextStart},
     {Page::Audio, "Volume", "The master volume.", "volume", "RECOMP_AUDIO_GAIN",
         CHOICES(Volumes), 4, false, true, false, Apply::Volume},

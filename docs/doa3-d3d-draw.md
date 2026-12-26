@@ -215,8 +215,25 @@ On both, a flat additive sheen at sea
 level (no texture matrix) follows; its vertex alpha rises from the waterline
 out to sea, and on Dusk it carries the visible streaks.
 
+DOATEC HK draws its scene a second time, mirrored below the ground, and blends
+the road (lower stage) or floor (upper stage) over it. The ground's alpha is
+the wetness: where it is low, the mirrored scene shows. The game mirrors no
+fighters. Other props there draw in the same state, so the adapter tells the
+ground by its model: the stage drawn (`0x008688F5`), then the vertex buffers of
+that stage's models in the table at `0x0047EB90` (`0xA00` bytes per loaded
+slot).
+
+| Ground | Stage | Model, USA | Model, Japan, Europe and DOA3++ |
+|---|---|---|---|
+| Road | `0x3C` | 471, 472 | 476, 477 |
+| Floor | `0x35` | 45 | 45 |
+
+The numbers come from the stage files of all four discs. The road's models also
+hold painted lines, light streaks and lamp glows, the only DXT5 textures there
+under 256 wide; the adapter skips those, as their soft edges are not puddles.
+
 Unless `RECOMP_D3D_WATER=0`, the host redraws the ripples and keeps the rest
-of the game's picture. The adapter matches by render state alone: the first
+of the game's picture. The adapter matches the Beach by render state alone: the first
 ripple sheet of a frame becomes the film. In a frame without ripple sheets,
 the first sheen after an INV_SRC_ALPHA plane becomes the open sea, faded in by
 its vertex alpha. The planes, with Dusk's foam, and the second sheet stay the
@@ -247,6 +264,12 @@ appears and stops after a frame without water. The water shader then:
 - absorbs light by the distance it travels in the creek, lightly in the film;
 - adds the Beach layer's own ripple texture on top, caustics on the film's
   sand and foam where the creek thins at an edge.
+
+DOATEC HK's ground is drawn at once, as the game does, so everything that lies
+on it keeps its order. A second draw of the same vertices waits. It only traces
+the reflected ray, off a nearly flat surface, and lays what it finds over the
+ground by its wetness. The street's lamp beams test depth with ALWAYS and rely
+on the fighters being drawn after them, so they do not wait.
 
 The result is premultiplied (blend ONE, INV_SRC_ALPHA). The ripple sheet has
 no depth below it, so its vertex alpha stands in for depth. Without a scene

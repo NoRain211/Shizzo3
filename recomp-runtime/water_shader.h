@@ -134,7 +134,7 @@ float3 water_trace(float3 p, float3 r, float2 pixel, WATER_OUT hit WATER_ARGS) {
     return float3(0.0, 0.0, 0.0);
 }
 
-// The kinds of RecompD3dWater, in water_sun.w from 1: creek, film, shore.
+// The kinds of RecompD3dWater, in water_sun.w from 1: creek, film, shore, street, floor.
 struct Water {
     float3 n, v, specular, scatter;
     float fresnel, crest;
@@ -143,9 +143,9 @@ struct Water {
 Water water_begin(float3 p, float2 tilt, float footprint, float fog WATER_ARGS) {
     Water s;
     float kind = WATER(sun).w;
-    bool creek = kind < 1.5;
+    bool creek = kind < 1.5, wet = kind > 3.5;
     float4 w = water_surface(p.xz, WATER(eye).w, footprint, WATER(flow).xy,
-        creek ? 7.0 : 1.6, creek ? 0.03 : 0.05);
+        creek ? 7.0 : wet ? 4.0 : 1.6, creek ? 0.03 : wet ? 0.002 : 0.05);
     w.xy -= tilt;
     s.n = normalize(float3(-w.x, 1.0, -w.y));
     s.v = normalize(WATER(eye).xyz - p);
@@ -167,7 +167,7 @@ float2 water_mirror(Water s, float4x4 transform WATER_ARGS) {
     return WATER_MUL(float4(r, 1.0), transform).xy;
 }
 // The finished water, premultiplied. shaded is the game's own color for this draw and coverage its vertex alpha.
-float4 water_shade(Water s, float4 shaded, float coverage, float3 p, float2 pixel WATER_ARGS) {
+float4 water_shade(Water s, float4 shaded, float coverage, float3 p, float2 pixel, float fog WATER_ARGS) {
     float kind = WATER(sun).w;
     bool scene = WATER(scene).x > 0.5;
     float3 r = reflect(-s.v, s.n), third = float3(0.333, 0.333, 0.333);
@@ -175,6 +175,20 @@ float4 water_shade(Water s, float4 shaded, float coverage, float3 p, float2 pixe
     r = normalize(float3(r.x, max(r.y, 0.02), r.z));
     float2 uv = pixel * WATER(flow).zw;
     float hit = 0.0;
+    if (kind > 3.5) {
+        // DOATEC HK's street and floor are drawn already, blended over a mirrored scene, so their alpha says
+        // where the puddles and the polish are. This lays over them what the trace finds, such as the
+        // fighters, whom the game does not mirror.
+        float puddle = saturate((1.0 - saturate(shaded.a)) * (kind < 4.5 ? 3.0 : 2.5));
+        float grazing = pow(1.0 - saturate(s.v.y), 5.0);
+        float3 traced = float3(0.0, 0.0, 0.0);
+        // Starts clear of the ground, which the scene copy holds too.
+        if (scene && fog > 0.02) traced = water_trace(p + float3(0.0, 0.03, 0.0), r, pixel, hit WATER_PASS);
+        float mirror = puddle * (0.45 + 0.55 * grazing);
+        if (kind > 4.5) mirror = 0.7 * mirror + 0.12 * (1.0 - puddle) * (0.05 + 0.95 * grazing);
+        mirror *= hit * smoothstep(0.0, 0.12, fog);
+        return float4(traced * mirror, mirror);
+    }
     if (kind > 1.5) {
         // Without the scene copy the beach keeps the game's additive layer.
         if (!scene) return float4(shaded.rgb * shaded.a, 0.0);
