@@ -252,8 +252,8 @@ The result is premultiplied (blend ONE, INV_SRC_ALPHA). The ripple sheet has
 no depth below it, so its vertex alpha stands in for depth. Without a scene
 copy (SDL_GPU's first frame with water) the Beach shows the game's own layer. Colors, wave sizes
 and the creek's flow direction are tuned by eye. Both presenters run the same
-shader, written in HLSL, GLSL and MSL, and pack its constants with
-`recomp_d3d_water_constants`.
+shader. `water_shader.h` holds it once, with a few macros each for HLSL, GLSL
+and MSL; `recomp_d3d_water_constants` packs its constants.
 
 ## Upstream execution dependency
 
