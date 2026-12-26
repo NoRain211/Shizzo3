@@ -14,6 +14,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -141,7 +142,7 @@ class SlotTests(ImporterTest):
 
     def test_fighters_doa3_lacks_are_reported(self):
         self.assertEqual(self.install("tng00", "xyz00"),
-                         {"not portable": ["tng00: DOA3 has no Tengu", "xyz00: DOA3 has no xyz"]})
+                         {"not portable": ["tng00: Tengu is not in DOA3", "xyz00: xyz is not in DOA3"]})
 
 
 class RecordTests(ImporterTest):
@@ -319,9 +320,26 @@ class CliTests(ImporterTest):
 
         self.assertEqual(self.run_tool("--remove", "--version", "USA 3.0"), 0)
         self.assertEqual(contents(self.saves), {})
-        for arguments in ((), ("--remove", *doa2u)):
+        for arguments in ((), ("--remove", *doa2u), ("--doa4", disc)):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.run_tool(*arguments)
+
+    def test_doa4_costumes_go_beside_doa2us(self):
+        disc = make_doa2u_disc(self.root / "disc", {"kas00": files_of("kas00")})
+        doa2u = ("--doa2u", disc, "--version", "usa")
+        converter_of = SimpleNamespace(
+            list_costumes=lambda _disc: ["cri00", "hak00", "kas00"],
+            load_costume=lambda _disc, _stock, name: (b"doa4 " + name.encode(), b"cat"))
+        with mock.patch.dict(sys.modules, doa4_costume=converter_of):
+            self.assertEqual(self.run_tool(*doa2u), 0)
+            self.assertEqual(self.run_tool("--doa4", self.root, *doa2u), 0)
+            self.assertIn("hak00: Kokoro is not in DOA3", self.output.getvalue())
+            self.assertEqual((self.saves / "gok70.xpr").read_bytes(), b"v1: doa4 cri00 on base gok")
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(self.run_tool("--doa4", disc, "--doa2u", self.root, "--version", "usa"), 1)
+            self.assertIn("datahdd2.afs is missing", errors.getvalue(), "the rigs' disc is the wrong one")
+        self.assertEqual(self.run_tool("--remove", "--version", "usa", "--only", "doa4:kas00"), 0)
+        self.assertEqual(sorted(ic.load_record(self.saves)), ["doa2u:kas00", "doa4:cri00"])
 
     def test_the_target_is_the_version_named_or_the_one_played(self):
         for name, suffix in (("Japan 3.1", "-jp"), ("usa 3.0", ""), ("doa3++", "-pp"), ("DOA3++ 1.49", "-pp")):
