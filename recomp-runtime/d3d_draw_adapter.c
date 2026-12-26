@@ -4,6 +4,7 @@
 #include "d3d_frame_adapter.h"
 #include "d3d_texture_adapter.h"
 #include "d3d_vertex_shader_model.h"
+#include "costume_check.h"
 #include "costume_inject.h"
 #include "doa3_build.h"
 #include "scene_freeze_adapter.h"
@@ -2935,8 +2936,14 @@ static void doa3_draw_indexed_vertices(void)
     uint32_t device = *recomp_memory_u32(D3D_DEVICE_GLOBAL);
     uint32_t base = device ? *recomp_memory_u32(device + DOA3_DEVICE_BASE_VERTEX) : 0u;
     const uint8_t *indices = count <= 65536u ? guest_span(data, count * 2u) : NULL;
-    if (indices) submit_doa3_draw(stack_argument(esp, 0u), count,
-        stream_vertices(base, stride), stride, (const uint16_t *)indices);
+    if (indices) {
+        const uint32_t vertices = stream_vertices(base, stride);
+        float world[16];
+        if (count != 0u && recomp_costume_check_enabled() && read_transform(device, D3D_TRANSFORM_WORLD, world))
+            recomp_costume_check_draw(recomp_d3d_frame_adapter_swap_counter(), count, data,
+                vertices, stride, (const uint16_t *)indices, world);
+        submit_doa3_draw(stack_argument(esp, 0u), count, vertices, stride, (const uint16_t *)indices);
+    }
     else report_decline("doa3-indices");
     recomp_runtime.registers.esp = esp + 16u;
 }

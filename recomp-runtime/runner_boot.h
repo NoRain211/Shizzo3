@@ -4,14 +4,18 @@
 
 #include "input_adapter.h"
 #include "input_pulse_source.h"
+#include "runtime.h"
 #include "xbe_parser.h"
+#include "xbox_memory_layout.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-constexpr std::size_t kRamSize = 64u * 1024u * 1024u;
+constexpr std::size_t kRamSize = RECOMP_XBOX_RAM_SIZE;
+// What the game itself has, and all that snapshots, hashes and dumps cover.
+constexpr std::size_t kGameRamSize = XBOX_MOD_RAM_BASE;
 constexpr std::uint32_t kStackTop = 0x00f7fff0u;
 
 // What every boot of the game needs again (runner_boot.cpp); main fills it once.

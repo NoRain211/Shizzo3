@@ -93,7 +93,7 @@ so Back + Start does not also act in the game.
 | `RECOMP_HEADLESS=1` | macOS and Linux: hides the window, for scripted runs. |
 | `RECOMP_UNIMPL_TRAP=1` | Stops at the first untranslated instruction reached. Without it the first 32 are reported and run as no-ops. |
 | `RECOMP_SAVE_SHORT_WRITE_AT`, `RECOMP_SAVE_INTERRUPT_AFTER_WRITE` | Save fault injection: shorten, or interrupt after, save write number N (1-1024). |
-| `RECOMP_RAM_DUMP_AT` with `RECOMP_RAM_DUMP` | Writes all 64 MiB of guest RAM to that file at the given frame (1 or later), to locate a desync that `--ram-hash-log` reports. |
+| `RECOMP_RAM_DUMP_AT` with `RECOMP_RAM_DUMP` | Writes the game's 64 MiB of guest RAM to that file at the given frame (1 or later), to locate a desync that `--ram-hash-log` reports. |
 
 ## Netplay
 
@@ -146,6 +146,27 @@ from a new place; finds a task that waits forever).
 `RECOMP_REPOST` also changes behavior. `RECOMP_USER_MUSIC` and
 `RECOMP_MUSIC_SHUFFLE` belong to DOAXBV's custom soundtrack, which DOA3
 does not have.
+
+`RECOMP_FORCE_COSTUME=<P1>[,<P2>[,<P1's partner>[,<P2's partner>]]]` puts
+those costumes on at every offline battle start, whatever was picked (USA and Japan). `kas17` is a
+save costume by its file name and `kas@3` the disc's costume 3; an empty
+entry keeps the pick. The character changes with the costume.
+
+`RECOMP_COSTUME_CHECK=1` (USA and Japan) follows player 1's costume through a
+fight; `;` separates the entries of `RECOMP_FORCE_COSTUME`, and a rematch
+starts each next one. Without an input flag it plays port 0 itself: it walks to
+Versus against the CPU and stands still. It checks every draw whose index list
+lies in the loaded `.xpr`: the vertices must come from the same part's buffer
+in that file, no index may reach the part's vertex count, and no vertex may be
+infinite or, shadows aside, more than 1.1 from the nearest bone. `dropped`
+counts the draws of a part that left the body whole after a hit, as glasses do.
+`moving` counts the parts whose vertices the game rewrote (seams and cloth). It
+saves a screenshot 30 presents into the fight, 5 after the first lost life and
+4 after the body drops, prints `recomp costume-check:` lines with the counts
+(`result`, or `timeout` after 5,400 presents of fighting), and stops the run
+with `costume-check:done` after the last entry. The first 24 faults are printed
+in full, and so is every model load. Only the frames around a screenshot are
+drawn, so the window stays black for most of the run.
 
 ## Runner flags
 

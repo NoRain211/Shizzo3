@@ -237,7 +237,7 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
 #elif defined(RECOMP_LINUX_WRITE_WATCH)
     /* Only a block from recomp_guest_ram_allocate with tracking is watched. */
     const int slot = write_watch ? ram_slot(ram) : -1;
-    if (slot >= 0 && ram_slots[slot].uffd >= 0 && ram_slots[slot].size == size) {
+    if (slot >= 0 && ram_slots[slot].uffd >= 0 && ram_slots[slot].size >= size) {
         s->pagemap_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
         s->write_watch = s->pagemap_fd >= 0;
     }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vs_cpu.h"
+#include "costume_pages_adapter.h"
 #include "doa3_build.h"
 #include "kernel_abi.h"
 
@@ -223,6 +224,7 @@ void recomp_vs_cpu_start(RecompFunction original)
             set_byte(FIGHTER + side * SIDE_RECORD + 1u, costumes[side * SIDE_PICKS]);
         }
     }
+    recomp_costume_force_picks(PICKS, COSTUMES, FIGHTER, SIDE_RECORD);
     recomp_vs_cpu_versus(original);
 }
 
