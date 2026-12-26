@@ -88,7 +88,7 @@ const RowDef kRows[] = {
     {"Display Mode", static_cast<int>(std::size(kDisplayModes)), false, nullptr,
      "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule"},
     {"Water", 2, false, nullptr,
-     "The beach and the forest stream. Original is the Xbox game's look"},
+     "The beach, the forest stream and wet floors. Original is the Xbox look"},
     {"Free Camera", 2, true, "Camera",
      "In game, F1 or a right-stick click flies the camera"},
     {"Swimsuits", 2, true, "Costumes",
