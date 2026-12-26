@@ -110,9 +110,13 @@ In the Windows release, use `tools\python\python.exe` in place of `python`. The
 costumes join the end of each fighter's costume list in character select.
 `--only kas00 aya03` adds just those, `--version "Japan 3.1"` picks a version
 when you have built several, and `--remove` takes out only what this tool added.
-Close the game before you add or remove costumes, and remove them before you go
-back to an older release, which has no room for the largest ones. Three costumes belong to a fighter this game does not have. Online matches use
+Three costumes belong to a fighter this game does not have. Online matches use
 the disc's costumes. See [Shizzo2U costumes](docs/doa2u-costumes.md).
+
+Close the game before you add or remove costumes. An older release has no room
+for the largest ones, so before you go back to one, run `--remove` for each
+version you added them to. It leaves alone the costumes you edited and lists
+them; delete those files yourself.
 
 ### PC Settings in the game
 
