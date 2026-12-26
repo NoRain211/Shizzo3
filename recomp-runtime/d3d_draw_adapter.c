@@ -2616,6 +2616,8 @@ static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         allowed = !(value && value[0] == '0');
     }
     if (!allowed) return;
+    /* AQUA PALACE's tank top has the creek's texgen and mask, but blends INV_SRC_ALPHA. */
+    if (draw->stage1_alpha && draw->blend.dst_factor != RECOMP_D3D_BLEND_ONE) return;
     int beach = draw->stage1_alpha ? 0 : doa3_beach_water(layout, draw);
     /* The first sheet in a frame becomes the host film; the second adds its
        ripples on top as the game drew them. */
