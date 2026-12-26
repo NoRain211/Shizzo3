@@ -2707,7 +2707,9 @@ static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         draw->water.sun_color[axis] = sun_color[axis];
         draw->water.sky[axis] = draw->fog.mode ? draw->fog.color[axis] : 0.8f;
     }
-    draw->water.time = (float)(recomp_d3d_frame_adapter_swap_counter() % 3600000u) / 60.0f;
+    /* Polished stone is uneven, but does not ripple. */
+    draw->water.time = wet == RECOMP_D3D_WATER_FLOOR ? 0.0f :
+        (float)(recomp_d3d_frame_adapter_swap_counter() % 3600000u) / 60.0f;
     draw->water.kind = wet ? wet : beach == 2 ? RECOMP_D3D_WATER_FILM :
         beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
     /* shortcut: the creek's current is a fixed world direction, against the
