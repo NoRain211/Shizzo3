@@ -1520,7 +1520,7 @@ std::string buildMslShader(const RecompD3dVertexLayout &layout, uint32_t fvf,
     s += "        if (!alpha_pass) discard_fragment();\n";
     s += "    }\n";
     s += "    if (u.water_sun.w > 0.5) shaded = water_shade(water, shaded, in.color.a,\n";
-    s += "        in.water_pos, in.position.xy WATER_PASS);\n";
+    s += "        in.water_pos, in.position.xy, water_fog WATER_PASS);\n";
     s += "    return shaded;\n";
     s += "}\n";
 
@@ -1954,7 +1954,7 @@ std::string buildGlslFragmentShader(const RecompD3dVertexLayout &layout, uint32_
     s += "        if (!alpha_pass) discard;\n";
     s += "    }\n";
     s += "    if (u.water_sun.w > 0.5) shaded = water_shade(water, shaded, v_color.a,\n";
-    s += "        v_water_pos, gl_FragCoord.xy WATER_PASS);\n";
+    s += "        v_water_pos, gl_FragCoord.xy, water_fog WATER_PASS);\n";
     s += "    out_color = shaded;\n";
     s += "}\n";
 

@@ -2598,6 +2598,49 @@ static int doa3_beach_water(const RecompD3dVertexLayout *layout, const RecompD3d
         draw->blend.dst_factor == RECOMP_D3D_BLEND_INV_SRC_ALPHA ? 1 : 0;
 }
 
+/* DOATEC HK draws its scene mirrored below the ground and blends a road (the
+   lower stage, 0x3C) or a floor (the upper one, 0x35) over it. Other props
+   there draw in the same state, so the ground is told by its model: a draw is
+   the model's when its vertices lie in one of the model's buffers. The stage
+   drawn and its slot are in the stage context; each slot has a table of 640
+   model pointers. A model header holds four buffers, one per vertex format,
+   16 bytes apart: the resource at +0x14 and its vertex count at +0x18. The
+   road's model also holds painted lines, light streaks and lamp glows, its
+   only DXT5 textures under 256 wide; their soft edges are not puddles.
+   Returns the water kind, or 0. */
+static int doa3_wet_floor(const RecompD3dPresenterDrawCommand *draw)
+{
+    const uint8_t *drawn = guest_span(DOA3(0x008688f4u, 0x009bf68cu, 0x0097a6ecu), 2u);
+    const bool street = drawn && drawn[1] == 0x3cu;
+    if (!drawn || drawn[0] > 1u || (!street && drawn[1] != 0x35u) || !draw->blend.blend_enable ||
+        draw->blend.src_factor != RECOMP_D3D_BLEND_SRC_ALPHA ||
+        draw->blend.dst_factor != RECOMP_D3D_BLEND_INV_SRC_ALPHA ||
+        (draw->texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_DXT5 && draw->texture.width < 256u) ||
+        draw->program_count || draw->reflection_texgen) return 0;
+    const uint32_t first = street ? DOA3(471u, 476u, 476u) : 45u;
+    for (uint32_t index = first; index < first + (street ? 2u : 1u); ++index) {
+        const uint8_t *entry = guest_span(DOA3(0x0047eb90u, 0x00596ea0u, 0x005978e0u) +
+            drawn[0] * 0xa00u + index * 4u, 4u);
+        uint32_t model = 0u, header[24];
+        if (entry) memcpy(&model, entry, sizeof model);
+        const uint8_t *bytes = model ? guest_span(model, sizeof header) : NULL;
+        if (!bytes) continue; /* the stage is still loading */
+        memcpy(header, bytes, sizeof header);
+        for (uint32_t format = 0u; format < 4u; ++format) {
+            const uint32_t buffer = header[5u + format * 4u], count = header[6u + format * 4u];
+            const uint8_t *resource = buffer && count <= 65536u ? guest_span(buffer, 8u) : NULL;
+            uint32_t data;
+            if (!resource) continue;
+            memcpy(&data, resource + 4u, sizeof data);
+            const uint8_t *vertices = guest_span(data, count * draw->vertex_stride);
+            if (vertices && (const uint8_t *)draw->vertex_bytes >= vertices &&
+                (const uint8_t *)draw->vertex_bytes < vertices + count * draw->vertex_stride)
+                return street ? RECOMP_D3D_WATER_STREET : RECOMP_D3D_WATER_FLOOR;
+        }
+    }
+    return 0;
+}
+
 /* Modern water (RECOMP_D3D_WATER=0 keeps the game's own). The Forest creek
    is the texgen reflection with a stage-1 alpha mask; the Beach's shallows
    and open sea are the layers above, whose INV_SRC_ALPHA planes (Dusk's foam)
@@ -2635,7 +2678,8 @@ static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         sea_frame = frame;
         return;
     }
-    if ((!draw->stage1_alpha && !beach) ||
+    const int wet = doa3_wet_floor(draw);
+    if ((!draw->stage1_alpha && !beach && !wet) ||
         !read_transform(device, D3D_TRANSFORM_WORLD, draw->water.world) ||
         !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
     /* The waves bend the scene by their tilt in the camera's axes. */
@@ -2663,14 +2707,18 @@ static void attach_doa3_water(uint32_t device, const RecompD3dVertexLayout *layo
         draw->water.sun_color[axis] = sun_color[axis];
         draw->water.sky[axis] = draw->fog.mode ? draw->fog.color[axis] : 0.8f;
     }
-    draw->water.time = (float)(recomp_d3d_frame_adapter_swap_counter() % 3600000u) / 60.0f;
-    draw->water.kind = beach == 2 ? RECOMP_D3D_WATER_FILM : beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
+    /* Polished stone is uneven, but does not ripple. */
+    draw->water.time = wet == RECOMP_D3D_WATER_FLOOR ? 0.0f :
+        (float)(recomp_d3d_frame_adapter_swap_counter() % 3600000u) / 60.0f;
+    draw->water.kind = wet ? wet : beach == 2 ? RECOMP_D3D_WATER_FILM :
+        beach == 3 ? RECOMP_D3D_WATER_SHORE : RECOMP_D3D_WATER_CREEK;
     /* shortcut: the creek's current is a fixed world direction, against the
        Forest round-start camera's right axis (-0.33, 0, 0.94), so it runs
        right to left on screen; tune if another stage uses it. */
-    draw->water.flow[0] = beach ? 0.0f : 0.11f;
-    draw->water.flow[1] = beach ? 0.0f : -0.33f;
+    draw->water.flow[0] = beach || wet ? 0.0f : 0.11f;
+    draw->water.flow[1] = beach || wet ? 0.0f : -0.33f;
     draw->water.enabled = true;
+    if (wet) return; /* drawn as it is; the frame adapter adds the reflections */
     draw->blend.src_factor = RECOMP_D3D_BLEND_ONE;
     draw->blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
 }

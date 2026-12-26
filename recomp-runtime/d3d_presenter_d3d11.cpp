@@ -1963,7 +1963,7 @@ bool drawShaderSource(
         if (done == std::string::npos) return false;
         compiled_source.insert(done,
                 "    if (water_sun.w > 0.5f) shaded = water_shade(water, shaded, input.color.a,\n"
-                "        input.water_pos, input.position.xy);\n");
+                "        input.water_pos, input.position.xy, water_fog);\n");
         compiled_source.insert(compiled_source.find("struct VSIn {"), std::string(kWaterMacrosHlsl) + kWaterShader);
     }
     if (pipeline.program_count) {

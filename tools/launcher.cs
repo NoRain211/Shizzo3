@@ -626,7 +626,7 @@ partial class LauncherForm : Form
         displayModeRow = new Row { Label = "Display Mode", Info = "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
             Names = new[] { "Auto", "Windowed", "Borderless", "Fullscreen" },
             Index = Math.Max(0, Array.IndexOf(DisplayModes, Game.Str(settings, "display_mode", "auto"))) };
-        water = new Row { Label = "Water", Info = "The beach and the forest stream. Original is the Xbox game's look",
+        water = new Row { Label = "Water", Info = "The beach, the forest stream and wet floors. Original is the Xbox look",
             Names = new[] { "Original", "Enhanced" }, Index = Game.Bool(settings, "enhanced_water", true) ? 1 : 0, Default = 1 };
         renderer = new Row { Label = "Renderer", Info = "Vulkan may stutter less on some GPUs. SMAA needs Direct3D 11",
             Names = new[] { "Direct3D 11", "Vulkan" }, Index = Game.Bool(settings, "vulkan", false) ? 1 : 0 };

@@ -506,8 +506,9 @@ static bool testWater()
 // little blue). Its world matrix, eye and sky come from the uniform block, so a packing slip loses
 // the blue. Without the scene the black film adds nothing; without the water the floor stays full
 // red. The scene depth starts the frame after the first water draw, so the second frame is read.
-// MSAA takes the same single-sample depth path.
-static bool testWaterScene(const char *msaa)
+// MSAA takes the same single-sample depth path. A wet street then mirrors what its trace finds: a green
+// ramp rising behind it covers about 85% of the half-transparent blue road at this grazing angle.
+static bool testWaterScene(const char *msaa, bool street)
 {
     setenv("RECOMP_D3D_MSAA", msaa, 1);
     RecompD3dPresenter *presenter = nullptr;
@@ -518,12 +519,13 @@ static bool testWaterScene(const char *msaa)
     // Clip x = world x, clip y = world z, depth 0.5 - 0.4 * world y.
     const float view_proj[16] = {1, 0, 0, 0, 0, 0, -0.4f, 0, 0, 1, 0, 0, 0, 0, 0.5f, 1};
     const uint16_t indices[] = {0, 1, 2, 3};
-    const uint32_t red[] = {0xffff0000u}, black[] = {0xff000000u};
-    Vertex bed[4], sea[4];
+    const uint32_t red[] = {0xffff0000u}, black[] = {0xff000000u}, green[] = {0xff00ff00u}, road[] = {0x800000ffu};
+    Vertex bed[4], sea[4], ramp[4];
     for (uint32_t i = 0; i < 4; ++i) {
         const float x = i & 1u ? 1.0f : -1.0f, z = i & 2u ? -1.0f : 1.0f;
         bed[i] = {{x, -0.2f, z}, {0, 1, 0}, {0, 0}};
         sea[i] = {{x, 0.0f, z}, {0, 1, 0}, {0, 0}};
+        ramp[i] = {{x, i & 2u ? 0.0f : 1.0f, i & 2u ? 0.4f : 0.9f}, {0, 1, 0}, {0, 0}};
     }
     const auto quad = [&](const Vertex *vertices, const uint32_t *texel, bool water) {
         RecompD3dPresenterCommand command{};
@@ -550,11 +552,15 @@ static bool testWaterScene(const char *msaa)
         draw.texture_byte_count = sizeof red;
         if (water) {
             draw.water.enabled = true;
-            draw.water.kind = RECOMP_D3D_WATER_FILM;
+            draw.water.kind = street ? RECOMP_D3D_WATER_STREET : RECOMP_D3D_WATER_FILM;
             for (uint32_t i = 0; i < 4; ++i) draw.water.world[i * 5] = 1;
-            draw.water.eye[1] = 5.0f;
+            draw.water.eye[1] = street ? 0.3f : 5.0f;
+            draw.water.eye[2] = street ? -5.0f : 0.0f;
             draw.water.sun[1] = -1.0f;
             draw.water.sky[2] = 1.0f;
+            draw.blend.blend_enable = street;
+            draw.blend.src_factor = RECOMP_D3D_BLEND_ONE;
+            draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
         }
         return recomp_d3d_presenter_submit(presenter, &command);
     };
@@ -562,20 +568,25 @@ static bool testWaterScene(const char *msaa)
     RecompD3dPresenterCommand present{};
     present.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
     present.data.present = {5u, 1u};
-    bool passed = expect("water scene first frame", quad(sea, black, true)) &&
+    bool passed = expect("water scene first frame", quad(sea, street ? road : black, true)) &&
         expect("water scene first present", recomp_d3d_presenter_submit(presenter, &present)) &&
         expect("water scene clear", recomp_d3d_presenter_submit(presenter, &clear)) &&
-        expect("water scene bed", quad(bed, red, false)) &&
-        expect("water scene sea", quad(sea, black, true));
+        expect("water scene bed", street ? quad(ramp, green, false) : quad(bed, red, false)) &&
+        (!street || expect("water scene ground", quad(sea, road, false))) &&
+        expect("water scene sea", quad(sea, street ? road : black, true));
     uint8_t bgr[3] = {};
     const bool read = passed && presentCenterPixel(presenter, bgr);
     passed &= expect("destroy after water scene", recomp_d3d_presenter_destroy(&presenter));
 
-    if (!read || bgr[2] < 230 || bgr[2] > 248 || bgr[0] < 2 || bgr[0] > 12) {
-        std::fprintf(stderr, "FAIL water scene msaa=%s pixel read=%d bgr=%u,%u,%u\n", msaa, read, bgr[0], bgr[1], bgr[2]);
+    const bool right = street
+        ? bgr[1] >= 190 && bgr[1] <= 235 && bgr[0] >= 5 && bgr[0] <= 45 && bgr[2] <= 8
+        : bgr[2] >= 230 && bgr[2] <= 248 && bgr[0] >= 2 && bgr[0] <= 12;
+    if (!read || !right) {
+        std::fprintf(stderr, "FAIL water scene msaa=%s street=%d pixel read=%d bgr=%u,%u,%u\n",
+            msaa, street, read, bgr[0], bgr[1], bgr[2]);
         passed = false;
     }
-    if (passed) std::printf("PASS testWaterScene msaa=%s bgr=%u,%u,%u\n", msaa, bgr[0], bgr[1], bgr[2]);
+    if (passed) std::printf("PASS testWaterScene msaa=%s street=%d bgr=%u,%u,%u\n", msaa, street, bgr[0], bgr[1], bgr[2]);
     return passed;
 }
 
@@ -1301,7 +1312,8 @@ int main()
 
     if (!testCreateAndTicks() || !testDraw() || !testTextureBurst() || !testBootProgramShaders() ||
         !testReflectionTexgen() || !testWater() ||
-        !testWaterScene("0") || !testWaterScene("4") || !testFog() || !testMsaa() || !testClose() ||
+        !testWaterScene("0", false) || !testWaterScene("4", false) ||
+        !testWaterScene("0", true) || !testWaterScene("4", true) || !testFog() || !testMsaa() || !testClose() ||
         !testReleaseTargets() || !testReplaceQueuedTexture() || !testGamma() ||
         !testSharpen(false) || !testSharpen(true) || !testShapeChange("2") ||
         !testShapeChange("1") || !testPresentDownscale() ||
