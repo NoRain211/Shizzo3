@@ -190,7 +190,7 @@ float4 water_shade(Water s, float4 shaded, float coverage, float3 p, float2 pixe
         if (scene && fog > 0.02) traced = water_trace(p + float3(0.0, 0.03, 0.0), r, pixel, true, hit WATER_PASS);
         float mirror = puddle * (0.45 + 0.55 * grazing);
         if (kind > 4.5) mirror = 0.7 * mirror + 0.12 * (1.0 - puddle) * (0.05 + 0.95 * grazing);
-        mirror *= hit * smoothstep(0.0, 0.12, fog);
+        mirror *= hit * smoothstep(0.02, 0.12, fog);
         return float4(traced * mirror, mirror);
     }
     if (kind > 1.5) {
