@@ -163,6 +163,141 @@ int main()
         env("RECOMP_REMEMBER_PICKS") == "(unset)" && env("RECOMP_KEYBOARD_PORT") == "(unset)");
 
     std::filesystem::remove_all(folder);
+
+    // PC Settings navigation input: held/stuck sticks never fire or repeat on open.
+    {
+        RecompPcInput input;
+        RecompInputGamepad stuck{};
+        stuck.thumb_lx = -32768;
+        stuck.thumb_ly = -32768;
+        input.samplePad(0u, &stuck, false, false);
+        input.open(0u);
+        std::uint16_t any = 0u;
+        for (int frame = 0; frame < 60; ++frame) {
+            stuck.thumb_lx = static_cast<std::int16_t>(-22000 + (frame % 2) * 200);
+            stuck.thumb_ly = static_cast<std::int16_t>(-22000 - (frame % 2) * 200);
+            input.samplePad(0u, &stuck, true, false);
+            input.sampleHost(0u);
+            any |= input.takeFrameKeys();
+        }
+        expect("stuck diagonal stick never fires or repeats", any == 0u);
+
+        // With the stick still stuck on port 0, D-pad and host keys press, repeat and stop on release.
+        RecompInputGamepad dpad = stuck;
+        dpad.buttons = RECOMP_PC_KEY_DOWN;
+        input.samplePad(0u, &dpad, true, false);
+        input.sampleHost(0u);
+        expect("dpad presses alongside stuck stick", input.takeFrameKeys() == RECOMP_PC_KEY_DOWN);
+        std::uint16_t early = 0u;
+        for (int frame = 1; frame < 30; ++frame) {
+            input.samplePad(0u, &dpad, true, false);
+            input.sampleHost(0u);
+            early |= input.takeFrameKeys();
+        }
+        expect("no repeat before 30 frames", early == 0u);
+        input.samplePad(0u, &dpad, true, false);
+        input.sampleHost(0u);
+        expect("repeats at frame 30", input.takeFrameKeys() == RECOMP_PC_KEY_DOWN);
+        int repeats = 0;
+        for (int frame = 31; frame <= 40; ++frame) {
+            input.samplePad(0u, &dpad, true, false);
+            input.sampleHost(0u);
+            if (input.takeFrameKeys() == RECOMP_PC_KEY_DOWN) ++repeats;
+        }
+        expect("repeats every 5 frames", repeats == 2);
+
+        // Releasing D-pad stops immediately even while the stick remains stuck Down.
+        input.samplePad(0u, &stuck, true, false);
+        input.sampleHost(0u);
+        std::uint16_t afterRelease = 0u;
+        for (int frame = 0; frame < 40; ++frame) {
+            input.samplePad(0u, &stuck, true, false);
+            input.sampleHost(0u);
+            afterRelease |= input.takeFrameKeys();
+        }
+        expect("releasing dpad stops despite stuck stick", afterRelease == 0u);
+
+        // Reopening while a key is held resets repeat and never fires until freshly pressed.
+        input.sampleHost(RECOMP_PC_KEY_DOWN);
+        expect("host key presses", input.takeFrameKeys() == RECOMP_PC_KEY_DOWN);
+        for (int frame = 0; frame < 35; ++frame) {
+            input.sampleHost(RECOMP_PC_KEY_DOWN);
+            (void)input.takeFrameKeys();
+        }
+        input.close();
+        input.open(RECOMP_PC_KEY_DOWN);
+        std::uint16_t reopened = 0u;
+        for (int frame = 0; frame < 40; ++frame) {
+            input.sampleHost(RECOMP_PC_KEY_DOWN);
+            reopened |= input.takeFrameKeys();
+        }
+        expect("held key across reopen never repeats", reopened == 0u);
+        input.sampleHost(0u);
+        (void)input.takeFrameKeys();
+        input.sampleHost(RECOMP_PC_KEY_DOWN);
+        expect("fresh press after reopen fires", input.takeFrameKeys() == RECOMP_PC_KEY_DOWN);
+        std::uint16_t freshEarly = 0u;
+        for (int frame = 1; frame < 30; ++frame) {
+            input.sampleHost(RECOMP_PC_KEY_DOWN);
+            freshEarly |= input.takeFrameKeys();
+        }
+        expect("repeat delay resets on reopen", freshEarly == 0u);
+    }
+
+    // Stick deadzone, hysteresis, single-axis output, disconnect, and hotplug baseline.
+    {
+        RecompPcInput input;
+        RecompInputGamepad pad{};
+        input.samplePad(1u, &pad, false, false);
+        input.open(0u);
+
+        // Sub-threshold drift (between 16000 and 20480) stays idle.
+        pad.thumb_ly = -18000;
+        pad.thumb_lx = 18000;
+        input.samplePad(1u, &pad, true, false);
+        expect("sub-threshold drift ignored", input.takeFrameKeys() == 0u);
+
+        // Diagonal push picks only the dominant axis; wobbling around release stays latched without chatter.
+        pad.thumb_ly = -26000;
+        pad.thumb_lx = 22000;
+        input.samplePad(1u, &pad, true, false);
+        expect("diagonal stick picks dominant axis only", input.takeFrameKeys() == RECOMP_PC_KEY_DOWN);
+        pad.thumb_ly = -16000;
+        pad.thumb_lx = 16000;
+        input.samplePad(1u, &pad, true, false);
+        expect("hysteresis holds without re-firing", input.takeFrameKeys() == 0u);
+        pad.thumb_ly = -24000;
+        pad.thumb_lx = 24000;
+        input.samplePad(1u, &pad, true, false);
+        expect("re-entering engage while held does not double-fire", input.takeFrameKeys() == 0u);
+
+        // Disconnecting a pad mid-hold stops repeat immediately.
+        for (int frame = 0; frame < 30; ++frame) {
+            input.samplePad(1u, &pad, true, false);
+            (void)input.takeFrameKeys();
+        }
+        input.samplePad(1u, nullptr, true, false);
+        std::uint16_t afterDisconnect = 0u;
+        for (int frame = 0; frame < 15; ++frame) {
+            input.samplePad(1u, nullptr, true, false);
+            afterDisconnect |= input.takeFrameKeys();
+        }
+        expect("disconnect stops repeat", afterDisconnect == 0u);
+
+        // Hotplugging a pad with a deflected stick establishes baseline without firing.
+        input.samplePad(1u, &pad, true, false);
+        std::uint16_t afterHotplug = input.takeFrameKeys();
+        for (int frame = 0; frame < 40; ++frame) {
+            input.samplePad(1u, &pad, true, false);
+            afterHotplug |= input.takeFrameKeys();
+        }
+        expect("hotplug deflected stick never fires or repeats", afterHotplug == 0u);
+
+        // Leave flag sets RECOMP_PC_KEY_LEAVE.
+        input.samplePad(1u, &pad, true, true);
+        expect("leave flag sets leave key", (input.takeFrameKeys() & RECOMP_PC_KEY_LEAVE) != 0u);
+    }
+
     if (fails == 0) std::printf("pc settings: ok\n");
     return fails == 0 ? 0 : 1;
 }

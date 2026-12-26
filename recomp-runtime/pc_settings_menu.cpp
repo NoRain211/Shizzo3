@@ -48,8 +48,9 @@ const char *const PageInfo[] = {"The window, the picture's shape and the rendere
     "The life bars and the readouts of a fight.", "Who plays with what."};
 constexpr int Pages = static_cast<int>(RecompPcPage::Count);
 
-enum Key : std::uint16_t { Up = 1u, Down = 2u, Left = 4u, Right = 8u, Confirm = 0x10u, Close = 0x20u, Previous = 0x40u, Next = 0x80u,
-    Leave = 0x100u };
+constexpr std::uint16_t Up = RECOMP_PC_KEY_UP, Down = RECOMP_PC_KEY_DOWN, Left = RECOMP_PC_KEY_LEFT,
+    Right = RECOMP_PC_KEY_RIGHT, Confirm = RECOMP_PC_KEY_CONFIRM, Close = RECOMP_PC_KEY_CLOSE,
+    Previous = RECOMP_PC_KEY_PREVIOUS, Next = RECOMP_PC_KEY_NEXT, Leave = RECOMP_PC_KEY_LEAVE;
 constexpr std::uint16_t Start = 0x10u, Back = 0x20u; // the pad's own bits
 constexpr std::uint32_t White = 0xffffffffu, Gray = 0xffa8a8b0u, Yellow = 0xffffd040u;
 constexpr std::uint32_t MoveSound = 0x23u, ConfirmSound = 0x24u, BackSound = 0x29u;
@@ -77,34 +78,19 @@ struct {
     RecompPcValues saved, values;
     std::vector<int> running;  // the choice each setting has in the running game
     int page = 0, row = -1;    // row -1 is the category list
-    std::uint16_t held[RECOMP_INPUT_PORT_COUNT] = {}, hostHeld = 0u, pressed = 0u;
+    RecompPcInput input;
     bool latched[RECOMP_INPUT_PORT_COUNT] = {}, startHeld[RECOMP_INPUT_PORT_COUNT] = {}, openKeyHeld = false;
     bool backHeld[RECOMP_INPUT_PORT_COUNT] = {};
     unsigned backWait[RECOMP_INPUT_PORT_COUNT] = {};
-    unsigned repeat = 0u;
     float mouseX = -1.0f, mouseY = -1.0f;
     RecompSceneFreezeFrameHook freezeHook = nullptr;
 } menu;
-
-std::uint16_t keysOf(const RecompInputGamepad &pad)
-{
-    std::uint16_t keys = pad.buttons & 0x0fu; // the d-pad bits match Up, Down, Left, Right
-    if (pad.thumb_ly > 16000) keys |= Up;
-    if (pad.thumb_ly < -16000) keys |= Down;
-    if (pad.thumb_lx < -16000) keys |= Left;
-    if (pad.thumb_lx > 16000) keys |= Right;
-    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_A)) keys |= Confirm;
-    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_B) || (pad.buttons & Back) != 0u) keys |= Close;
-    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_WHITE)) keys |= Previous; // the left shoulder
-    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_BLACK)) keys |= Next;
-    return keys;
-}
 
 // The keyboard's own keys work whatever private/keyboard.json binds, and whichever player has the keyboard.
 std::uint16_t hostKeys()
 {
     std::uint16_t keys = 0u;
-    const auto key = [&keys](RecompInputHostKey host, Key as) { if (recomp_input_host_key(host)) keys |= as; };
+    const auto key = [&keys](RecompInputHostKey host, std::uint16_t as) { if (recomp_input_host_key(host)) keys |= as; };
     key(RECOMP_INPUT_HOST_KEY_UP, Up);
     key(RECOMP_INPUT_HOST_KEY_DOWN, Down);
     key(RECOMP_INPUT_HOST_KEY_LEFT, Left);
@@ -242,8 +228,7 @@ void openPage(bool options, bool paused)
     menu.options = options;
     menu.sinceNative = 0u;
     menu.sound = 0u;
-    menu.pressed = 0u;
-    menu.hostHeld = hostKeys();
+    menu.input.open(hostKeys());
     menu.mouseX = menu.mouseY = -1.0f;
     if (rowsOf(menu.page).empty()) menu.page = 0;
     menu.row = -1;
@@ -259,6 +244,7 @@ void openPage(bool options, bool paused)
 void closePage()
 {
     menu.open = false;
+    menu.input.close();
     holdNative();
     std::fill(std::begin(menu.latched), std::end(menu.latched), true);
     if (menu.froze) {
@@ -325,14 +311,7 @@ void mouse()
 
 void update()
 {
-    std::uint16_t down = menu.hostHeld;
-    for (const std::uint16_t held : menu.held) down |= held;
-    std::uint16_t keys = menu.pressed;
-    menu.pressed = 0u;
-    // A held direction repeats as in the game's menus: after 30 frames, then every 5.
-    const std::uint16_t directions = down & (Up | Down | Left | Right);
-    if (directions == 0u || (keys & directions) != 0u) menu.repeat = 0u;
-    else if (++menu.repeat >= 30u && menu.repeat % 5u == 0u) keys |= directions;
+    const std::uint16_t keys = menu.input.takeFrameKeys();
     if ((keys & Leave) || ((keys & Close) && menu.row < 0)) {
         menu.sound = BackSound;
         leavePage();
@@ -357,8 +336,9 @@ void update()
         if (keys & (Up | Down)) {
             menu.row = (menu.row + ((keys & Up) ? count - 1 : 1)) % count;
             menu.sound = MoveSound;
+        } else if (keys & (Left | Right | Confirm)) {
+            change(rows[menu.row], (keys & Left) ? -1 : 1);
         }
-        if (keys & (Left | Right | Confirm)) change(rows[menu.row], (keys & Left) ? -1 : 1);
     }
     mouse();
 }
@@ -505,6 +485,12 @@ void recomp_pc_settings_menu_install(RecompPcSettingsMode mode, void (*sample_pa
     }
     menu.mode = mode;
     menu.samplePads = sample_pads;
+    menu.input = RecompPcInput{};
+    std::fill(std::begin(menu.latched), std::end(menu.latched), false);
+    std::fill(std::begin(menu.startHeld), std::end(menu.startHeld), false);
+    std::fill(std::begin(menu.backHeld), std::end(menu.backHeld), false);
+    std::fill(std::begin(menu.backWait), std::end(menu.backWait), 0u);
+    menu.openKeyHeld = false;
     recomp_menu_settings_install(mode == RECOMP_PC_SETTINGS_OFFLINE, openFromMenu);
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PC_SETTINGS] = onOverlay;
 }
@@ -514,35 +500,42 @@ void recomp_pc_settings_menu_filter(std::uint32_t port, RecompInputGamepad *pad)
     if (port >= RECOMP_INPUT_PORT_COUNT) return;
     menu.sampled = true;
     if (menu.mode == RECOMP_PC_SETTINGS_OFF) return;
-    const std::uint16_t keys = keysOf(*pad);
-    const bool start = (pad->buttons & Start) != 0u;
-    // Back that closed the page does not open it again with a late Start.
-    bool toggle = start && !menu.startHeld[port] && (pad->buttons & Back) != 0u && !menu.latched[port];
-    menu.startHeld[port] = start;
-    waitBack(port, pad, toggle);
+    bool toggle = false;
+    if (pad != nullptr) {
+        const bool start = (pad->buttons & Start) != 0u;
+        // Back that closed the page does not open it again with a late Start.
+        toggle = start && !menu.startHeld[port] && (pad->buttons & Back) != 0u && !menu.latched[port];
+        menu.startHeld[port] = start;
+        waitBack(port, pad, toggle);
+    } else {
+        menu.latched[port] = menu.startHeld[port] = menu.backHeld[port] = false;
+        menu.backWait[port] = 0u;
+    }
     if (port == 0u) { // sampled every frame, whatever is plugged in
         const bool key = recomp_input_host_key(RECOMP_INPUT_HOST_KEY_F4);
         toggle = toggle || (key && !menu.openKeyHeld);
         menu.openKeyHeld = key;
-        if (menu.open) {
-            const std::uint16_t keys = hostKeys();
-            menu.pressed |= keys & ~menu.hostHeld;
-            menu.hostHeld = keys;
-        }
+        if (menu.open) menu.input.sampleHost(hostKeys());
     }
     if (menu.open) {
-        if (toggle) menu.pressed |= Leave;
-        else menu.pressed |= keys & ~menu.held[port];
+        if (pad != nullptr) menu.input.samplePad(port, pad, true, toggle);
+        else {
+            menu.input.samplePad(port, nullptr, true, false);
+            if (toggle) menu.input.pressed |= Leave;
+        }
     } else if (toggle && canOpen()) {
         openPage(false, false);
+        menu.input.samplePad(port, pad, false, false);
+    } else {
+        menu.input.samplePad(port, pad, false, false);
     }
-    menu.held[port] = keys;
+    if (pad == nullptr) return;
     // A Back the page took, such as the one that closed it, never reaches the game late.
     if (menu.open || menu.latched[port]) menu.backWait[port] = 0u;
     if (menu.open) {
         *pad = RecompInputGamepad{};
     } else if (menu.latched[port]) {
-        bool idle = keys == 0u && pad->buttons == 0u;
+        bool idle = pad->buttons == 0u;
         for (unsigned i = 0u; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i) idle = idle && !recomp_input_analog_down(pad, i);
         if (idle) menu.latched[port] = false;
         else *pad = RecompInputGamepad{};

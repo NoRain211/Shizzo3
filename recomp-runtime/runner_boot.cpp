@@ -123,8 +123,8 @@ void quitPrompt(std::uint32_t port, RecompInputGamepad *gamepad)
 void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool sampled)
 {
     // A session's own pads reach the page in netplay_session.cpp.
-    if (sampled && !recomp_quit_prompt_open() && !recomp_netplay_session_enabled())
-        recomp_pc_settings_menu_filter(port, gamepad);
+    if (!recomp_quit_prompt_open() && !recomp_netplay_session_enabled())
+        recomp_pc_settings_menu_filter(port, sampled ? gamepad : nullptr);
     quitPrompt(port, sampled && !recomp_netplay_menu_open() && !recomp_pc_settings_menu_open() ? gamepad : nullptr);
     if (sampled && !recomp_quit_prompt_open()) recomp_netplay_menu_filter(port, gamepad);
 }

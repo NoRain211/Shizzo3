@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pc_settings.h"
+#include "input_pulse_source.h"
 #include "settings_file.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
@@ -205,4 +207,116 @@ void recomp_pc_settings_export(const std::string &path)
     std::string colour;
     if (custom != nullptr && recomp_settings_string(*custom, &colour) && std::getenv("RECOMP_LIFE_BAR_CUSTOM") == nullptr)
         recomp_pc_settings_set_env("RECOMP_LIFE_BAR_CUSTOM", colour.c_str());
+}
+
+namespace {
+
+constexpr std::uint16_t PadBackBit = 0x20u;
+constexpr std::uint16_t DirectionMask = RECOMP_PC_KEY_UP | RECOMP_PC_KEY_DOWN | RECOMP_PC_KEY_LEFT | RECOMP_PC_KEY_RIGHT;
+
+std::uint16_t buttonKeysOf(const RecompInputGamepad &pad)
+{
+    std::uint16_t keys = static_cast<std::uint16_t>(pad.buttons & 0x0fu);
+    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_A)) keys |= RECOMP_PC_KEY_CONFIRM;
+    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_B) || (pad.buttons & PadBackBit) != 0u) keys |= RECOMP_PC_KEY_CLOSE;
+    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_WHITE)) keys |= RECOMP_PC_KEY_PREVIOUS;
+    if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_BLACK)) keys |= RECOMP_PC_KEY_NEXT;
+    return keys;
+}
+
+/* Single dominant stick direction with hysteresis around DOA3's 0x5000 stick
+   threshold so drifting or diagonal sticks never chatter or fire two axes. */
+std::uint16_t stickDirection(std::int16_t lx, std::int16_t ly, std::uint16_t previous)
+{
+    constexpr int Engage = 20480;
+    constexpr int Release = 12288;
+    constexpr int SwitchMargin = 4096;
+    const int ax = std::abs(static_cast<int>(lx));
+    const int ay = std::abs(static_cast<int>(ly));
+    const bool keep = (previous == RECOMP_PC_KEY_UP && ly > Release) ||
+        (previous == RECOMP_PC_KEY_DOWN && ly < -Release) ||
+        (previous == RECOMP_PC_KEY_LEFT && lx < -Release) ||
+        (previous == RECOMP_PC_KEY_RIGHT && lx > Release);
+    if (keep) {
+        if ((previous == RECOMP_PC_KEY_UP || previous == RECOMP_PC_KEY_DOWN) &&
+            ax > Engage && ax > ay + SwitchMargin)
+            return lx < 0 ? RECOMP_PC_KEY_LEFT : RECOMP_PC_KEY_RIGHT;
+        if ((previous == RECOMP_PC_KEY_LEFT || previous == RECOMP_PC_KEY_RIGHT) &&
+            ay > Engage && ay > ax + SwitchMargin)
+            return ly > 0 ? RECOMP_PC_KEY_UP : RECOMP_PC_KEY_DOWN;
+        return previous;
+    }
+    if (ay >= ax && ay > Engage) return ly > 0 ? RECOMP_PC_KEY_UP : RECOMP_PC_KEY_DOWN;
+    if (ax > ay && ax > Engage) return lx < 0 ? RECOMP_PC_KEY_LEFT : RECOMP_PC_KEY_RIGHT;
+    return 0u;
+}
+
+} // namespace
+
+void RecompPcInput::open(std::uint16_t hostKeysNow)
+{
+    pressed = 0u;
+    repeat = 0u;
+    hostHeld = hostKeysNow;
+    hostActive = 0u;
+    std::fill(std::begin(buttonsActive), std::end(buttonsActive), 0u);
+    std::fill(std::begin(stickActive), std::end(stickActive), 0u);
+}
+
+void RecompPcInput::close()
+{
+    pressed = 0u;
+    repeat = 0u;
+    hostActive = 0u;
+    std::fill(std::begin(buttonsActive), std::end(buttonsActive), 0u);
+    std::fill(std::begin(stickActive), std::end(stickActive), 0u);
+}
+
+void RecompPcInput::samplePad(std::uint32_t port, const RecompInputGamepad *pad, bool isOpen, bool leave)
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT) return;
+    if (pad == nullptr) {
+        present[port] = false;
+        buttonsHeld[port] = buttonsActive[port] = 0u;
+        stickHeld[port] = stickActive[port] = 0u;
+        return;
+    }
+    const std::uint16_t buttons = buttonKeysOf(*pad);
+    const std::uint16_t stick = stickDirection(pad->thumb_lx, pad->thumb_ly, stickHeld[port]);
+    if (isOpen) {
+        if (leave) {
+            pressed |= RECOMP_PC_KEY_LEAVE;
+        } else if (present[port]) {
+            const std::uint16_t bEdges = static_cast<std::uint16_t>(buttons & ~buttonsHeld[port]);
+            const std::uint16_t sEdges = static_cast<std::uint16_t>(stick & ~stickHeld[port]);
+            pressed |= static_cast<std::uint16_t>(bEdges | sEdges);
+            buttonsActive[port] = static_cast<std::uint16_t>((buttonsActive[port] | bEdges) & buttons);
+            stickActive[port] = static_cast<std::uint16_t>((stickActive[port] | sEdges) & stick);
+        }
+    }
+    present[port] = true;
+    buttonsHeld[port] = buttons;
+    stickHeld[port] = stick;
+}
+
+void RecompPcInput::sampleHost(std::uint16_t hostKeysNow)
+{
+    const std::uint16_t edges = static_cast<std::uint16_t>(hostKeysNow & ~hostHeld);
+    pressed |= edges;
+    hostActive = static_cast<std::uint16_t>((hostActive | edges) & hostKeysNow);
+    hostHeld = hostKeysNow;
+}
+
+std::uint16_t RecompPcInput::takeFrameKeys()
+{
+    std::uint16_t down = hostActive;
+    for (unsigned i = 0u; i < RECOMP_INPUT_PORT_COUNT; ++i)
+        down |= static_cast<std::uint16_t>(buttonsActive[i] | stickActive[i]);
+    std::uint16_t keys = pressed;
+    pressed = 0u;
+    // A held direction repeats as in the game's menus: after 30 frames, then every 5.
+    const std::uint16_t directions = static_cast<std::uint16_t>(down & DirectionMask);
+    if (directions == 0u || (keys & directions) != 0u) repeat = 0u;
+    else if (++repeat >= 30u && repeat % 5u == 0u) keys |= directions;
+    return keys;
 }

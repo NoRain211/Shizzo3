@@ -2,7 +2,10 @@
 #ifndef DOA3_RECOMP_PC_SETTINGS_H
 #define DOA3_RECOMP_PC_SETTINGS_H
 
+#include "input_model.h"
+
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -64,5 +67,38 @@ void recomp_pc_settings_export(const std::string &path);
    file, else the saved one. */
 int recomp_pc_setting_started(const RecompPcSetting &setting, const RecompPcValue &saved);
 void recomp_pc_settings_set_env(const char *name, const char *value);
+
+/* Navigation input for PC Settings (pc_settings_menu.cpp). Directions held
+   before the page opened, or resting/drifting analog sticks, never fire or
+   repeat until freshly pressed while the page is open. */
+enum RecompPcKey : std::uint16_t {
+    RECOMP_PC_KEY_UP = 1u,
+    RECOMP_PC_KEY_DOWN = 2u,
+    RECOMP_PC_KEY_LEFT = 4u,
+    RECOMP_PC_KEY_RIGHT = 8u,
+    RECOMP_PC_KEY_CONFIRM = 0x10u,
+    RECOMP_PC_KEY_CLOSE = 0x20u,
+    RECOMP_PC_KEY_PREVIOUS = 0x40u,
+    RECOMP_PC_KEY_NEXT = 0x80u,
+    RECOMP_PC_KEY_LEAVE = 0x100u,
+};
+
+struct RecompPcInput {
+    std::uint16_t buttonsHeld[RECOMP_INPUT_PORT_COUNT] = {};
+    std::uint16_t buttonsActive[RECOMP_INPUT_PORT_COUNT] = {};
+    std::uint16_t stickHeld[RECOMP_INPUT_PORT_COUNT] = {};
+    std::uint16_t stickActive[RECOMP_INPUT_PORT_COUNT] = {};
+    bool present[RECOMP_INPUT_PORT_COUNT] = {};
+    std::uint16_t hostHeld = 0u;
+    std::uint16_t hostActive = 0u;
+    std::uint16_t pressed = 0u;
+    unsigned repeat = 0u;
+
+    void open(std::uint16_t hostKeysNow);
+    void close();
+    void samplePad(std::uint32_t port, const RecompInputGamepad *pad, bool isOpen, bool leave);
+    void sampleHost(std::uint16_t hostKeysNow);
+    std::uint16_t takeFrameKeys();
+};
 
 #endif
