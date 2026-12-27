@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Convert the costumes of a player-owned DOA2U disc and install them into DOA3.
+"""Convert the costumes of a player-owned DOA2U or DOA4 disc and install them into DOA3.
 
     python tools/import_costumes.py --doa2u <ISO or disc folder>
     python tools/import_costumes.py --doa2u <ISO or disc folder> --only kas00 aya03
     python tools/import_costumes.py --doa2u <ISO or disc folder> --version "Japan 3.1" --dry-run
+    python tools/import_costumes.py --doa4 <ISO or disc folder> --doa2u <ISO or disc folder>
     python tools/import_costumes.py --remove
+    python tools/import_costumes.py --remove --only doa4:kas00
+
+DOA4 costumes become DOA2U ones first (``doa4_costume``), on DOA2U's rigs, so
+``--doa4`` needs both discs and numpy.
 
 They go into the title save folder of the DOA3 version last played, or of
 ``--version``. A record beside them (``imported-costumes.json``) keeps which files are
@@ -45,15 +50,17 @@ TARGETS = {version["name"]: version for version in build_game.VERSIONS.values() 
 
 # The DOA3 name of each fighter, by the first letters of the source game's costumes.
 HOSTS = {"aya": "aya", "bas": "bas", "bay": "sam", "ein": "kte", "gen": "gen", "hel": "hik", "jan": "jan",
-         "kas": "kas", "kor": "kor", "lei": "lei", "leo": "bay", "ryu": "ryu", "tin": "tin", "zac": "zac"}
+         "kas": "kas", "kor": "kor", "lei": "lei", "leo": "bay", "ryu": "ryu", "tin": "tin", "zac": "zac",
+         "bra": "sui", "cri": "gok", "hyt": "nin"}
 # The fighters DOA3 does not have.
-OTHERS = {"tng": "Tengu"}
+OTHERS = {"tng": "Tengu", "alp": "Alpha-152", "boy": "Eliot", "hak": "Kokoro", "lis": "La Mariposa",
+          "rtm": "a cutscene extra", "spa": "the Spartan"}
 # A costume's save-folder number is its own plus this, where that is free and below 100.
-FIRST_NUMBER = {"doa2u": 50}
+FIRST_NUMBER = {"doa2u": 50, "doa4": 70}
 
 # DOA3's select-menu index of each fighter that wears an imported costume (docs/doa3-select.md).
 SELECT_INDEX = {"zac": 0, "tin": 1, "jan": 2, "kte": 3, "ryu": 4, "kas": 5, "gen": 6, "hik": 7, "bay": 8, "bas": 9,
-                "lei": 12, "aya": 13, "kor": 14, "sam": 24}
+                "nin": 11, "lei": 12, "aya": 13, "kor": 14, "sui": 19, "gok": 20, "sam": 24}
 
 _TARGET = re.compile(r"[a-z]{3}[0-9]{2}")
 
@@ -242,11 +249,12 @@ def _convert(load: Callable[[str], tuple[bytes, bytes]], name: str, base: tuple[
 
 def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, bytes]], saves: Path,
             load_bases: Callable[[Iterable[str]], dict[str, tuple[bytes, bytes]]], *,
-            only: Iterable[str] = (), dry_run: bool = False) -> Report:
+            only: Iterable[str] = (), dry_run: bool = False, workers: int | None = None) -> Report:
     """Convert a game's costumes, all or ``only`` some, and put them in the save folder.
 
     ``load(name)`` reads a costume as a DOA2U (xpr, cat). It runs in the worker
-    process, so only the costumes being converted are in memory.
+    process, one for each processor unless ``workers`` says how many, so only the
+    costumes being converted are in memory.
     """
     report = Report()
     for name in sorted(set(only).difference(names)):
@@ -264,7 +272,7 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
             continue
         host = HOSTS.get(name[:3])
         if host is None:
-            report.add("not portable", f"{name}: DOA3 has no {OTHERS.get(name[:3], name[:3])}")
+            report.add("not portable", f"{name}: {OTHERS.get(name[:3], name[:3])} is not in DOA3")
             continue
         key = f"{game}:{name}"
         if key in records:
@@ -294,7 +302,7 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
 
     bases = load_bases({host for _key, _name, host, _target, _outcome in planned})
     saves.mkdir(parents=True, exist_ok=True)
-    with ProcessPoolExecutor() as pool:
+    with ProcessPoolExecutor(workers) as pool:
         futures = {pool.submit(_convert, load, job[1], bases[job[2]]): job for job in planned}
         for future in as_completed(futures):
             key, name, _host, target, outcome = futures.pop(future)  # a kept future keeps its result
@@ -317,12 +325,15 @@ def install(game: str, names: list[str], load: Callable[[str], tuple[bytes, byte
 
 
 def remove(saves: Path, *, only: Iterable[str] = (), dry_run: bool = False) -> Report:
-    """Delete the installed costumes, all or ``only`` some, except those the player edited."""
+    """Delete the installed costumes except those the player edited.
+
+    ``only`` names some of them, or one game's: ``kas00``, ``doa4:kas00``.
+    """
     report = Report()
     records, _leftover = open_record(saves, dry_run)
     for key, entry in sorted(records.items()):
         name = key.partition(":")[2]
-        if only and name not in only:
+        if only and name not in only and key not in only:
             continue
         line = f"{name} -> {entry['target']}"
         change = player_change(saves, entry)
@@ -347,17 +358,21 @@ def remove(saves: Path, *, only: Iterable[str] = (), dry_run: bool = False) -> R
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Convert the costumes of a DOA2U disc you own and install them into DOA3.")
+        description="Convert the costumes of a DOA2U or DOA4 disc you own and install them into DOA3.")
     parser.add_argument("--doa2u", type=Path, help="DOA2U ISO image or extracted disc folder")
+    parser.add_argument("--doa4", type=Path,
+                        help="DOA4 ISO image or extracted disc folder: import its costumes instead, on --doa2u's rigs; "
+                             "needs numpy")
     parser.add_argument("--only", nargs="+", type=str.lower, default=(), metavar="COSTUME",
-                        help="import or remove only these costumes")
+                        help="import or remove only these costumes; to remove one game's kas00 and keep the "
+                             "other's, write doa4:kas00 or doa2u:kas00")
     parser.add_argument("--version", help=f"the DOA3 version to change, one of {', '.join(TARGETS)}; "
                                           "without it, the one the launcher plays")
     parser.add_argument("--dry-run", action="store_true", help="show what would change without writing files")
     parser.add_argument("--remove", action="store_true", help="delete the costumes this tool installed")
     args = parser.parse_args(argv)
-    if args.remove == (args.doa2u is not None):
-        parser.error("give either --doa2u or --remove")
+    if args.remove == bool(args.doa2u or args.doa4) or args.doa4 and not args.doa2u:
+        parser.error("give --doa2u, --doa4 with --doa2u, or --remove")
 
     try:
         version = target_version(args.version)
@@ -367,10 +382,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.remove:
             report = remove(saves, only=args.only, dry_run=args.dry_run)
         else:
-            report = install("doa2u", doa2u_format.list_costumes(args.doa2u),
-                             partial(doa2u_format.read_costume, args.doa2u), saves,
-                             partial(read_bases, play, version["jp"]), only=args.only, dry_run=args.dry_run)
-    except (OSError, ValueError) as error:
+            # For DOA4 too: it finds out now if the rigs' disc is the wrong one.
+            game, names, workers = "doa2u", doa2u_format.list_costumes(args.doa2u), None
+            load = partial(doa2u_format.read_costume, args.doa2u)
+            if args.doa4:
+                import doa4_costume  # needs numpy, which the DOA2U costumes do not
+                game, names = "doa4", doa4_costume.list_costumes(args.doa4)
+                load = partial(doa4_costume.load_costume, args.doa4, args.doa2u)
+                workers = 4  # each holds a whole DOA4 costume, about 300 MB
+            report = install(game, names, load, saves, partial(read_bases, play, version["jp"]),
+                             only=args.only, dry_run=args.dry_run, workers=workers)
+    except (ImportError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(report.summary())
