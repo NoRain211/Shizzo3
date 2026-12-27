@@ -16,6 +16,23 @@ enum {
     COSTUME_PAGE_ROWS = 9,   /* the rows the portrait panel holds */
 };
 
+/* Each player's model buffers, and what the game's per-player tables hold
+   ("Size limits" in docs/doa3-costumes.md). A file over its buffer goes into
+   the player's block of memory above the game's 64 MiB instead. */
+enum {
+    COSTUME_BUFFER_XPR = 0x00200000,
+    COSTUME_BUFFER_CAT = 0x00080000,
+    COSTUME_BUFFER_CAT_OFFSET = 0x00218000, /* from the .xpr buffer */
+    COSTUME_BLOCK_XPR = 0x00c00000,
+    COSTUME_BLOCK_CAT = 0x00400000,
+    COSTUME_BLOCK_SIZE = COSTUME_BLOCK_XPR + COSTUME_BLOCK_CAT,
+    COSTUME_MAX_OBJECTS = 127,
+    COSTUME_MAX_TEXTURES = 256,
+    COSTUME_MAX_VERTEX_BUFFERS = 512,
+    COSTUME_MAX_INDEX_BUFFERS = 512,
+    COSTUME_MAX_STAGES = 3,
+};
+
 typedef struct {
     uint8_t key;             /* the two hex digits after the prefix */
     int16_t xpr, cat;        /* name indices, -1 until found */
@@ -38,6 +55,16 @@ unsigned costume_tables_count(const CostumeTables *tables, unsigned prefix);
 /* The index'th complete costume's file names; false past the count. */
 bool costume_tables_get(const CostumeTables *tables, unsigned prefix, unsigned index,
     const char **xpr, const char **cat);
+
+/* NULL when the game's tables can hold the model a costume's .xpr describes,
+   or what is wrong with it. bytes holds the file as read, unregistered. */
+const char *costume_xpr_problem(const uint8_t *bytes, uint32_t size);
+/* The same for its .cat: the game follows the four section offsets unchecked. */
+const char *costume_cat_problem(const uint8_t *bytes, uint32_t size);
+/* The game's D3DResource_Register keeps 26 bits of a resource's address. For
+   a registered .xpr held above the game's 64 MiB, adds the offset it cut from
+   every vertex buffer and texture, and returns how many there are. */
+unsigned costume_xpr_raise(uint8_t *bytes, uint32_t header_size, uint32_t offset);
 
 /* The rows a menu of `rows` shows around the selected row: first and the
    count, at most COSTUME_PAGE_ROWS. */

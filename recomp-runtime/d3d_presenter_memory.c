@@ -1,4 +1,5 @@
 #include "d3d_presenter_memory_test.h"
+#include "runtime.h"
 
 #include <stdlib.h>
 
@@ -83,7 +84,7 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     if (presenter == NULL || presenter != active_presenter) {
         return RECOMP_D3D_PRESENTER_NOT_INITIALIZED;
     }
-    if (base >= 0x80000000u && base < 0x84000000u) base -= 0x80000000u;
+    base = recomp_uncached_address(base);
     if (size == 0u || (uint64_t)base + size > UINT64_C(0x100000000)) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }

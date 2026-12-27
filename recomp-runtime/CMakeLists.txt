@@ -730,6 +730,7 @@ if(RECOMP_PROGRAM_DIR)
         doa3_pp.c
         costume_pages.c
         costume_pages_adapter.c
+        costume_check.c
         runtime.c
         stop_report.c
         runner.cpp
@@ -1262,7 +1263,7 @@ foreach(mode IN ITEMS --ram-overrun --ram-pending-ohci)
         COMMAND "$<TARGET_FILE:recomp_runtime_test>" "${mode}"
         RESULT_VARIABLE result ERROR_VARIABLE error)
     if(mode STREQUAL "--ram-overrun")
-        set(expected "^recomp runtime: undeclared 4-byte guest memory access at 0x83ffffff")
+        set(expected "^recomp runtime: undeclared 4-byte guest memory access at 0x87ffffff")
     else()
         set(expected "^recomp runtime: unsupported OHCI write 0xffffffff at 0xfed00004")
     endif()

@@ -4,6 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Above the retail 64 MB: runtime-owned memory for save costumes over the
+   game's buffers (costume_pages_adapter.c). The game's allocators, memory
+   statistics, frame snapshots and RAM hashes stay below it. Nothing rewinds
+   it, so sessions, replays and SyncTest never fill it. */
+#define XBOX_MOD_RAM_BASE 0x04000000u
+
 /* Kernel data exports and synthetic thread objects. Above the main stack top
    (0x00f7fff0) and below the heap; the runner rejects an XBE image that
    reaches it. DOAXBV used 0x00740000, which is inside DOA3's .data BSS. */

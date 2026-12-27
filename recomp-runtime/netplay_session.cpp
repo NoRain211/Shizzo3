@@ -402,8 +402,8 @@ static void closeReplay()
 static void writeDump()
 {
     if (rollback.dump == nullptr) return;
-    const std::uint8_t *guest = recomp_memory(0u, RECOMP_XBOX_RAM_SIZE);
-    std::vector<std::uint8_t> ram(guest, guest + RECOMP_XBOX_RAM_SIZE);
+    const std::uint8_t *guest = recomp_memory(0u, XBOX_MOD_RAM_BASE);
+    std::vector<std::uint8_t> ram(guest, guest + XBOX_MOD_RAM_BASE);
     recomp_synctest_mask_ignored(ram.data(), ram.size());
     std::ofstream out(rollback.dump, std::ios::binary);
     out.write(reinterpret_cast<const char *>(ram.data()), static_cast<std::streamsize>(ram.size()));

@@ -144,10 +144,17 @@ uint8_t *recomp_memory(uint32_t guest_address, size_t width);
 uint32_t *recomp_memory_u32_checked(uint32_t guest_address);
 /* Env-gated diagnostic; see RECOMP_WATCHDOG_MS in runtime.c. */
 void recomp_watchdog_start(void);
-/* Guest RAM and the two windows that alias it. */
-#define RECOMP_XBOX_RAM_SIZE 0x04000000u
+/* Guest RAM and the two windows that alias it: 128 MB, as on a development
+   kit. The game keeps the retail 64 MB; see XBOX_MOD_RAM_BASE. */
+#define RECOMP_XBOX_RAM_SIZE 0x08000000u
 #define RECOMP_XBOX_CACHED_ALIAS 0x80000000u
 #define RECOMP_XBOX_PHYSICAL_ALIAS 0xf0000000u
+/* The guest RAM address behind a cached alias; any other address as it is. */
+static inline uint32_t recomp_uncached_address(uint32_t address)
+{
+    const uint32_t offset = address - RECOMP_XBOX_CACHED_ALIAS;
+    return offset < RECOMP_XBOX_RAM_SIZE ? offset : address;
+}
 /* Guest RAM while plain accesses need no watch, access log or pending device
    write; NULL otherwise. Owned by runtime.c. */
 extern uint8_t *recomp_fast_ram;
