@@ -186,9 +186,14 @@ static bool offsets_fit(const uint8_t *section, uint32_t room, uint32_t record, 
     return true;
 }
 
-/* Kinds up to a 0; 1, 3 and 4 have an offset (USA 0x46820). */
+/* Kinds up to a 0; 1, 3 and 4 have an offset (USA 0x46820). The entries of a
+   damaged file can all lead to one long list, which must not be read again for
+   each: a script has its end if the section's last 0xff is not before it, and
+   the lists of kind 4 share `room` steps, four for each word there is. */
 static bool object_lists_fit(const uint8_t *section, uint32_t room)
 {
+    uint32_t scripts_end = room, steps = room;
+    while (scripts_end != 0u && section[scripts_end - 1u] != 0xffu) --scripts_end;
     for (uint32_t at = 4u; at <= room - 4u; at += 4u) {
         const uint32_t kind = get32(section + at);
         if (kind == 0u) return true;
@@ -196,9 +201,9 @@ static bool object_lists_fit(const uint8_t *section, uint32_t room)
         if (!offsets_fit(section, room, at, 4u, 1u)) return false;
         at += 4u;
         uint32_t list = get32(section + at);
-        if (kind == 1u && memchr(section + list, 0xff, room - list) == NULL) return false;
+        if (kind == 1u && list >= scripts_end) return false;
         for (; kind == 4u && get32(section + list) != 0u; list += 4u)
-            if (!offsets_fit(section, room, list, 0u, 2u)) return false;
+            if (steps-- == 0u || !offsets_fit(section, room, list, 0u, 2u)) return false;
     }
     return false;
 }
@@ -209,7 +214,8 @@ static bool normal_chain_fits(const uint8_t *section, uint32_t room, uint32_t ch
 }
 
 /* (kind, offset) pairs up to kind 0xff; 0xfe is another record of the kind
-   before it, or -1 (USA 0x42240 and 0x3f060, docs/doa2u-physics.md). */
+   before it, or -1 (USA 0x42240 and 0x3f060, docs/doa2u-physics.md). The game
+   follows no offsets in the records of kinds 0 and 3. */
 static bool soft_bodies_fit(const uint8_t *section, uint32_t room)
 {
     static const struct { uint8_t kind, first, count, chain; } records[] = {
@@ -221,6 +227,7 @@ static bool soft_bodies_fit(const uint8_t *section, uint32_t room)
         if (room - at < 8u) return false;
         const uint32_t record = get32(section + at + 4u);
         if (section[at] != 0xfeu) kind = section[at];
+        else if (kind == 0xffu) return false;
         else if (record == 0xffffffffu) continue;
         if (record > room - 4u) return false;
         for (unsigned i = 0u; i < sizeof records / sizeof *records; ++i) {
