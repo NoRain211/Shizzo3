@@ -730,6 +730,7 @@ if(RECOMP_PROGRAM_DIR)
         doa3_pp.c
         costume_pages.c
         costume_pages_adapter.c
+        costume_check.c
         runtime.c
         stop_report.c
         runner.cpp
@@ -757,6 +758,7 @@ if(RECOMP_PROGRAM_DIR)
         suit_recipe.c
         suit_joints.c
         suit_hands.c
+        suit_head.c
         suit_legs.c
         suit_skirt.c
         suit_chain.c
@@ -1139,6 +1141,10 @@ add_executable(recomp_suit_recipe_test suit_recipe.c suit_joints.c suit_hands.c 
 if(NOT MSVC)
     target_link_libraries(recomp_suit_recipe_test PRIVATE m)
 endif()
+add_executable(recomp_suit_head_test suit_head.c suit_head_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_suit_head_test PRIVATE m)
+endif()
 add_executable(recomp_suit_chain_test suit_chain.c suit_chain_test.c)
 if(NOT MSVC)
     target_link_libraries(recomp_suit_chain_test PRIVATE m)
@@ -1168,6 +1174,7 @@ add_test(NAME recomp-runtime-d3d-boot-programs COMMAND recomp_d3d_boot_programs_
 add_test(NAME recomp-runtime-suit-recipe COMMAND recomp_suit_recipe_test)
 add_test(NAME recomp-runtime-suit-joints COMMAND recomp_suit_joints_test)
 add_test(NAME recomp-runtime-suit-skirt COMMAND recomp_suit_skirt_test)
+add_test(NAME recomp-runtime-suit-head COMMAND recomp_suit_head_test)
 add_test(NAME recomp-runtime-suit-chain COMMAND recomp_suit_chain_test)
 add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
 add_test(NAME recomp-runtime-free-camera-photo COMMAND recomp_free_camera_photo_test)
@@ -1262,7 +1269,7 @@ foreach(mode IN ITEMS --ram-overrun --ram-pending-ohci)
         COMMAND "$<TARGET_FILE:recomp_runtime_test>" "${mode}"
         RESULT_VARIABLE result ERROR_VARIABLE error)
     if(mode STREQUAL "--ram-overrun")
-        set(expected "^recomp runtime: undeclared 4-byte guest memory access at 0x83ffffff")
+        set(expected "^recomp runtime: undeclared 4-byte guest memory access at 0x87ffffff")
     else()
         set(expected "^recomp runtime: unsupported OHCI write 0xffffffff at 0xfed00004")
     endif()

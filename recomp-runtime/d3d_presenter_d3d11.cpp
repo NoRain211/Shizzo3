@@ -5,6 +5,7 @@
 #include "d3d_vertex_program.h"
 #include "input_keyboard_win32.h"
 #include "overlay_d3d11.h"
+#include "runtime.h"
 #include "screenshot.h"
 #include "widescreen.h"
 
@@ -4639,7 +4640,7 @@ RecompD3dPresenterError d3d11_backend_release_memory(
     if (GetCurrentThreadId() != presenter->owner_thread) {
         return RECOMP_D3D_PRESENTER_WRONG_THREAD;
     }
-    if (base >= 0x80000000u && base < 0x84000000u) base -= 0x80000000u;
+    base = recomp_uncached_address(base);
     const uint64_t end = static_cast<uint64_t>(base) + size;
     if (size == 0u || end > 0x100000000ull) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
