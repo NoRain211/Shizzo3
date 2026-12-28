@@ -27,8 +27,8 @@ typedef enum RecompPcSettingsMode {
 /* Call at each boot. sample_pads samples every port through the runner's
    filters, for a frozen scene, whose game stops polling. */
 void recomp_pc_settings_menu_install(RecompPcSettingsMode mode, void (*sample_pads)(void));
-/* Sees each sampled pad; while the page is open, and until the pad is let go
-   after it closes, the game gets an idle pad. */
+/* Sees each port's sampled pad (NULL when unconnected); while the page is open,
+   and until the pad's buttons are let go after it closes, the game gets an idle pad. */
 void recomp_pc_settings_menu_filter(uint32_t port, RecompInputGamepad *pad);
 bool recomp_pc_settings_menu_open(void);
 
