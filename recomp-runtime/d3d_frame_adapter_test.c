@@ -338,6 +338,44 @@ int recomp_d3d_frame_adapter_test(void)
             RECOMP_D3D_PRESENTER_COMMAND_DRAW);
     }
 
+    {
+        /* A wet floor (1) is drawn at once and its reflections wait, with a
+           shadow (3), for the draws after it: a marking that writes depth (2)
+           and a lamp beam that ignores it (4). */
+        static const float vertices[3][3];
+        static const uint16_t indices[3] = {0u, 1u, 2u};
+        static const uint32_t order[] = {1u, 2u, 4u, 1u, 3u};
+        RecompD3dPresenterCommand draw = {.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+        const RecompD3dPresenterCommand present = {.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        uint32_t count;
+
+        draw.data.draw.vertex_bytes = vertices;
+        draw.data.draw.index_bytes = indices;
+        draw.data.draw.vertex_count = draw.data.draw.index_count = 3u;
+        draw.data.draw.vertex_stride = sizeof vertices[0];
+        draw.data.draw.has_transform = true;
+        draw.data.draw.water.kind = RECOMP_D3D_WATER_STREET;
+        (void)recomp_d3d_presenter_memory_snapshot(&snapshot);
+        count = snapshot.command_count;
+        for (uint32_t i = 1u; i <= 4u; ++i) {
+            draw.data.draw.triangle_count = i;
+            draw.data.draw.water.enabled = i == 1u;
+            draw.data.draw.blend.blend_enable = true;
+            draw.data.draw.depth.depth_write_enable = i <= 2u;
+            draw.data.draw.depth.depth_func = i == 4u ? RECOMP_D3D_COMPARE_ALWAYS : RECOMP_D3D_COMPARE_LESS_EQUAL;
+            (void)recomp_d3d_frame_adapter_submit(&draw);
+        }
+        (void)recomp_d3d_frame_adapter_submit(&present);
+        (void)recomp_d3d_presenter_memory_snapshot(&snapshot);
+        passed &= expect_u32("deferred commands", snapshot.command_count, count + 6u);
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            const RecompD3dPresenterDrawCommand *drawn = &snapshot.commands[count + i].data.draw;
+            passed &= expect_u32("deferred order", drawn->triangle_count, order[i]);
+            passed &= expect_u32("reflections drawn once", drawn->water.enabled, i == 3u);
+            passed &= expect_u32("reflections leave depth", drawn->depth.depth_write_enable, i < 2u);
+        }
+    }
+
     recomp_d3d_frame_adapter_close_window();
     if (recomp_d3d_presenter_memory_snapshot(&snapshot)) {
         fprintf(stderr, "D3D frame adapter: close left a presenter\n");

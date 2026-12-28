@@ -76,7 +76,8 @@ static bool have_last_present;
    their characters. A water draw therefore waits, with every later
    translucent 3D draw on its target so their order holds, until any other
    command (a 2D draw, another target, a clear, the present). Opaque 3D draws
-   pass straight through, so they are in the copy and under the water. */
+   pass straight through, so they are in the copy and under the water. A wet
+   floor is itself drawn at once; only its reflections wait. */
 typedef struct DeferredDraw {
     RecompD3dPresenterCommand command;
     void *vertices;
@@ -91,12 +92,21 @@ static bool same_target(const RecompD3dPresenterTarget *a, const RecompD3dPresen
         a->color.data == b->color.data && a->depth.data == b->depth.data;
 }
 
-/* Opaque 3D on the water's target: drawn now, before the waiting water. */
+static bool is_wet_floor(const RecompD3dPresenterDrawCommand *draw)
+{
+    return draw->water.enabled && draw->water.kind >= RECOMP_D3D_WATER_STREET;
+}
+
+/* Opaque 3D on the water's target: drawn now, before the waiting water. So are
+   DOATEC HK's lamp beams: they ignore depth, so they must stay under the
+   fighters that the game draws after them. */
 static bool passes_deferred(const RecompD3dPresenterCommand *command)
 {
     const RecompD3dPresenterDrawCommand *draw = &command->data.draw;
     return command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && draw->has_transform &&
-        draw->depth.depth_write_enable && same_target(&draw->target, &deferred[0].command.data.draw.target);
+        (draw->depth.depth_write_enable ||
+            (draw->depth.depth_func == RECOMP_D3D_COMPARE_ALWAYS && is_wet_floor(&deferred[0].command.data.draw))) &&
+        same_target(&draw->target, &deferred[0].command.data.draw.target);
 }
 
 static bool defer_draw(const RecompD3dPresenterCommand *command)
@@ -105,7 +115,7 @@ static bool defer_draw(const RecompD3dPresenterCommand *command)
     /* A draw without its bytes goes on to the presenter, which refuses it. */
     if (draw->vertex_bytes == NULL || draw->index_bytes == NULL) return false;
     if (deferred_count == 0u ? !draw->water.enabled :
-            !draw->water.enabled && (!draw->has_transform || draw->depth.depth_write_enable ||
+            !draw->water.enabled && (!draw->has_transform || passes_deferred(command) ||
                 !same_target(&draw->target, &deferred[0].command.data.draw.target))) return false;
     if (deferred_count == deferred_capacity) {
         const size_t capacity = deferred_capacity ? deferred_capacity * 2u : 64u;
@@ -125,6 +135,11 @@ static bool defer_draw(const RecompD3dPresenterCommand *command)
         return false;
     }
     entry->command = *command;
+    if (is_wet_floor(draw)) {
+        entry->command.data.draw.depth.depth_write_enable = false;
+        entry->command.data.draw.blend.src_factor = RECOMP_D3D_BLEND_ONE;
+        entry->command.data.draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
+    }
     if (vertex_bytes) entry->command.data.draw.vertex_bytes = memcpy(entry->vertices, draw->vertex_bytes, vertex_bytes);
     if (index_bytes) entry->command.data.draw.index_bytes = memcpy(entry->indices, draw->index_bytes, index_bytes);
     ++deferred_count;
@@ -145,6 +160,13 @@ static void flush_deferred(bool submit)
 RecompD3dPresenterError recomp_d3d_frame_adapter_submit(const RecompD3dPresenterCommand *command)
 {
     const RecompD3dPresenterCommandType type = command->type;
+    if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && !gpu_work_suppressed && is_wet_floor(&command->data.draw)) {
+        RecompD3dPresenterCommand floor = *command;
+        floor.data.draw.water.enabled = false;
+        const RecompD3dPresenterError error = recomp_d3d_frame_adapter_submit(&floor);
+        if (error == RECOMP_D3D_PRESENTER_OK) (void)defer_draw(command);
+        return error;
+    }
     if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && !gpu_work_suppressed && defer_draw(command)) {
         return RECOMP_D3D_PRESENTER_OK;
     }
