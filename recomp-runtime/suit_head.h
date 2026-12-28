@@ -14,9 +14,10 @@ extern "C" {
    suit's neck takes their place. Positions are in the head bone's frame:
    metres from the head joint, y up, z toward the face. */
 
-/* The position of the vertex that index i of a draw names, or NULL. A draw
-   carries only the vertices it uses, from first_vertex on, while its indices
-   still count from the start of the game's buffer. */
+/* The position of the vertex that a draw's index i names, or NULL if the draw
+   does not carry it. The draw must have both buffers, and i must be below its
+   index_count. A draw carries only the vertices it uses, from first_vertex on,
+   while its indices still count from the start of the game's buffer. */
 const uint8_t *recomp_suit_draw_vertex(const RecompD3dPresenterDrawCommand *draw, uint32_t i);
 
 /* DOA3 neckwear (Kasumi's chokers, collars): a separate piece that lies
