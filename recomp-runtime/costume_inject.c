@@ -9,6 +9,7 @@
 #include "overlay_text.h"
 #include "costume_teams.h"
 #include "suit_hands.h"
+#include "suit_head.h"
 #include "suit_recipe.h"
 #include "suit_joints.h"
 #include "suit_legs.h"
@@ -393,54 +394,6 @@ static void attach_head(const Asset *a, const float doa3[DOA3_BONES][16], float 
     for (size_t i = 0; i < sizeof upper / sizeof upper[0]; ++i)
         for (unsigned c = 0; c < 3; ++c) b[upper[i]][12+c] += rise * up_axis[c];
     for (unsigned c = 0; c < 3; ++c) b[23][12+c] += 0.5f * rise * up_axis[c];
-}
-
-/* DOA3 neckwear (Kasumi's chokers, collars) is a separate piece on the head
-   bone that lies wholly in a band just under the face. Suit mode hides it:
-   the source neck takes its place. Faces and hair reach well above it. In
-   fights the head pieces share one vertex buffer, so test only the vertices
-   this draw's indices use. */
-static bool neckwear(const RecompD3dPresenterDrawCommand *d)
-{
-    static const void *last_vertices, *last_indices; static uint32_t last_count; static bool last;
-    if (d->vertex_bytes == last_vertices && d->index_bytes == last_indices && d->index_count == last_count) return last;
-    last_vertices = d->vertex_bytes; last_indices = d->index_bytes; last_count = d->index_count; last = false;
-    if (!d->vertex_bytes || !d->index_bytes || d->vertex_stride < 12 || !d->index_count || d->index_count > 3000) return false;
-    const uint8_t *v = d->vertex_bytes;
-    const uint16_t *idx = d->index_bytes;
-    for (uint32_t i = 0; i < d->index_count; ++i) {
-        if (idx[i] >= d->vertex_count) return false;
-        float p[3];
-        memcpy(p, v + (size_t)idx[i] * d->vertex_stride, sizeof p);
-        if (p[1] > 0.05f || p[1] < -0.04f || p[0]*p[0] + p[2]*p[2] > 0.09f*0.09f) return false;
-    }
-    last = true;
-    return true;
-}
-
-/* Head-bone pieces suit mode hides so the suit's neck meets the face:
-   - DOA3 costume pieces that reach below the jaw (Christie's and Lei Fang's
-     collars, Helena's scarf): a material other than the face's and a vertex
-     more than 2 cm below the head joint;
-   - DOA3 neck skin (Lei Fang, Helena): the face's material, wholly below
-     6 cm, where the face ends. It would stand out past the suit's neck.
-   Both opaque and textured; hair is blended. */
-static bool hidden_head_piece(const RecompD3dPresenterDrawCommand *d, const float *material, const float *face)
-{
-    if (!material || !d->has_texture || d->blend.blend_enable) return false;
-    if (!d->vertex_bytes || !d->index_bytes || d->vertex_stride < 12) return false;
-    bool same = true;
-    for (unsigned c = 0; c < 8 && same; ++c) same = fabsf(material[c] - face[c]) < 1e-3f;
-    const uint8_t *v = d->vertex_bytes;
-    const uint16_t *idx = d->index_bytes;
-    float low = INFINITY, high = -INFINITY;
-    for (uint32_t i = 0; i < d->index_count; ++i) {
-        if (idx[i] >= d->vertex_count) continue;
-        float y;
-        memcpy(&y, v + (size_t)idx[i] * d->vertex_stride + 4u, sizeof y);
-        low = fminf(low, y); high = fmaxf(high, y);
-    }
-    return same ? high < 0.06f : low < -0.02f;
 }
 
 /* An asset image in memory: a .dxc file as read, or one built from a .dxr
@@ -1655,6 +1608,15 @@ static FILE *neck_dump(uint32_t present, unsigned fighter)
     return f;
 }
 
+/* A stock draw's indices, counted from the first vertex dumped with them. */
+static void dump_indices(FILE *f, const RecompD3dPresenterDrawCommand *d)
+{
+    for (uint32_t i = 0; i < d->index_count; ++i) {
+        const uint16_t index = (uint16_t)(((const uint16_t *)d->index_bytes)[i] - d->first_vertex);
+        fwrite(&index, 2, 1, f);
+    }
+}
+
 /* Suit mode skips the source girl's head: her face, eyes and hair (bound to
    the head or eyes) and pendulum hair carried by the chest. */
 static bool head_part(const Part *p)
@@ -2178,6 +2140,7 @@ static void submit_fighter(unsigned fighter, Asset *a, const float *template_mat
         d->index_count = p->index_count;
         d->triangle_count = recomp_d3d_draw_triangle_count(p->primitive, p->index_count);
         d->vertex_count = p->vertex_count;
+        d->first_vertex = 0;
         d->vertex_stride = 32;
         d->fvf = 0x112u;
         d->program_count = 0;
@@ -2357,13 +2320,13 @@ static void measure_hands(uint32_t present, uint32_t vertex_data, const float wo
             /* A hand can be split across several material draws sharing its
                vertex buffer; union every draw's local X bounds this frame so
                fingers are not dropped after the first material. */
-            const uint16_t *index = draw->index_bytes;
             float lo = hands.lo[f][h], hi = hands.hi[f][h];
             bool any = false;
             for (uint32_t i = 0; i < draw->index_count; ++i) {
-                if (index[i] >= draw->vertex_count) continue;
+                const uint8_t *v = recomp_suit_draw_vertex(draw, i);
+                if (!v) continue;
                 float x;
-                memcpy(&x, (const uint8_t *)draw->vertex_bytes + (size_t)index[i] * draw->vertex_stride, 4);
+                memcpy(&x, v, 4);
                 if (x < lo) lo = x;
                 if (x > hi) hi = x;
                 any = true;
@@ -2432,7 +2395,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
         }
         /* Suit mode: the fighter keeps its own head, face, hair and eyes
            (DOA3 animates and simulates them); only the body is replaced. */
-        if (inject.keep_head && matched_bone == 1 && neckwear(template_draw)) return true;
+        if (inject.keep_head && matched_bone == 1 && recomp_suit_neckwear(template_draw)) return true;
         if (inject.keep_head && matched_bone == 1 && template_material && !template_draw->blend.blend_enable && template_draw->has_texture) {
             const float *m = template_material;
             bool skin = true;
@@ -2447,7 +2410,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
             }
         }
         if (inject.keep_head && matched_bone == 1 && inject.skin_present[f] && present - inject.skin_present[f] <= 120u &&
-            hidden_head_piece(template_draw, template_material, inject.skin_material[f])) return true;
+            recomp_suit_hides_head_piece(template_draw, template_material, inject.skin_material[f])) return true;
         if (inject.keep_head && (head_bone(matched_bone) || head_bone(attached_bone))) {
             FILE *nd = template_draw->vertex_bytes && template_draw->index_bytes ? neck_dump(present, f) : NULL;
             if (nd) {
@@ -2455,7 +2418,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
                     template_draw->primitive_type | (uint32_t)(head_bone(matched_bone) ? matched_bone : attached_bone) << 16};
                 fwrite(h, 4, 5, nd); fwrite(world, 4, 16, nd);
                 fwrite(template_draw->vertex_bytes, 1, (size_t)h[1] * h[2], nd);
-                fwrite(template_draw->index_bytes, 2, h[3], nd);
+                dump_indices(nd, template_draw);
                 /* Type 4: this draw's material and stage-0 texture (top level). */
                 const RecompD3dTextureDesc *t = &template_draw->texture;
                 uint32_t bytes = template_draw->has_texture && template_draw->texture_bytes ?
@@ -2498,7 +2461,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
                 fwrite(template_draw->blend_transforms, 4, 48, nd); fwrite(view, 4, 16, nd); fwrite(projection, 4, 16, nd);
                 fwrite(template_draw->transform, 4, 16, nd);
                 fwrite(template_draw->vertex_bytes, 1, (size_t)h[1] * h[2], nd);
-                fwrite(template_draw->index_bytes, 2, h[3], nd);
+                dump_indices(nd, template_draw);
                 fclose(nd);
             }
         }
