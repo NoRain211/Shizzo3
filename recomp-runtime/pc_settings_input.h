@@ -34,7 +34,9 @@ struct RecompPcInput {
     // 0..3: pad buttons, 4..7: pad left stick, 8: host keyboard.
     static constexpr unsigned HostChannel = 2u * RECOMP_INPUT_PORT_COUNT;
     Channel channels[HostChannel + 1u] = {};
-    bool present[RECOMP_INPUT_PORT_COUNT] = {};
+    static constexpr std::uint16_t PadBack = 0x20u; // the pad's own bit
+    bool present[RECOMP_INPUT_PORT_COUNT] = {}, backHeld[RECOMP_INPUT_PORT_COUNT] = {};
+    unsigned backWait[RECOMP_INPUT_PORT_COUNT] = {};
     std::uint16_t pressed = 0u;
     unsigned repeat = 0u;
 
@@ -56,13 +58,16 @@ struct RecompPcInput {
         pressed |= channels[HostChannel].step(hostKeysNow, true);
     }
 
-    void samplePad(std::uint32_t port, const RecompInputGamepad *pad, bool record)
+    /* Reads the page's keys, then delays Back in the pad the game gets:
+       delayed first, a held Start and Back would close the page it opened. */
+    void samplePad(std::uint32_t port, RecompInputGamepad *pad, bool record, bool combination = false)
     {
         if (port >= RECOMP_INPUT_PORT_COUNT) return;
         Channel &buttons = channels[port];
         Channel &stick = channels[RECOMP_INPUT_PORT_COUNT + port];
         if (pad == nullptr) {
-            present[port] = false;
+            present[port] = backHeld[port] = false;
+            backWait[port] = 0u;
             buttons.clear();
             stick.clear();
             return;
@@ -71,6 +76,7 @@ struct RecompPcInput {
         pressed |= buttons.step(buttonKeysOf(*pad), fire);
         pressed |= stick.step(stickDirection(pad->thumb_lx, pad->thumb_ly, stick.held), fire);
         present[port] = true;
+        waitBack(port, pad, combination);
     }
 
     std::uint16_t takeFrameKeys()
@@ -87,12 +93,28 @@ struct RecompPcInput {
     }
 
 private:
+    /* The game acts on Back at once (it resets training and skips cutscenes), so
+       it gets a press BackWindow samples late, or at the next press, and not at
+       all when Start turns it into the page's combination. */
+    void waitBack(std::uint32_t port, RecompInputGamepad *pad, bool combination)
+    {
+        constexpr unsigned BackWindow = 12u;
+        const bool back = (pad->buttons & PadBack) != 0u;
+        unsigned &wait = backWait[port];
+        const bool newPress = back && !backHeld[port], earlier = newPress && wait != 0u;
+        if (newPress) wait = BackWindow;
+        backHeld[port] = back;
+        if (wait == 0u) return;
+        pad->buttons &= static_cast<std::uint16_t>(~PadBack);
+        if (combination) wait = 0u;
+        else if (--wait == 0u || earlier) pad->buttons |= PadBack;
+    }
+
     static std::uint16_t buttonKeysOf(const RecompInputGamepad &pad)
     {
-        constexpr std::uint16_t PadBackBit = 0x20u;
         std::uint16_t keys = static_cast<std::uint16_t>(pad.buttons & 0x0fu);
         if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_A)) keys |= Confirm;
-        if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_B) || (pad.buttons & PadBackBit) != 0u) keys |= Close;
+        if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_B) || (pad.buttons & PadBack) != 0u) keys |= Close;
         if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_WHITE)) keys |= Previous;
         if (recomp_input_analog_down(&pad, RECOMP_INPUT_ANALOG_BLACK)) keys |= Next;
         return keys;

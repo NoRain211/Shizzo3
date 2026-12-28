@@ -169,7 +169,7 @@ int main()
     {
         using Key = RecompPcInput::Key;
         RecompPcInput input;
-        const auto run = [&](std::uint32_t port, const RecompInputGamepad *pad, std::uint16_t host, int frames) {
+        const auto run = [&](std::uint32_t port, RecompInputGamepad *pad, std::uint16_t host, int frames) {
             std::uint16_t seen = 0u;
             for (int f = 0; f < frames; ++f) {
                 input.samplePad(port, pad, true);
@@ -235,6 +235,23 @@ int main()
         (void)run(1u, &pad, 0u, 30);
         expect("disconnect stops repeat", run(1u, nullptr, 0u, 15) == 0u);
         expect("hotplug deflected stick never fires or repeats", run(1u, &pad, 0u, 40) == 0u);
+
+        // Start+Back opens the page and stays held; a fresh Back closes it, though the game gets that late.
+        constexpr std::uint16_t Start = 0x10u, Back = RecompPcInput::PadBack;
+        const auto press = [&](std::uint16_t buttons, bool record, bool combination) {
+            RecompInputGamepad p{};
+            p.buttons = buttons;
+            input.samplePad(2u, &p, record, combination);
+            return p.buttons;
+        };
+        (void)press(0u, false, false);
+        input.open(0u);
+        expect("combination hides Back from the game", press(Start | Back, false, true) == Start);
+        for (int f = 0; f < 20; ++f) (void)press(Start | Back, true, false);
+        expect("held combination keeps the page open", input.takeFrameKeys() == 0u);
+        (void)press(0u, true, false);
+        expect("a Back tap closes the page, delayed for the game",
+            press(Back, true, false) == 0u && input.takeFrameKeys() == Key::Close);
     }
 
     if (fails == 0) std::printf("pc settings: ok\n");

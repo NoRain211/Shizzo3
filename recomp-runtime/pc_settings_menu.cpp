@@ -50,7 +50,7 @@ const char *const PageInfo[] = {"The window, the picture's shape and the rendere
 constexpr int Pages = static_cast<int>(RecompPcPage::Count);
 
 using Key = RecompPcInput::Key;
-constexpr std::uint16_t Start = 0x10u, Back = 0x20u; // the pad's own bits
+constexpr std::uint16_t Start = 0x10u, Back = RecompPcInput::PadBack; // the pad's own bits
 constexpr std::uint32_t White = 0xffffffffu, Gray = 0xffa8a8b0u, Yellow = 0xffffd040u;
 constexpr std::uint32_t MoveSound = 0x23u, ConfirmSound = 0x24u, BackSound = 0x29u;
 
@@ -79,8 +79,6 @@ struct {
     int page = 0, row = -1;    // row -1 is the category list
     RecompPcInput input;
     bool latched[RECOMP_INPUT_PORT_COUNT] = {}, startHeld[RECOMP_INPUT_PORT_COUNT] = {}, openKeyHeld = false;
-    bool backHeld[RECOMP_INPUT_PORT_COUNT] = {};
-    unsigned backWait[RECOMP_INPUT_PORT_COUNT] = {};
     float mouseX = -1.0f, mouseY = -1.0f;
     RecompSceneFreezeFrameHook freezeHook = nullptr;
 } menu;
@@ -451,23 +449,6 @@ void openFromMenu(bool options)
     if (!menu.open && canOpen()) openPage(options, true);
 }
 
-/* The game acts on Back at once (it resets training and skips cutscenes), so
-   it gets a press BackWindow samples late, or at the next press, and not at
-   all when Start turns it into the page's combination. */
-void waitBack(std::uint32_t port, RecompInputGamepad *pad, bool combination)
-{
-    constexpr unsigned BackWindow = 12u;
-    const bool back = (pad->buttons & Back) != 0u;
-    unsigned &wait = menu.backWait[port];
-    const bool pressed = back && !menu.backHeld[port], earlier = pressed && wait != 0u;
-    if (pressed) wait = BackWindow;
-    menu.backHeld[port] = back;
-    if (wait == 0u) return;
-    pad->buttons &= static_cast<std::uint16_t>(~Back);
-    if (combination) wait = 0u;
-    else if (--wait == 0u || earlier) pad->buttons |= Back;
-}
-
 } // namespace
 
 void recomp_pc_settings_menu_install(RecompPcSettingsMode mode, void (*sample_pads)(void))
@@ -487,8 +468,6 @@ void recomp_pc_settings_menu_install(RecompPcSettingsMode mode, void (*sample_pa
     menu.input = RecompPcInput{};
     std::fill(std::begin(menu.latched), std::end(menu.latched), false);
     std::fill(std::begin(menu.startHeld), std::end(menu.startHeld), false);
-    std::fill(std::begin(menu.backHeld), std::end(menu.backHeld), false);
-    std::fill(std::begin(menu.backWait), std::end(menu.backWait), 0u);
     menu.openKeyHeld = false;
     recomp_menu_settings_install(mode == RECOMP_PC_SETTINGS_OFFLINE, openFromMenu);
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PC_SETTINGS] = onOverlay;
@@ -505,11 +484,10 @@ void recomp_pc_settings_menu_filter(std::uint32_t port, RecompInputGamepad *pad)
         // Back that closed the page does not open it again with a late Start.
         toggle = start && !menu.startHeld[port] && (pad->buttons & Back) != 0u && !menu.latched[port];
         menu.startHeld[port] = start;
-        waitBack(port, pad, toggle);
     } else {
-        menu.latched[port] = menu.startHeld[port] = menu.backHeld[port] = false;
-        menu.backWait[port] = 0u;
+        menu.latched[port] = menu.startHeld[port] = false;
     }
+    const bool combination = toggle;
     if (port == 0u) { // sampled every frame, whatever is plugged in
         const bool key = recomp_input_host_key(RECOMP_INPUT_HOST_KEY_F4);
         toggle = toggle || (key && !menu.openKeyHeld);
@@ -519,10 +497,10 @@ void recomp_pc_settings_menu_filter(std::uint32_t port, RecompInputGamepad *pad)
     if (wasOpen && toggle) menu.input.pressed |= Key::Leave;
     else if (!wasOpen && toggle && canOpen()) openPage(false, false);
     if (port == 0u && wasOpen && !toggle) menu.input.sampleHost(hostKeys());
-    menu.input.samplePad(port, pad, wasOpen && !toggle);
+    menu.input.samplePad(port, pad, wasOpen && !toggle, combination);
     if (pad == nullptr) return;
     // A Back the page took, such as the one that closed it, never reaches the game late.
-    if (menu.open || menu.latched[port]) menu.backWait[port] = 0u;
+    if (menu.open || menu.latched[port]) menu.input.backWait[port] = 0u;
     if (menu.open) {
         *pad = RecompInputGamepad{};
     } else if (menu.latched[port]) {
