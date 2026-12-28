@@ -52,7 +52,8 @@ cmake --build build/recomp-runner --config Debug
 build/recomp-runner/Debug/recomp_runner.exe --xbe "<private-xbe>"
 ```
 
-The first runner slice loads the XBE into program-owned 64 MiB guest RAM,
+The first runner slice loads the XBE into program-owned guest RAM (the game's 64 MiB, and 64 MiB above it for large
+save costumes),
 dispatches its authenticated entry point, records the first import request,
 and stops at the unimplemented guest thread start. It does not run the native
 host or claim boot, kernel, or game-output parity.
