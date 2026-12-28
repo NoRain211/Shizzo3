@@ -20,8 +20,9 @@ deleted, and ``--remove`` deletes nothing else.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
+import contextlib
 from functools import partial
 import hashlib
 import json
@@ -114,6 +115,28 @@ def read_bases(play: Path, japan: bool, hosts: Iterable[str]) -> dict[str, tuple
 
 
 # ---- The save folder -----------------------------------------------------------
+
+@contextlib.contextmanager
+def only_run(lock: Path) -> Iterator[None]:
+    """Refuse to run beside another import or removal for the same DOA3 version.
+
+    Each writes back the whole record it read at its start, and would undo the
+    costume that the other is writing. A killed run frees its lock.
+    """
+    lock.parent.mkdir(exist_ok=True)
+    with lock.open("wb") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                # Not flock, which the worker processes of a killed run would still hold.
+                fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ValueError("another import or removal is running for this DOA3 version; let it finish first") from None
+        yield
+
 
 def load_record(saves: Path) -> dict[str, dict[str, str]]:
     """The installed costumes: ``{"doa2u:kas00": {"target": "kas50", "xpr_sha256": ...}}``."""
@@ -379,8 +402,11 @@ def main(argv: list[str] | None = None) -> int:
         play = ROOT / "private" / f"play-disc{version['suffix']}"
         saves = play / ".recomp-storage" / "partition1" / "TDATA" / version.get("title", "54430001")
         print(f"{version['name']}: {saves}", flush=True)
+        lock = contextlib.nullcontext() if args.dry_run else only_run(
+            ROOT / "private" / f"costume-import{version['suffix']}.lock")
         if args.remove:
-            report = remove(saves, only=args.only, dry_run=args.dry_run)
+            with lock:
+                report = remove(saves, only=args.only, dry_run=args.dry_run)
         else:
             # For DOA4 too: it finds out now if the rigs' disc is the wrong one.
             game, names, workers = "doa2u", doa2u_format.list_costumes(args.doa2u), None
@@ -390,8 +416,9 @@ def main(argv: list[str] | None = None) -> int:
                 game, names = "doa4", doa4_costume.list_costumes(args.doa4)
                 load = partial(doa4_costume.load_costume, args.doa4, args.doa2u)
                 workers = 4  # each holds a whole DOA4 costume, about 300 MB
-            report = install(game, names, load, saves, partial(read_bases, play, version["jp"]),
-                             only=args.only, dry_run=args.dry_run, workers=workers)
+            with lock:
+                report = install(game, names, load, saves, partial(read_bases, play, version["jp"]),
+                                 only=args.only, dry_run=args.dry_run, workers=workers)
     except (ImportError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

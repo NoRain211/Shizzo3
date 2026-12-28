@@ -101,6 +101,7 @@ static void check_cat_sections(void)
         {BODIES + 4u, 0x1000u, "a strand outside the file"},
         {BODIES + 4u, 0x1a0u, "a strand cut by the file's end"},
         {BODIES + 4u, 0u, "a strand without a record"},
+        {BODIES, 0xfeu, "a variant of nothing"},
         {BODIES + 0xcu, 0x1000u, "a strand's variant outside the file"},
         {BODIES + 0x20u + 0x48u, 0x1000u, "a strand's list outside the file"},
         {BODIES + 0x20u + 0x5cu, 0x1b0u, "a normal chain cut by the file's end"},
@@ -131,7 +132,14 @@ static void check_cat_sections(void)
     /* The soft bodies start 4 bytes before the end: no room for an entry or its end. */
     static const uint32_t cut[7] = {1u, 0x14u, 0x18u, 0u, 0u, 0u, 1u};
     check(costume_cat_problem((const uint8_t *)cut, sizeof cut) != NULL, "soft bodies without an end are refused");
+
+    /* 509 entries that all lead to the same list of 1023 offsets. */
+    static uint32_t shared[0x800] = {1u, 0x14u};
+    for (unsigned i = 6u; i + 2u < 0x400u; i += 2u) { shared[i] = 4u; shared[i + 1u] = 0x1000u - 0x14u; }
+    for (unsigned i = 0x400u; i < 0x7ffu; ++i) shared[i] = 4u;
+    check(costume_cat_problem((const uint8_t *)shared, sizeof shared) != NULL, "a long list is not read for every entry");
 }
+
 static void check_models(void)
 {
     uint32_t resources, size = make_xpr(127u, 256u, &resources);

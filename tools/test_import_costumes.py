@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -340,6 +341,27 @@ class CliTests(ImporterTest):
             self.assertIn("datahdd2.afs is missing", errors.getvalue(), "the rigs' disc is the wrong one")
         self.assertEqual(self.run_tool("--remove", "--version", "usa", "--only", "doa4:kas00"), 0)
         self.assertEqual(sorted(ic.load_record(self.saves)), ["doa2u:kas00", "doa4:cri00"])
+
+    def test_a_second_run_waits_for_the_first_to_end(self):
+        disc = make_doa2u_disc(self.root / "disc", {"kas00": files_of("kas00")})
+        doa2u = ("--doa2u", disc, "--version", "usa")
+        hold = ("import sys, pathlib, import_costumes as ic\n"
+                "with ic.only_run(pathlib.Path(sys.argv[1])):\n"
+                "    print('held', flush=True)\n"
+                "    sys.stdin.read()\n")
+        with subprocess.Popen([sys.executable, "-c", hold, self.root / "private/costume-import.lock"], cwd=TOOLS_DIR,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as first:
+            try:
+                self.assertEqual(first.stdout.readline().strip(), b"held")
+                for arguments in (doa2u, ("--remove", "--version", "usa")):
+                    with contextlib.redirect_stderr(io.StringIO()) as errors:
+                        self.assertEqual(self.run_tool(*arguments), 1)
+                    self.assertIn("another import or removal is running", errors.getvalue())
+                self.assertFalse(self.saves.exists())
+                self.assertEqual(self.run_tool(*doa2u, "--dry-run"), 0, "a preview writes nothing")
+            finally:
+                first.kill()
+        self.assertEqual(self.run_tool(*doa2u), 0, "a killed run frees its lock")
 
     def test_the_target_is_the_version_named_or_the_one_played(self):
         for name, suffix in (("Japan 3.1", "-jp"), ("usa 3.0", ""), ("doa3++", "-pp"), ("DOA3++ 1.49", "-pp")):
