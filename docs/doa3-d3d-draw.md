@@ -204,6 +204,10 @@ the three vertex columns on the mesh's left edge carry normals that point
 sideways or down, so the texgen reflection jumps there and shows a straight
 seam between tiles.
 
+The surface at the top of AQUA PALACE's tank has the same texgen and mask, but
+blends SRC_ALPHA, INV_SRC_ALPHA where the creek blends SRC_ALPHA, ONE. The host
+leaves it to the game.
+
 Beach's water is three DXT5 layers (FVF `0x142`, fog, SRC_ALPHA blend, no
 depth writes, COUNT2 texture matrix, no texgen). The INV_SRC_ALPHA one is a
 flat plane about 0.45 units below the ground, mostly hidden under the sand.
