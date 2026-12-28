@@ -1,4 +1,5 @@
 #include "d3d_presenter_capture.h"
+#include "runtime.h"
 
 #include <algorithm>
 #include <cassert>
@@ -15,8 +16,8 @@ constexpr const void *Draw::*pointer_fields[] = {
     &Draw::palette_bytes, &Draw::alpha_mask_bytes,
     &Draw::alpha_mask_palette, &Draw::reflection_bytes,
 };
-// No readable guest span can exceed the runner's entire 64 MiB RAM region.
-constexpr uint64_t max_span_bytes = 64u * 1024u * 1024u;
+// No readable guest span can exceed the runner's entire RAM region.
+constexpr uint64_t max_span_bytes = RECOMP_XBOX_RAM_SIZE;
 constexpr size_t null_offset = SIZE_MAX;
 constexpr size_t borrowed_offset = SIZE_MAX - 1u;
 

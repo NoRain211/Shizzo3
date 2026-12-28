@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read files from Xbox / Xbox 360 disc images (XDVDFS) or extracted disc folders.
 
-Used by tools/import_soundtrack.py.
+Used by tools/import_soundtrack.py and tools/import_costumes.py.
 """
 import os
 import struct
