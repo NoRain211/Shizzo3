@@ -60,6 +60,12 @@ and in input logs, where every run must pick alike
 | `RECOMP_RANDOM_STAGE_DEFAULT` | On by default: a fresh Stage Select opens on Random in every mode. `0` keeps the game's third row. |
 | `RECOMP_REMEMBER_PICKS` | `1` starts each pad's Character Select on the character and costume row it last confirmed, and Stage Select on the last stage confirmed (not Random), kept in `private/last-picks.json`. A character still locked, or a costume row not earned, keeps the game's default. |
 
+### Unlocks
+
+| Variable | Effect |
+|---|---|
+| `RECOMP_UNLOCK_ALL` | On by default: every costume tier and the extra characters are offered, and the next auto-save keeps them. `0` leaves them to be earned. A save made while it was on stays unlocked, so a fresh start also needs a new save: with the game closed, move `DOA3SAVE.DAT` out of the play folder's `.recomp-storage/partition1/TDATA/<title ID>`. Online play, replays, SyncTest and input logs always unlock. |
+
 ### PC Settings page
 
 PC SETTINGS in Options, QUICK SETTINGS in the pause and Sparring menus, F4, or
@@ -72,7 +78,7 @@ there; `Apply::NextStart` needs no other code.
 
 The runner reads `private/launcher.json` when it starts and sets the variables
 of the keys no launcher passes on, unless the variable is set already:
-`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3),
+`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3), `unlockAll`,
 `randomCpuCostumes`, `randomStageDefault`, `rememberPicks`, `koReplay`
 (`original`, `dynamic`), `titleCategories`, `comboDamage`, `criticalStun`,
 `lifeBarColour`, `lifeBarCustom`, `frameData`, `frameMeter`, `holdFeedback`
