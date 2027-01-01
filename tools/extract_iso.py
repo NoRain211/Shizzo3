@@ -27,8 +27,10 @@ def sha256(path):
 
 def run_logged(args, log_path, cwd=None):
     print(f"{log_path.stem}... (log: {log_path})", flush=True)
+    # Steam preloads its overlay, and ld.so's complaints about it would land in the log.
+    env = {name: value for name, value in os.environ.items() if name != "LD_PRELOAD"}
     with log_path.open("xb") as log:
-        with subprocess.Popen([str(arg) for arg in args], cwd=cwd,
+        with subprocess.Popen([str(arg) for arg in args], cwd=cwd, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             for line in process.stdout:
                 log.write(line)

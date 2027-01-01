@@ -44,6 +44,15 @@ class ExtractionTests(unittest.TestCase):
             self.assertIn("compiler error", console.getvalue())
             self.assertIn(b"compiler error", log.read_bytes())
 
+    def test_log_without_preload_complaints(self):
+        # Steam's LD_PRELOAD made ld.so write errors into the listing, which then did not parse.
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"LD_PRELOAD": "/missing/gameoverlayrenderer.so"}), \
+                patch("sys.stdout", io.StringIO()):
+            log = Path(folder) / "listing.log"
+            run_logged([sys.executable, "-c", "import os; print(os.environ.get('LD_PRELOAD'))"], log)
+            self.assertEqual(log.read_text().split(), ["None"])
+
     def test_paths_and_complete_listing(self):
         self.assertEqual(listing_files(listing("/sub/ (0 bytes)\n/sub/a.txt (3 bytes)")),
                          {"sub/a.txt": 3})
