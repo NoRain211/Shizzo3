@@ -639,6 +639,7 @@ class ProgramReuseTests(unittest.TestCase):
                                                                                  return_value=recipe), \
                     patch.object(build_game, "linux_compilers", return_value=None), \
                     patch.object(build_game, "available_memory", return_value=None), \
+                    patch.object(build_game, "prefetch_cmake_downloads", return_value=[]), \
                     patch("extract_iso.subprocess.Popen", FakeProcess), patch("builtins.print"):
                 build_game.build(disc, movies=True, costumes=False)
             self.assertEqual((work / "configure.log").read_bytes(), b"")
@@ -748,6 +749,113 @@ class CostumeTests(unittest.TestCase):
             build_game.install_costumes("play-disc")
             self.assertEqual(list(saves.iterdir()), [], "a deleted costume stays deleted")
             self.assertEqual([call.args[0] for call in download.call_args_list], ["bad", "good", "bad"])
+
+    def test_packs_use_prefetched_cache_without_redownloading(self):
+        archive = tempfile.SpooledTemporaryFile()
+        with zipfile.ZipFile(archive, "w") as contents:
+            contents.writestr("pack/aya05.xpr", b"X")
+            contents.writestr("pack/aya05.cat", b"C")
+        archive.seek(0)
+        zipped = archive.read()
+        digest = sha256_of(zipped)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(build_game, "ROOT", Path(folder)), \
+                patch.object(build_game, "COSTUME_PACKS", [("Cached", "cached", digest)]), \
+                patch.object(build_game, "download_mediafire",
+                             side_effect=AssertionError("should use prefetched cache")), \
+                patch("builtins.print"):
+            cache = build_game._costume_pack_cache_dir()
+            cache.mkdir(parents=True)
+            cached = cache / "0.download"
+            cached.write_bytes(zipped)
+            build_game.install_costumes("play-disc")
+            saves = Path(folder) / "private" / "play-disc" / ".recomp-storage" / "partition1" / "TDATA" / "54430001"
+            self.assertEqual(sorted(file.name for file in saves.iterdir()), ["aya05.cat", "aya05.xpr"])
+            self.assertFalse(cached.exists())
+
+
+class SpeedupHelperTests(unittest.TestCase):
+    def test_prepare_program_stubs_writes_cmake_compatible_missing_and_stamp(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "recomp-runtime"
+            runtime.mkdir()
+            (runtime / "CMakeLists.txt").write_text("# rules\n", encoding="utf-8")
+            (runtime / "program_adapters.c").write_text("void sub_00010030(void) {}\n", encoding="utf-8")
+            (runtime / "program_forwards.c").write_text("void sub_00010040(void) {}\n", encoding="utf-8")
+            extra = runtime / "extra.c"
+            extra.write_text("void helper(void) { sub_00010050(); }\n", encoding="utf-8")
+            (runtime / "ignored_test.c").write_text("void t(void) { sub_00010099(); }\n", encoding="utf-8")
+            generated = root / "private/program/generated"
+            generated.mkdir(parents=True)
+            (generated / "recomp_0000.c").write_text(
+                "void sub_00010000(void) { sub_00010010(); sub_00010020(); sub_00010030(); sub_00010040(); }\n",
+                encoding="utf-8",
+            )
+            (generated / "recomp_0001.c").write_text("void sub_00010010(void) {}\n", encoding="utf-8")
+            (generated / "recomp_dispatch.c").write_text("/* dispatch */\n", encoding="utf-8")
+            (generated / "recomp_funcs.h").write_text("/* header */\n", encoding="utf-8")
+            build_dir = root / "build/recomp-program"
+            manifest, _ = build_game.program_manifest(generated)
+            with patch.object(build_game, "ROOT", root):
+                build_game.prepare_program_stubs(generated, build_dir, manifest, "program_forwards.c")
+                missing = build_dir / "recomp_program_missing.c"
+                stamp = build_dir / "recomp_program_missing.c.stamp"
+                text = missing.read_text(encoding="utf-8")
+                self.assertIn("void sub_00010020(void) { recomp_program_missing(0x00010020u); }", text)
+                self.assertIn("void sub_00010050(void) { recomp_program_missing(0x00010050u); }", text)
+                for defined in ("sub_00010010", "sub_00010030", "sub_00010040", "sub_00010099"):
+                    self.assertNotIn(defined, text)
+                # Matching stamp skips rewriting.
+                SECOND = 1_000_000_000
+                os.utime(missing, ns=(SECOND, SECOND))
+                build_game.prepare_program_stubs(generated, build_dir, manifest, "program_forwards.c")
+                self.assertEqual(missing.stat().st_mtime_ns, SECOND)
+                self.assertTrue(stamp.is_file())
+                # Changing a hand source invalidates the stamp and regenerates stubs.
+                extra.write_text("void helper(void) { sub_00010060(); }\n", encoding="utf-8")
+                build_game.prepare_program_stubs(generated, build_dir, manifest, "program_forwards.c")
+                updated = missing.read_text(encoding="utf-8")
+                self.assertIn("sub_00010060", updated)
+                self.assertNotIn("sub_00010050", updated)
+
+    def test_stage_xbe_from_iso_writes_fixed_safe_name_and_rejects_unknown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fake_iso = root / "disc.iso"
+            fake_iso.write_bytes(b"iso")
+            payload = b"XBE-DOA3"
+            digest = sha256_of(payload)
+            version = {"name": "Test", "suffix": ""}
+
+            class FakeXdvdfs:
+                def __init__(self, _path):
+                    pass
+
+                def list(self, _dir):
+                    return ["DEFAULT.XBE"]
+
+                def read(self, _name):
+                    return payload
+
+                def close(self):
+                    pass
+
+            with patch.object(build_game, "ROOT", root), \
+                    patch.object(build_game, "VERSIONS", {digest: version}), \
+                    patch.object(build_game, "Xdvdfs", FakeXdvdfs):
+                staged, found_version, stage_dir = build_game.stage_xbe_from_iso(fake_iso)
+                self.assertEqual(found_version, version)
+                self.assertEqual(staged.name, "default.xbe")
+                self.assertEqual(staged.parent, Path(stage_dir.name).resolve())
+                self.assertEqual(staged.read_bytes(), payload)
+                stage_dir.cleanup()
+                self.assertFalse(staged.exists())
+
+            with patch.object(build_game, "ROOT", root), \
+                    patch.object(build_game, "VERSIONS", {}), \
+                    patch.object(build_game, "Xdvdfs", FakeXdvdfs):
+                self.assertEqual(build_game.stage_xbe_from_iso(fake_iso), (None, None, None))
 
 
 class LinuxBuildTests(unittest.TestCase):

@@ -62,22 +62,41 @@ if(WIN32)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
     endif()
-    include(FetchContent)
-    if(MSVC)
-        FetchContent_Declare(SDL3
-            URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
-            URL_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
-    else()
-        FetchContent_Declare(SDL3
-            URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-mingw.zip
-            URL_HASH SHA256=9828bb735cf8a007bcf0ac5aa9f01f3fcb54b7ca67c932e775c905c5d5053a60)
+    # Pre-seed known x86-64 llvm-mingw (Clang + UCRT) compiler/header/libc probes so cold
+    # Windows configures skip ~200 sequential try_compile subprocesses in FetchContent deps.
+    if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SIZEOF_VOID_P EQUAL 8
+            AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|x64)$")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/llvm_mingw_probes.cmake")
     endif()
-    FetchContent_MakeAvailable(SDL3)
-    find_package(SDL3 3.4 CONFIG REQUIRED PATHS "${sdl3_SOURCE_DIR}/cmake" NO_DEFAULT_PATH)
+    option(RECOMP_USE_CACHED_SDL3 "Use a cached SDL3 package on Windows" OFF)
+    include(FetchContent)
+    if(RECOMP_USE_CACHED_SDL3)
+        find_package(SDL3 3.4 CONFIG REQUIRED)
+    else()
+        if(MSVC)
+            FetchContent_Declare(SDL3
+                URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
+                URL_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
+        else()
+            set(_sdl3_url "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-mingw.zip")
+            if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/SDL3-devel-3.4.16-mingw.zip")
+                set(_sdl3_url "${CMAKE_CURRENT_BINARY_DIR}/SDL3-devel-3.4.16-mingw.zip")
+            endif()
+            FetchContent_Declare(SDL3
+                URL "${_sdl3_url}"
+                URL_HASH SHA256=9828bb735cf8a007bcf0ac5aa9f01f3fcb54b7ca67c932e775c905c5d5053a60)
+        endif()
+        FetchContent_MakeAvailable(SDL3)
+        find_package(SDL3 3.4 CONFIG REQUIRED PATHS "${sdl3_SOURCE_DIR}/cmake" NO_DEFAULT_PATH)
+    endif()
     function(recomp_use_sdl3 target)
         target_link_libraries(${target} PRIVATE SDL3::SDL3)
+        set(_sdl3_dll_target SDL3::SDL3)
+        if(TARGET SDL3::SDL3-shared)
+            set(_sdl3_dll_target SDL3::SDL3-shared)
+        endif()
         add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
-            copy_if_different "$<TARGET_FILE:SDL3::SDL3>" "$<TARGET_FILE_DIR:${target}>")
+            copy_if_different "$<TARGET_FILE:${_sdl3_dll_target}>" "$<TARGET_FILE_DIR:${target}>")
     endfunction()
     # The SDL_GPU presenter compiles its shaders with shaderc at run time.
     # LWJGL's build of shaderc 2c8cae7 is one DLL that imports only KERNEL32.
@@ -114,8 +133,12 @@ else()
         endif()
         include(FetchContent)
         # The release the Steam Deck build was tested with, pinned like the Windows zip.
+        set(_sdl3_url "https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz")
+        if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.12.tar.gz")
+            set(_sdl3_url "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.12.tar.gz")
+        endif()
         FetchContent_Declare(SDL3
-            URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz
+            URL "${_sdl3_url}"
             URL_HASH SHA256=f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7)
         set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
         set(SDL_SHARED ON CACHE BOOL "" FORCE)
@@ -139,8 +162,12 @@ if(WIN32 OR SDL3_FOUND)
         cmake_policy(SET CMP0135 NEW)
     endif()
     include(FetchContent)
+    set(_imgui_url "https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz")
+    if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/imgui-v1.91.9.tar.gz")
+        set(_imgui_url "${CMAKE_CURRENT_BINARY_DIR}/imgui-v1.91.9.tar.gz")
+    endif()
     FetchContent_Declare(imgui
-        URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz
+        URL "${_imgui_url}"
         URL_HASH SHA256=3872a5f90df78fced023c1945f4466b654fd74573370b77b17742149763a7a7c)
     FetchContent_MakeAvailable(imgui)
     add_library(recomp_imgui STATIC
@@ -296,6 +323,18 @@ endif()
 set(RECOMP_PROGRAM_EBP_EXPECTED 11052 CACHE STRING
     "Expected generated EBP prologue override count")
 
+option(RECOMP_BUILD_TESTS "Build runtime unit test executables" ON)
+
+if(WIN32)
+    if(MSVC)
+        set(RECOMP_XAUDIO2 xaudio2)
+    else()
+        # MinGW names the XAudio2 2.9 import library after its DLL.
+        set(RECOMP_XAUDIO2 xaudio2_9)
+    endif()
+endif()
+
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_runtime_test
     runtime.c
     recomp_math.c
@@ -402,12 +441,6 @@ if(WIN32)
     # custom_music.cpp and its test load Media Foundation at run time: Windows N
     # editions and Server without the Media Foundation feature lack it.
     target_link_libraries(recomp_runtime_test PRIVATE mfuuid ole32)
-    if(MSVC)
-        set(RECOMP_XAUDIO2 xaudio2)
-    else()
-        # MinGW names the XAudio2 2.9 import library after its DLL.
-        set(RECOMP_XAUDIO2 xaudio2_9)
-    endif()
 else()
     target_sources(recomp_runtime_test PRIVATE win32_compat.c)
     if(RECOMP_FIBER_ASM)
@@ -453,6 +486,7 @@ if(RECOMP_BOUNDARY_SOURCE)
     target_include_directories(recomp_runtime_boundary_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
+endif() # RECOMP_BUILD_TESTS
 
 if(RECOMP_ENTRY_SOURCE)
     get_filename_component(_recomp_entry_source
@@ -643,73 +677,98 @@ if(RECOMP_PROGRAM_DIR)
     configure_file("${_recomp_program_dir}/recomp_funcs.h"
         "${CMAKE_CURRENT_BINARY_DIR}/recomp_funcs.h" COPYONLY)
 
-    set(_recomp_program_definitions)
-    foreach(_source IN LISTS _recomp_program_sources)
-        file(READ "${_source}" _source_text)
-        string(REGEX MATCHALL
-            "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)"
-            _matches "${_source_text}")
-        foreach(_match IN LISTS _matches)
-            string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_match}")
-            list(APPEND _recomp_program_definitions "${_name}")
-        endforeach()
-    endforeach()
-    # Hand-written sub_X definitions: adapters and rebound-address forwards.
-    foreach(_adapter_source program_adapters.c ${RECOMP_PROGRAM_FORWARDS})
-        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_adapter_source}"
-            _adapter_text)
-        string(REGEX MATCHALL
-            "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)"
-            _adapter_matches "${_adapter_text}")
-        foreach(_match IN LISTS _adapter_matches)
-            string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_match}")
-            list(APPEND _recomp_program_definitions "${_name}")
-        endforeach()
-    endforeach()
-    list(REMOVE_DUPLICATES _recomp_program_definitions)
-
-    set(_recomp_program_references)
-    foreach(_source IN LISTS _recomp_program_sources)
-        file(READ "${_source}" _source_text)
-        # Direct calls name the target as RECOMP_ABI_CALL(va, sub_X).
-        string(REGEX MATCHALL "sub_[0-9A-Fa-f]+[ \t\r\n]*[(),]"
-            _references "${_source_text}")
-        foreach(_reference IN LISTS _references)
-            string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_reference}")
-            list(APPEND _recomp_program_references "${_name}")
-        endforeach()
-    endforeach()
-    # Adapters gated off for this title still name bodies from the title they
-    # were written for; give those fail-loud stubs as well.
+    # Keep these scan regexes in sync with tools/build_game.py:prepare_program_stubs.
     file(GLOB _recomp_hand_sources
         "${CMAKE_CURRENT_SOURCE_DIR}/*.c" "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
     list(FILTER _recomp_hand_sources EXCLUDE REGEX "_test\\.(c|cpp)$|runtime_public_fixture\\.c$")
-    foreach(_source IN LISTS _recomp_hand_sources)
-        file(READ "${_source}" _source_text)
-        string(REGEX MATCHALL "sub_[0-9A-Fa-f]+[ \t\r\n]*\\("
-            _references "${_source_text}")
-        foreach(_reference IN LISTS _references)
-            string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_reference}")
-            list(APPEND _recomp_program_references "${_name}")
-        endforeach()
-    endforeach()
-    list(REMOVE_DUPLICATES _recomp_program_references)
+    list(SORT _recomp_hand_sources)
     set(_missing_source
         "${CMAKE_CURRENT_BINARY_DIR}/recomp_program_missing.c")
-    file(WRITE "${_missing_source}"
-        "#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
-    set(_missing_count 0)
-    foreach(_name IN LISTS _recomp_program_references)
-        list(FIND _recomp_program_definitions "${_name}" _defined_index)
-        if(_defined_index EQUAL -1)
-            string(SUBSTRING "${_name}" 4 8 _address)
-            file(APPEND "${_missing_source}"
-                "void ${_name}(void) { recomp_program_missing(0x${_address}u); }\n")
-            math(EXPR _missing_count "${_missing_count} + 1")
-        endif()
+    set(_missing_stamp "${_missing_source}.stamp")
+    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" _rules_sha256)
+    set(_missing_key_text "${_expected_program_manifest_sha256}\n${RECOMP_PROGRAM_FORWARDS}\n${_rules_sha256}\n")
+    foreach(_source IN LISTS _recomp_hand_sources)
+        get_filename_component(_hand_name "${_source}" NAME)
+        file(SHA256 "${_source}" _hand_sha256)
+        string(APPEND _missing_key_text "${_hand_name}:${_hand_sha256}\n")
     endforeach()
-    message(STATUS
-        "Generated ${_missing_count} fail-loud stubs for absent snapshot bodies")
+    string(SHA256 _missing_scan_key "${_missing_key_text}")
+    set(_missing_reused FALSE)
+    if(EXISTS "${_missing_source}" AND EXISTS "${_missing_stamp}")
+        file(READ "${_missing_stamp}" _existing_stamp)
+        string(STRIP "${_existing_stamp}" _existing_stamp)
+        file(SHA256 "${_missing_source}" _existing_missing_sha256)
+        if(_existing_stamp STREQUAL "${_missing_scan_key} ${_existing_missing_sha256}")
+            set(_missing_reused TRUE)
+            message(STATUS "Reused pre-scanned fail-loud stubs from ${_missing_source}")
+        endif()
+    endif()
+    if(NOT _missing_reused)
+        set(_recomp_program_definitions)
+        foreach(_source IN LISTS _recomp_program_sources)
+            file(READ "${_source}" _source_text)
+            string(REGEX MATCHALL
+                "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)"
+                _matches "${_source_text}")
+            foreach(_match IN LISTS _matches)
+                string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_match}")
+                list(APPEND _recomp_program_definitions "${_name}")
+            endforeach()
+        endforeach()
+        # Hand-written sub_X definitions: adapters and rebound-address forwards.
+        foreach(_adapter_source program_adapters.c ${RECOMP_PROGRAM_FORWARDS})
+            file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_adapter_source}"
+                _adapter_text)
+            string(REGEX MATCHALL
+                "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)"
+                _adapter_matches "${_adapter_text}")
+            foreach(_match IN LISTS _adapter_matches)
+                string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_match}")
+                list(APPEND _recomp_program_definitions "${_name}")
+            endforeach()
+        endforeach()
+        list(REMOVE_DUPLICATES _recomp_program_definitions)
+
+        set(_recomp_program_references)
+        foreach(_source IN LISTS _recomp_program_sources)
+            file(READ "${_source}" _source_text)
+            # Direct calls name the target as RECOMP_ABI_CALL(va, sub_X).
+            string(REGEX MATCHALL "sub_[0-9A-Fa-f]+[ \t\r\n]*[(),]"
+                _references "${_source_text}")
+            foreach(_reference IN LISTS _references)
+                string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_reference}")
+                list(APPEND _recomp_program_references "${_name}")
+            endforeach()
+        endforeach()
+        # Adapters gated off for this title still name bodies from the title they
+        # were written for; give those fail-loud stubs as well.
+        foreach(_source IN LISTS _recomp_hand_sources)
+            file(READ "${_source}" _source_text)
+            string(REGEX MATCHALL "sub_[0-9A-Fa-f]+[ \t\r\n]*\\("
+                _references "${_source_text}")
+            foreach(_reference IN LISTS _references)
+                string(REGEX MATCH "sub_[0-9A-Fa-f]+" _name "${_reference}")
+                list(APPEND _recomp_program_references "${_name}")
+            endforeach()
+        endforeach()
+        list(REMOVE_DUPLICATES _recomp_program_references)
+        file(WRITE "${_missing_source}"
+            "#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
+        set(_missing_count 0)
+        foreach(_name IN LISTS _recomp_program_references)
+            list(FIND _recomp_program_definitions "${_name}" _defined_index)
+            if(_defined_index EQUAL -1)
+                string(SUBSTRING "${_name}" 4 8 _address)
+                file(APPEND "${_missing_source}"
+                    "void ${_name}(void) { recomp_program_missing(0x${_address}u); }\n")
+                math(EXPR _missing_count "${_missing_count} + 1")
+            endif()
+        endforeach()
+        file(SHA256 "${_missing_source}" _written_missing_sha256)
+        file(WRITE "${_missing_stamp}" "${_missing_scan_key} ${_written_missing_sha256}")
+        message(STATUS
+            "Generated ${_missing_count} fail-loud stubs for absent snapshot bodies")
+    endif()
 
     # The netplay host forwards its UDP port through the router with UPnP.
     set(UPNPC_BUILD_SHARED OFF CACHE INTERNAL "")
@@ -717,8 +776,12 @@ if(RECOMP_PROGRAM_DIR)
     set(UPNPC_BUILD_SAMPLE OFF CACHE INTERNAL "")
     set(UPNPC_NO_INSTALL ON CACHE INTERNAL "")
     include(FetchContent)
+    set(_miniupnpc_url "https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_3_3.tar.gz")
+    if(EXISTS "${CMAKE_CURRENT_BINARY_DIR}/miniupnpc_2_3_3.tar.gz")
+        set(_miniupnpc_url "${CMAKE_CURRENT_BINARY_DIR}/miniupnpc_2_3_3.tar.gz")
+    endif()
     FetchContent_Declare(miniupnpc
-        URL https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_3_3.tar.gz
+        URL "${_miniupnpc_url}"
         URL_HASH SHA256=8cf2c833b3e76fc4893ff29c2a376e3394962449e5970e373c0a91421724d222
         SOURCE_SUBDIR miniupnpc)
     FetchContent_MakeAvailable(miniupnpc)
@@ -989,6 +1052,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
     recomp_use_sdl3(recomp_launcher)
 endif()
 
+# The ADX encoder used by tools/import_soundtrack.py.
+add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_adx_encode PRIVATE m)
+endif()
+
+if(RECOMP_BUILD_TESTS)
 if(WIN32)
     add_executable(recomp_d3d_presenter_d3d11_test
         d3d_presenter_d3d11_test.cpp
@@ -1127,13 +1197,11 @@ target_compile_definitions(recomp_select_memory_jp_test PRIVATE RECOMP_DOA3_JP_B
 # its now-playing toast, and the encoder tools/import_soundtrack.py runs.
 add_executable(recomp_adx_decoder_test adx_decoder.c adx_decoder_test.c)
 add_executable(recomp_adx_encoder_test adx_encoder.c adx_decoder.c adx_encoder_test.c)
-add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
 add_executable(recomp_afs_slots_test afs_slots.c afs_slots_test.c)
 add_executable(recomp_jukebox_test jukebox_test.c afs_slots.c adx_encoder.c adx_decoder.c)
 add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
 if(NOT MSVC)
     target_link_libraries(recomp_adx_encoder_test PRIVATE m)
-    target_link_libraries(recomp_adx_encode PRIVATE m)
     target_link_libraries(recomp_jukebox_test PRIVATE m)
 endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
@@ -1440,3 +1508,4 @@ add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
 add_executable(recomp_netplay_profile_test netplay_profile_test.cpp)
 target_link_libraries(recomp_netplay_profile_test PRIVATE recomp_netplay)
 add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test)
+endif() # RECOMP_BUILD_TESTS

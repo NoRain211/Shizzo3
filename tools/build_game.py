@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build the DOA3 runner from a user-owned ISO or extracted disc folder."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import filecmp
 import gzip
 import hashlib
@@ -13,12 +14,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import uuid
 import zipfile
 
-from extract_iso import extract, run_logged, sha256
+from build_prerequisites import (ensure_windows_sdl3_cache, ffmpeg, find_windows_sdl3_cache,
+                                 prefetch_cmake_downloads)
+from disc_source import Xdvdfs
+from extract_iso import check_path, extract, run_logged, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools" / "xboxrecomp"
@@ -106,6 +111,160 @@ def rename_retrying(source, target):
             if attempt == 30:
                 raise
             time.sleep(1)
+
+
+_STUB_DEF_RE = re.compile(r"void[ \t\r\n]+(sub_[0-9A-Fa-f]+)[ \t\r\n]*\([ \t\r\n]*void[ \t\r\n]*\)")
+_STUB_REF_RE = re.compile(r"(sub_[0-9A-Fa-f]+)[ \t\r\n]*[(),]")
+_STUB_HAND_REF_RE = re.compile(r"(sub_[0-9A-Fa-f]+)[ \t\r\n]*\(")
+_STUB_HAND_EXCLUDE_RE = re.compile(r"_test\.(c|cpp)$|runtime_public_fixture\.c$")
+
+
+def _program_stub_scan_key(manifest_sha256, forwards_name, rules, hand_sources):
+    text = f"{manifest_sha256.lower()}\n{forwards_name}\n{sha256(rules)}\n"
+    text += "".join(f"{path.name}:{sha256(path)}\n" for path in hand_sources)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def prepare_program_stubs(generated, build_dir, manifest_sha256, forwards_name="program_forwards.c"):
+    """Pre-compute <build_dir>/recomp_program_missing.c + its CMake stamp in Python.
+
+    CMake's regex engine is slow over large generated C chunks on a cold configure;
+    matching its exact stamp format lets CMake reuse the verified stubs immediately.
+    """
+    runtime_dir = ROOT / "recomp-runtime"
+    rules = runtime_dir / "CMakeLists.txt"
+    if not rules.is_file():
+        return
+    chunks = sorted(generated.glob("recomp_[0-9][0-9][0-9][0-9].c"))
+    dispatch = generated / "recomp_dispatch.c"
+    if not chunks or not dispatch.is_file():
+        return
+    hand_sources = sorted(
+        path for path in (*runtime_dir.glob("*.c"), *runtime_dir.glob("*.cpp"))
+        if not _STUB_HAND_EXCLUDE_RE.search(path.name)
+    )
+    build_dir = Path(build_dir)
+    missing_source = build_dir / "recomp_program_missing.c"
+    stamp_path = build_dir / "recomp_program_missing.c.stamp"
+    scan_key = _program_stub_scan_key(manifest_sha256, forwards_name, rules, hand_sources)
+    if stamp_path.is_file() and missing_source.is_file():
+        try:
+            if stamp_path.read_text(encoding="utf-8").strip() == f"{scan_key} {sha256(missing_source)}":
+                return
+        except OSError:
+            pass
+
+    def scan_generated(path):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return set(_STUB_DEF_RE.findall(text)), set(_STUB_REF_RE.findall(text))
+
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        scanned = list(pool.map(scan_generated, [*chunks, dispatch]))
+    defined = set()
+    referenced = set()
+    for defs, refs in scanned:
+        defined.update(defs)
+        referenced.update(refs)
+    for adapter in ("program_adapters.c", forwards_name):
+        adapter_path = runtime_dir / adapter
+        if adapter_path.is_file():
+            defined.update(_STUB_DEF_RE.findall(adapter_path.read_text(encoding="utf-8", errors="replace")))
+    for hand_path in hand_sources:
+        referenced.update(_STUB_HAND_REF_RE.findall(hand_path.read_text(encoding="utf-8", errors="replace")))
+
+    missing = sorted(referenced - defined)
+    build_dir.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "#include <stdint.h>\n",
+        "void recomp_program_missing(uint32_t);\n",
+        *(f"void {sym}(void) {{ recomp_program_missing(0x{sym[4:12]}u); }}\n" for sym in missing),
+    ]
+    missing_source.write_text("".join(lines), encoding="utf-8", newline="\n")
+    stamp_path.write_text(f"{scan_key} {sha256(missing_source)}", encoding="utf-8", newline="\n")
+
+
+def stage_xbe_from_iso(iso):
+    """Extract and authenticate only default.xbe from an Xbox ISO via Xdvdfs.
+
+    Writes a fixed filename into a private temp directory so image-provided names
+    are never touched before extract-xiso listing validation. Returns
+    (xbe_path, version, temp_dir) or (None, None, None).
+    """
+    if not iso.is_file():
+        return None, None, None
+    try:
+        xdvdfs = Xdvdfs(str(iso))
+    except (OSError, ValueError):
+        return None, None, None
+    stage_dir = None
+    try:
+        name = next((n for n in xdvdfs.list("") if n.casefold() == "default.xbe"), None)
+        if name is None:
+            return None, None, None
+        data = xdvdfs.read(name)
+        if not data:
+            return None, None, None
+        version = VERSIONS.get(hashlib.sha256(data).hexdigest())
+        if version is None:
+            return None, None, None
+        private = ROOT / "private"
+        if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+               for p in (private, *private.parents)):
+            return None, None, None
+        private.mkdir(parents=True, exist_ok=True)
+        stage_dir = tempfile.TemporaryDirectory(prefix="xbe-stage-", dir=private, ignore_cleanup_errors=True)
+        staged_xbe = Path(stage_dir.name) / "default.xbe"
+        staged_xbe.write_bytes(data)
+        return staged_xbe.resolve(), version, stage_dir
+    except (OSError, ValueError):
+        if stage_dir is not None:
+            stage_dir.cleanup()
+        return None, None, None
+    finally:
+        xdvdfs.close()
+
+
+def _costume_pack_cache_dir():
+    return ROOT / "private" / "costume-pack-cache"
+
+
+def _prefetch_costume_packs(play):
+    """Download missing mod costume packs concurrently in the background during build()."""
+    try:
+        record = ROOT / "private" / play / ".recomp-storage" / "costume-packs.txt"
+        done = set(record.read_text(encoding="utf-8").splitlines()) if record.is_file() else set()
+        cache = _costume_pack_cache_dir()
+        pending = []
+        for index, (_name, page, expected) in enumerate(COSTUME_PACKS):
+            if page in done:
+                continue
+            cached = cache / f"{index}.download"
+            if cached.is_file() and sha256(cached) == expected:
+                continue
+            pending.append((index, page, expected))
+        if not pending:
+            return
+        cache.mkdir(parents=True, exist_ok=True)
+
+        def fetch_one(item):
+            index, page, expected = item
+            dest = cache / f"{index}.download"
+            partial = dest.with_name(f"{dest.name}.part-{os.getpid()}")
+            partial.unlink(missing_ok=True)
+            try:
+                download_mediafire(page, partial)
+                if sha256(partial) != expected:
+                    return
+                os.replace(partial, dest)
+            except (OSError, ValueError, http.client.HTTPException):
+                pass  # install_costumes() retries and prints the skip notice
+            finally:
+                partial.unlink(missing_ok=True)
+
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            list(pool.map(fetch_one, pending))
+    except Exception:
+        pass  # best-effort prefetch must never fail or mask a build error
 
 
 def program_manifest(generated):
@@ -663,10 +822,16 @@ def install_costumes(play, title="54430001"):
             folder.mkdir(parents=True)
             archive = staging / f"{index}.download"
             try:
-                download_mediafire(page, archive)
-                if sha256(archive) != expected:
-                    raise ValueError("the download does not match its pinned SHA-256")
-                unpack(archive, folder)
+                cache = _costume_pack_cache_dir()
+                cached_pack = cache / f"{index}.download"
+                if cached_pack.is_file() and sha256(cached_pack) == expected:
+                    unpack(cached_pack, folder)
+                    cached_pack.unlink(missing_ok=True)
+                else:
+                    download_mediafire(page, archive)
+                    if sha256(archive) != expected:
+                        raise ValueError("the download does not match its pinned SHA-256")
+                    unpack(archive, folder)
             except (OSError, ValueError, subprocess.CalledProcessError, http.client.HTTPException) as error:
                 print(f"Skipped {name} mod costumes: {error}", flush=True)
                 continue
@@ -694,111 +859,211 @@ def build(source, movies=True, extractor=None, costumes=True):
     windows = sys.platform == "win32"
     # Check the tools before extracting, so a missing one stops before the long import.
     check_tools()
-    disc = find_disc(source, movies, extractor)
-    xbe, version = disc_version(disc)
-    base = japan_base_disc() if version.get("pp") else None
-    filled = check_disc_files(disc, version, movies, base)
-    play = "play-disc" + version["suffix"]
-    print(f"Dead or Alive 3 {version['name']}", flush=True)
-    if filled:
-        print(f"Filling {len(filled)} missing file(s) from private/{base.relative_to(ROOT / 'private').as_posix()}",
-              flush=True)
-    print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
-    prepare_play_disc(disc, movies, play, base=base, verify=bool(version.get("pp")))
     if windows:
         os.environ["PATH"] = os.pathsep.join(map(str, windows_tools() + [os.environ["PATH"]]))
         shutil.rmtree(ROOT / "private" / "w64devkit-2.11.0", ignore_errors=True)  # 0.5's toolchain, 720 MB
 
-    recipe_dir = ROOT / "tools" / version["recipe"]
-    # The recipe's stored disassembly result spares every build about three minutes.
-    functions_bytes = gzip.decompress((recipe_dir / "functions.json.gz").read_bytes())
-    recipe = program_recipe(xbe, functions_bytes, recipe_dir, ROOT / "recomp-runtime" / version["forwards"])
-    work = reusable_program((ROOT / "private").glob("program-????????"), recipe,
-                            (version["program"], version["ebp"]))
-    if work is not None:
-        generated = work / "generated"
-        print("The generated program already matches this disc and lifter; skipping the lift.", flush=True)
-    else:
-        work = ROOT / "private" / ("program-" + uuid.uuid4().hex[:8])
-        work.mkdir(parents=True)
-        generated = work / "generated"
-        functions = work / "functions.json"
-        functions.write_bytes(functions_bytes)
-        print(f"Lifting {xbe.name} takes a few minutes.", flush=True)
-        # The missing disasm/func-id/ABI/icall paths keep the lifter to the recipe's inputs.
-        run_logged([sys.executable, "-u", "-m", "tools.recomp", xbe, "--all", "--split", "1000",
-                    "--game-name", "Dead or Alive 3",
-                    "--functions", functions, "--disasm-dir", work / "none",
-                    "--func-id-dir", work / "none", "--abi-dir", work / "none",
-                    "--icall-sites", work / "none.json",
-                    "--manual-functions", recipe_dir / "manual_functions.json",
-                    "--exclude-manual", ROOT / "recomp-runtime" / version["forwards"],
-                    "--gen-dir", generated, "--output-dir", work / "metadata"],
-                   work / "lift.log", LIFTER)
-        use_windows_newlines(generated)
-    # run_logged refuses a log that exists, and a reused program folder still has the old ones.
-    for log in ("configure.log", "build.log"):
-        (work / log).unlink(missing_ok=True)
-    manifest, ebp = program_manifest(generated)
-    if (manifest, ebp) != (version["program"], version["ebp"]):
-        raise ValueError(f"Generated program {manifest} differs from the validated {version['program']}")
-    # What a later build may reuse: this program's recipe and the manifest it wrote.
-    (work / "receipt.json").write_text(json.dumps(
-        {"recipe": recipe, "manifest_sha256": manifest, "ebp_count": ebp}, indent=2) + "\n", encoding="utf-8")
+    disc = None
+    xbe = version = base = filled = None
+    staged_xbe = xbe_stage_dir = None
+    defer_iso_import = False
+    background_pool = None
+    import_future = prefetch_future = ffmpeg_future = packs_future = None
+    build_ok = False
+    try:
+        has_extraction = any((i / "receipt.json").is_file() and extracted_disc(i).is_dir() for i in extractions())
+        if source is not None and source.is_file() and not has_extraction:
+            check_path(source)
+            check_path(ROOT / "private")
+            bundled = ROOT / "tools" / "artifacts" / "extract-xiso.exe"
+            resolved_extractor = extractor or (bundled if bundled.is_file() else "extract-xiso")
+            if shutil.which(str(resolved_extractor)):
+                staged_xbe, version, xbe_stage_dir = stage_xbe_from_iso(source)
+                if staged_xbe is not None:
+                    xbe = staged_xbe
+                    defer_iso_import = True
+        if not defer_iso_import:
+            disc = find_disc(source, movies, extractor)
+            xbe, version = disc_version(disc)
+            base = japan_base_disc() if version.get("pp") else None
+            filled = check_disc_files(disc, version, movies, base)
 
-    build_dir = runner_dir(version)
-    # A build folder cannot change generator; earlier Windows builds used
-    # Visual Studio, then Ninja with w64devkit's GCC.
-    generator = ["-G", "MinGW Makefiles" if windows else "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
-    cache = build_dir / "CMakeCache.txt"
-    # A move leaves FetchContent's _deps subbuilds stale too, even once the root cache is gone, so the
-    # whole folder goes, downloads included.
-    if build_dir.exists() and (cache_moved(build_dir, ROOT / "recomp-runtime") or cache.exists() and
-                               f"CMAKE_GENERATOR:INTERNAL={generator[1]}\n" not in cache.read_text(errors="replace")):
-        shutil.rmtree(build_dir)
-    if windows:
-        generator += ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
-    clang = sys.platform == "darwin"  # Apple's cc is clang
-    if sys.platform.startswith("linux"):
-        generator.append("-DRECOMP_FETCH_SDL3=ON")  # used only when the system has no SDL3
-        compilers = linux_compilers()
-        if compilers:
-            generator += [f"-DCMAKE_C_COMPILER={compilers[0]}", f"-DCMAKE_CXX_COMPILER={compilers[1]}"]
-        # The compiler CMake will use: clang, else CC, else cc.
-        compiler = compilers[0] if compilers else shutil.which(os.environ.get("CC") or "cc")
-        # Clang passed by name may be a ccache link; CC or cc is clang if its name or target says so.
-        clang = bool(compilers) or (compiler is not None and any(
-            "clang" in name for name in (Path(compiler).name, Path(compiler).resolve().name)))
-        drop_stale_cache(build_dir, compiler)
-    run_logged(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator,
-                f"-DRECOMP_PROGRAM_DIR={generated.as_posix()}",
-                f"-DRECOMP_PROGRAM_MANIFEST_SHA256={manifest}",
-                f"-DRECOMP_PROGRAM_EBP_EXPECTED={ebp}",
-                f"-DRECOMP_DOA3_JP={'ON' if version['jp'] else 'OFF'}",
-                f"-DRECOMP_DOA3_EUR={'ON' if version['eur'] else 'OFF'}",
-                f"-DRECOMP_DOA3_PP={'ON' if version.get('pp') else 'OFF'}"], work / "configure.log")
-    # Linux builds the settings launcher beside the runner; SteamOS has no compiler.
-    # Windows also builds the Vulkan runner, which the launcher's Renderer setting picks.
-    targets = ["recomp_program_runner"] + (["recomp_launcher"] if sys.platform.startswith("linux") else [])
-    if windows:
-        targets.append("recomp_program_runner_vulkan")
-    jobs = windows_jobs() if windows else build_jobs(clang, memory=available_memory())
-    run_logged(["cmake", "--build", build_dir, "--parallel", str(jobs),
-                "--target", *targets], work / "build.log")
-    disc = drop_owned_extraction(disc, ROOT / "private" / play)
-    (ROOT / "private" / "disc-path.txt").write_text(
-        str(ROOT / "private" / play if filled else disc) + "\n", encoding="utf-8")
-    # What is installed, for the launchers and the play scripts.
-    record_install(version["name"], play, xbe.name, build_dir)
-    # Earlier builds' generated programs; the build folder now uses this one.
-    for old in (ROOT / "private").glob("program-????????"):
-        if old != work:
-            shutil.rmtree(old, ignore_errors=True)
-    if costumes and not version["eur"]:  # Europe saves under another title ID
-        try:
-            install_costumes(play, version.get("title", "54430001"))
-        except OSError as error:  # the game is built; the costumes are extras
-            print(f"Mod costumes not installed: {error}", flush=True)
+        play = "play-disc" + version["suffix"]
+        build_dir = runner_dir(version)
+        print(f"Dead or Alive 3 {version['name']}", flush=True)
+        if not defer_iso_import:
+            if filled:
+                print(f"Filling {len(filled)} missing file(s) from private/{base.relative_to(ROOT / 'private').as_posix()}",
+                      flush=True)
+            print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
+            prepare_play_disc(disc, movies, play, base=base, verify=bool(version.get("pp")))
+
+        # Overlap ISO extraction, CMake archive prefetch, Windows SDL3 cache, ffmpeg,
+        # and costume pack downloads with lifting and compiling.
+        background_pool = ThreadPoolExecutor(max_workers=4 if windows else 3)
+        if defer_iso_import:
+            import_future = background_pool.submit(find_disc, source, movies, extractor)
+
+        def prepare_cmake():
+            if windows:
+                compiler = shutil.which("clang")
+                cached = find_windows_sdl3_cache(compiler) if compiler else None
+                prefetch_cmake_downloads(build_dir, need_sdl3=(cached is None))
+                if cached is not None:
+                    return cached
+                return ensure_windows_sdl3_cache(build_dir, compiler) if compiler else None
+            prefetch_cmake_downloads(build_dir)
+            return None
+
+        prefetch_future = background_pool.submit(prepare_cmake)
+        if windows:
+            def fetch_ffmpeg():
+                try:
+                    ffmpeg(ROOT)
+                except (OSError, ValueError, http.client.HTTPException) as error:
+                    print(f"{error} DOA4 soundtrack imports need an ffmpeg on PATH until a build fetches one.")
+
+            ffmpeg_future = background_pool.submit(fetch_ffmpeg)
+        if costumes and not version["eur"]:
+            packs_future = background_pool.submit(_prefetch_costume_packs, play)
+
+        recipe_dir = ROOT / "tools" / version["recipe"]
+        # The recipe's stored disassembly result spares every build about three minutes.
+        functions_bytes = gzip.decompress((recipe_dir / "functions.json.gz").read_bytes())
+        recipe = program_recipe(xbe, functions_bytes, recipe_dir, ROOT / "recomp-runtime" / version["forwards"])
+        work = reusable_program((ROOT / "private").glob("program-????????"), recipe,
+                                (version["program"], version["ebp"]))
+        if work is not None:
+            generated = work / "generated"
+            print("The generated program already matches this disc and lifter; skipping the lift.", flush=True)
+        else:
+            work = ROOT / "private" / ("program-" + uuid.uuid4().hex[:8])
+            work.mkdir(parents=True)
+            generated = work / "generated"
+            functions = work / "functions.json"
+            functions.write_bytes(functions_bytes)
+            print(f"Lifting {xbe.name} takes a few minutes.", flush=True)
+            run_logged([sys.executable, "-u", ROOT / "tools" / "lift_parallel.py", xbe,
+                        "--split", "1000", "--game-name", "Dead or Alive 3",
+                        "--functions", functions,
+                        "--manual-functions", recipe_dir / "manual_functions.json",
+                        "--exclude-manual", ROOT / "recomp-runtime" / version["forwards"],
+                        "--gen-dir", generated, "--output-dir", work / "metadata"],
+                       work / "lift.log", ROOT)
+            use_windows_newlines(generated)
+        # run_logged refuses a log that exists, and a reused program folder still has the old ones.
+        for log in ("configure.log", "build.log"):
+            (work / log).unlink(missing_ok=True)
+        manifest, ebp = program_manifest(generated)
+        if (manifest, ebp) != (version["program"], version["ebp"]):
+            raise ValueError(f"Generated program {manifest} differs from the validated {version['program']}")
+        # What a later build may reuse: this program's recipe and the manifest it wrote.
+        (work / "receipt.json").write_text(json.dumps(
+            {"recipe": recipe, "manifest_sha256": manifest, "ebp_count": ebp}, indent=2) + "\n", encoding="utf-8")
+
+        cached_sdl3 = None
+        if prefetch_future is not None:
+            try:
+                cached_sdl3 = prefetch_future.result()
+            except Exception:
+                cached_sdl3 = None
+
+        # A build folder cannot change generator; earlier Windows builds used
+        # Visual Studio, then Ninja with w64devkit's GCC.
+        generator = ["-G", "MinGW Makefiles" if windows else "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                     "-DRECOMP_BUILD_TESTS=OFF"]
+        cache = build_dir / "CMakeCache.txt"
+        # A move leaves FetchContent's _deps subbuilds stale too, even once the root cache is gone, so the
+        # whole folder goes, downloads included.
+        if build_dir.exists() and (cache_moved(build_dir, ROOT / "recomp-runtime") or cache.exists() and
+                                   f"CMAKE_GENERATOR:INTERNAL={generator[1]}\n" not in cache.read_text(errors="replace")):
+            shutil.rmtree(build_dir)
+        if windows:
+            generator += ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+            if cached_sdl3 is not None:
+                generator += ["-DRECOMP_USE_CACHED_SDL3=ON", f"-DSDL3_DIR={cached_sdl3.as_posix()}"]
+            else:
+                generator += ["-DRECOMP_USE_CACHED_SDL3=OFF", "-USDL3_DIR"]
+        clang = sys.platform == "darwin"  # Apple's cc is clang
+        if sys.platform.startswith("linux"):
+            generator.append("-DRECOMP_FETCH_SDL3=ON")  # used only when the system has no SDL3
+            compilers = linux_compilers()
+            if compilers:
+                generator += [f"-DCMAKE_C_COMPILER={compilers[0]}", f"-DCMAKE_CXX_COMPILER={compilers[1]}"]
+            # The compiler CMake will use: clang, else CC, else cc.
+            compiler = compilers[0] if compilers else shutil.which(os.environ.get("CC") or "cc")
+            # Clang passed by name may be a ccache link; CC or cc is clang if its name or target says so.
+            clang = bool(compilers) or (compiler is not None and any(
+                "clang" in name for name in (Path(compiler).name, Path(compiler).resolve().name)))
+            drop_stale_cache(build_dir, compiler)
+        prepare_program_stubs(generated, build_dir, manifest, version["forwards"])
+        run_logged(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator,
+                    f"-DRECOMP_PROGRAM_DIR={generated.as_posix()}",
+                    f"-DRECOMP_PROGRAM_MANIFEST_SHA256={manifest}",
+                    f"-DRECOMP_PROGRAM_EBP_EXPECTED={ebp}",
+                    f"-DRECOMP_DOA3_JP={'ON' if version['jp'] else 'OFF'}",
+                    f"-DRECOMP_DOA3_EUR={'ON' if version['eur'] else 'OFF'}",
+                    f"-DRECOMP_DOA3_PP={'ON' if version.get('pp') else 'OFF'}"], work / "configure.log")
+        # Linux builds the settings launcher beside the runner; SteamOS has no compiler.
+        # Windows also builds the Vulkan runner, which the launcher's Renderer setting picks.
+        targets = ["recomp_program_runner"] + (["recomp_launcher"] if sys.platform.startswith("linux") else [])
+        if windows:
+            targets.append("recomp_program_runner_vulkan")
+        jobs = windows_jobs() if windows else build_jobs(clang, memory=available_memory())
+        run_logged(["cmake", "--build", build_dir, "--parallel", str(jobs),
+                    "--target", *targets], work / "build.log")
+        if import_future is not None:
+            disc = import_future.result()
+            import_future = None
+            xbe, version = disc_version(disc)
+            if sha256(xbe) != recipe["xbe_sha256"]:
+                raise ValueError("Extracted default.xbe differs from the staged executable; rerun the build")
+            base = japan_base_disc() if version.get("pp") else None
+            filled = check_disc_files(disc, version, movies, base)
+            if filled:
+                print(f"Filling {len(filled)} missing file(s) from private/{base.relative_to(ROOT / 'private').as_posix()}",
+                      flush=True)
+            print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
+            prepare_play_disc(disc, movies, play, base=base, verify=bool(version.get("pp")))
+        disc = drop_owned_extraction(disc, ROOT / "private" / play)
+        (ROOT / "private" / "disc-path.txt").write_text(
+            str(ROOT / "private" / play if filled else disc) + "\n", encoding="utf-8")
+        # What is installed, for the launchers and the play scripts.
+        record_install(version["name"], play, xbe.name, build_dir)
+        # Earlier builds' generated programs; the build folder now uses this one.
+        for old in (ROOT / "private").glob("program-????????"):
+            if old != work:
+                shutil.rmtree(old, ignore_errors=True)
+        if packs_future is not None:
+            try:
+                packs_future.result()
+            except Exception:
+                pass
+            packs_future = None
+        if costumes and not version["eur"]:  # Europe saves under another title ID
+            try:
+                install_costumes(play, version.get("title", "54430001"))
+            except OSError as error:  # the game is built; the costumes are extras
+                print(f"Mod costumes not installed: {error}", flush=True)
+        build_ok = True
+    finally:
+        if xbe_stage_dir is not None:
+            xbe_stage_dir.cleanup()
+        if background_pool is not None:
+            try:
+                if build_ok:
+                    if ffmpeg_future is not None:
+                        ffmpeg_future.result()
+                    if packs_future is not None:
+                        try:
+                            packs_future.result()
+                        except Exception:
+                            pass
+                elif any(f is not None and not f.done()
+                         for f in (import_future, prefetch_future, ffmpeg_future, packs_future)):
+                    print("Waiting for background tasks to finish...", flush=True)
+            finally:
+                background_pool.shutdown(wait=True, cancel_futures=not build_ok)
 
 
 def main():

@@ -90,6 +90,73 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(list((self.root / "private").iterdir()), [])
 
+    def test_ensure_windows_sdl3_cache_reuses_ready_prefix_and_validates_target(self):
+        cache_root = self.root / "localappdata"
+        x64_ver = "clang version 23.1.3\nTarget: x86_64-w64-windows-gnu\n"
+        arm64_ver = "clang version 23.1.3\nTarget: aarch64-w64-windows-gnu\n"
+        msvc_ver = "clang version 23.1.3\nTarget: x86_64-pc-windows-msvc\n"
+        compiler_id = "clang version 23.1.3 | Target: x86_64-w64-windows-gnu"
+        stamp = prerequisites._windows_sdl3_stamp(compiler_id)
+        prefix = prerequisites.windows_sdl3_cache_dir(cache_root, stamp=stamp)
+        arch = prefix / "x86_64-w64-mingw32"
+        cmake_dir = arch / "lib" / "cmake" / "SDL3"
+        cmake_dir.mkdir(parents=True)
+        (cmake_dir / "SDL3Config.cmake").write_text("# cached\n", encoding="utf-8")
+        (arch / "lib" / "libSDL3.dll.a").write_bytes(b"!<arch>\n")
+        (arch / "bin").mkdir(parents=True)
+        (arch / "bin" / "SDL3.dll").write_bytes(b"MZ")
+        (prefix / ".doa3-sdl3-ready").write_text(stamp, encoding="utf-8")
+        with mock.patch.object(prerequisites.platform, "machine", return_value="AMD64"), \
+                mock.patch.object(prerequisites.subprocess, "check_output", return_value=x64_ver):
+            self.assertEqual(
+                prerequisites.ensure_windows_sdl3_cache(
+                    self.root / "build", self.root / "clang.exe", cache_root=cache_root
+                ),
+                cmake_dir,
+            )
+            self.assertEqual(
+                prerequisites.find_windows_sdl3_cache(self.root / "clang.exe", cache_root=cache_root),
+                cmake_dir,
+            )
+            for other_ver in (arm64_ver, msvc_ver):
+                with mock.patch.object(prerequisites.subprocess, "check_output", return_value=other_ver):
+                    self.assertIsNone(
+                        prerequisites.find_windows_sdl3_cache(self.root / "clang.exe", cache_root=cache_root)
+                    )
+            (arch / "lib" / "libSDL3.dll.a").unlink()
+            self.assertIsNone(prerequisites._find_cached_windows_sdl3_cmake_dir(prefix, stamp))
+            (arch / "lib" / "libSDL3.dll.a").write_bytes(b"!<arch>\n")
+            (arch / "bin" / "SDL3.dll").unlink()
+            self.assertIsNone(prerequisites._find_cached_windows_sdl3_cmake_dir(prefix, stamp))
+
+    def test_prefetch_cmake_downloads_skips_sdl3_when_cached_and_keeps_verified(self):
+        build_dir = self.root / "build"
+        fetched = []
+
+        def fake_fetch(_url, _digest, dest, name):
+            fetched.append(name)
+            dest.write_bytes(b"ok")
+
+        with mock.patch.object(prerequisites, "fetch_verified", side_effect=fake_fetch):
+            win_names = prerequisites.prefetch_cmake_downloads(build_dir, platform_name="win32", need_sdl3=False)
+            self.assertNotIn(prerequisites.CMAKE_WINDOWS_SDL3[0], win_names)
+            self.assertIn(prerequisites.CMAKE_WINDOWS_SHADERC[0], win_names)
+            self.assertEqual(len(win_names), 1 + len(prerequisites.CMAKE_COMMON_DOWNLOADS))
+            for rel, _url, _digest in (prerequisites.CMAKE_WINDOWS_SHADERC, *prerequisites.CMAKE_COMMON_DOWNLOADS):
+                self.assertTrue((build_dir / rel).is_file())
+            # A second call with matching hashes skips already-present archives.
+            expected = {
+                build_dir / rel: digest
+                for rel, _url, digest in (prerequisites.CMAKE_WINDOWS_SHADERC, *prerequisites.CMAKE_COMMON_DOWNLOADS)
+            }
+            with mock.patch.object(prerequisites, "sha256", side_effect=expected.__getitem__):
+                fetched.clear()
+                self.assertEqual(
+                    prerequisites.prefetch_cmake_downloads(build_dir, platform_name="win32", need_sdl3=False),
+                    [],
+                )
+                self.assertEqual(fetched, [])
+
 
 if __name__ == "__main__":
     unittest.main()
