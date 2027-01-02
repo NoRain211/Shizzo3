@@ -594,7 +594,9 @@ static void update_pads(void)
                 closed = slots[port];
                 strcpy(lost_ids[port], closed.id);
                 memset(&slots[port], 0, sizeof slots[port]);
-                memset(&socd_states[port], 0, sizeof socd_states[port]);
+                if (port != keyboard_port) {
+                    memset(&socd_states[port], 0, sizeof socd_states[port]);
+                }
                 port_keyboard_used[port] = false;
                 port_settling[port] = false;
             }

@@ -36,6 +36,19 @@ struct RecompCursorIdle {
         moved_ms = now_ms;
     }
 
+    // Records the first reported pointer position as a baseline without counting it
+    // as movement (Windows WM_SETCURSOR and X11 focus-entry motion both report the
+    // stationary startup position), and treats later changes as movement.
+    void report(int new_x, int new_y, uint64_t now_ms)
+    {
+        if (x == INT_MIN && y == INT_MIN) {
+            x = new_x;
+            y = new_y;
+            return;
+        }
+        moved(new_x, new_y, now_ms);
+    }
+
     bool hidden(bool fullscreen, bool focused, uint64_t now_ms)
     {
         if (!focused) return false;
@@ -91,16 +104,7 @@ inline bool recompHideCursor(HWND window, LPARAM lparam, RecompCursorIdle &curso
     if (LOWORD(lparam) != HTCLIENT) return false;
     const uint64_t now = GetTickCount64();
     POINT at{};
-    if (GetCursorPos(&at)) {
-        if (cursor.x == INT_MIN && cursor.y == INT_MIN) {
-            /* Record the initial pointer position without counting it as movement
-               so fullscreen starts hidden until the mouse actually moves. */
-            cursor.x = at.x;
-            cursor.y = at.y;
-        } else {
-            cursor.moved(at.x, at.y, now);
-        }
-    }
+    if (GetCursorPos(&at)) cursor.report(at.x, at.y, now);
     cursor.hiding = cursor.hidden(fullscreen, GetForegroundWindow() == window, now);
     if (cursor.hiding) SetCursor(nullptr);
     return cursor.hiding;
