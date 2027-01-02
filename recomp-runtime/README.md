@@ -15,7 +15,8 @@ memory, and dispatch behavior without containing generated game code.
 
 The runtime also includes transactional save recovery, host input handover,
 native audio output, movie timing/color conversion and D3D11 texture/render
-target support. Use `--vsync` for flip presentation and set
+target support. Flip presentation is the default; on Direct3D 11 and macOS Metal, `--vsync`
+keeps swap-chain synchronization enabled even under `RECOMP_UNPACED=1`. Set
 `RECOMP_AUDIO_GAIN=0.2` for 20% game volume. The default audio gain is muted.
 
 To test an authenticated generated function instead, supply its source and

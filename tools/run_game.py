@@ -229,6 +229,14 @@ def launcher_settings():
         # Auto keeps the window's own rule, so it sets nothing.
         if display_mode in ("windowed", "borderless", "fullscreen"):
             env["RECOMP_D3D_DISPLAY_MODE"] = display_mode
+        raw_fps = settings.get("fps", 60)
+        if isinstance(raw_fps, int) and not isinstance(raw_fps, bool):
+            if raw_fps in (60, 120, 180, 240):
+                env["RECOMP_D3D_FPS"] = str(raw_fps)
+        elif raw_fps in ("60", "120", "180", "240"):
+            env["RECOMP_D3D_FPS"] = raw_fps
+        if "vrr" in settings and isinstance(settings["vrr"], bool):
+            env["RECOMP_D3D_VRR"] = "1" if settings["vrr"] else "0"
         return env
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return {}

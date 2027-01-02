@@ -144,6 +144,36 @@ int main()
     CHECK(*static_cast<const uint8_t *>(packet.command(2).data.draw.vertex_bytes) == 0xabu);
     CHECK(packet.command(0).data.draw.texture_bytes == packet.command(2).data.draw.texture_bytes);
 
+    // Owned textures: each draw keeps the bytes it was added with, and a copy outlives clear().
+    {
+        D3dCapturePacket owner;
+        owner.ownTextures();
+        std::vector<uint8_t> texels(65u, 1u);
+        RecompD3dPresenterCommand owned = input;
+        auto &o = owned.data.draw;
+        o.texture.format_byte = 0x06u;
+        o.texture_bytes = texels.data();
+        const auto byteOf = [&](size_t index) {
+            return *static_cast<const uint8_t *>(owner.command(index).data.draw.texture_bytes);
+        };
+        CHECK(owner.add(owned) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(owner.add(owned) == RECOMP_D3D_PRESENTER_OK);
+        std::fill(texels.begin(), texels.end(), uint8_t{2u});
+        CHECK(owner.add(owned) == RECOMP_D3D_PRESENTER_OK);
+        owner.dropTextures(draw.texture.data, 1u);
+        CHECK(owner.add(owned) == RECOMP_D3D_PRESENTER_OK);
+        owner.seal();
+        CHECK(byteOf(0u) == 1u && byteOf(1u) == 1u && byteOf(2u) == 2u && byteOf(3u) == 2u);
+        const void *first = owner.command(0u).data.draw.texture_bytes;
+        const void *last = owner.command(3u).data.draw.texture_bytes;
+        CHECK(first == owner.command(1u).data.draw.texture_bytes);
+        CHECK(owner.command(2u).data.draw.texture_bytes != last);
+        owner.clear();
+        CHECK(owner.add(owned) == RECOMP_D3D_PRESENTER_OK);
+        owner.seal();
+        CHECK(owner.command(0u).data.draw.texture_bytes == last);
+    }
+
     packet.clear();
     RecompD3dPresenterCommand value{};
     value.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;

@@ -1926,7 +1926,7 @@ static bool testWindowClose(RecompD3dPresenter *warp)
             const RecompD3dPresenterError expected = scenario < 2u
                 ? RECOMP_D3D_PRESENTER_CLOSED : RECOMP_D3D_PRESENTER_HOST_FAILURE;
             const RecompD3dPresenterError actual =
-                d3d11_backend_submit(&presenter, &command);
+                d3d_backend_submit(&presenter, &command);
             passed = passed && actual == expected &&
                 presenter.close_requested == (scenario < 2u || scenario == 4u) &&
                 presenter.present_count == (scenario == 1u ? 1u : 0u);
@@ -2074,10 +2074,10 @@ static bool testTargetLifetimes(
         clear.target.color.data = base + 0x100u;
         clear.target.depth.data = base + 0x400u;
         passed = submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OK;
-        passed = passed && d3d11_backend_release_memory(
+        passed = passed && d3d_backend_release_memory(
             presenter, base - 0x100u, 0x100u) == RECOMP_D3D_PRESENTER_OK &&
             presenter->render_targets.size() == 2u && presenter->depth_targets.size() == 1u;
-        passed = passed && d3d11_backend_release_memory(
+        passed = passed && d3d_backend_release_memory(
             presenter, base | 0x80000000u, 0x1000u) == RECOMP_D3D_PRESENTER_OK &&
             presenter->render_targets.size() == 1u && presenter->depth_targets.size() == 0u;
     }
@@ -2095,12 +2095,12 @@ static bool testTargetLifetimes(
     passed = passed && submitClear(presenter, clear) == RECOMP_D3D_PRESENTER_OUT_OF_MEMORY &&
         presenter->render_targets.size() == 25u && presenter->depth_targets.size() == 24u;
     presenter->target_bytes = saved_bytes;
-    passed = passed && d3d11_backend_release_memory(
+    passed = passed && d3d_backend_release_memory(
         presenter, 0x81000000u, 24u * 0x1000u) == RECOMP_D3D_PRESENTER_OK &&
         presenter->render_targets.size() == 1u && presenter->depth_targets.empty();
-    passed = passed && d3d11_backend_release_memory(
+    passed = passed && d3d_backend_release_memory(
         presenter, 0xfffffff0u, 0x20u) == RECOMP_D3D_PRESENTER_INVALID_ARGUMENT &&
-        d3d11_backend_release_memory(presenter, retained.data, 0u) ==
+        d3d_backend_release_memory(presenter, retained.data, 0u) ==
             RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     RenderTargetEntry *entry = findRenderTarget(presenter, retained);
     ID3D11Resource *resource = nullptr;
@@ -2113,7 +2113,7 @@ static bool testTargetLifetimes(
         "live target survives forty storage releases", expected);
     releaseCom(texture);
     releaseCom(resource);
-    passed = passed && d3d11_backend_release_memory(
+    passed = passed && d3d_backend_release_memory(
         presenter, retained.data, 0x1000u) == RECOMP_D3D_PRESENTER_OK &&
         presenter->render_targets.size() == 0u;
     active_presenter = nullptr;
@@ -2780,11 +2780,18 @@ static bool testAddressSamplers(RecompD3dPresenter *presenter)
 
 static bool testPacingPolicies()
 {
-    const UINT rates[][2] = {{60,1}, {119,1}, {120,2}, {121,2}, {144,1},
-        {179,1}, {180,1}, {181,1}, {239,1}, {240,4}, {241,4}, {360,1}};
+    const UINT rates[][3] = {
+        {60, 60, 1}, {119, 60, 1}, {120, 60, 2}, {121, 60, 2}, {144, 60, 1},
+        {179, 60, 1}, {180, 60, 1}, {181, 60, 1}, {239, 60, 1}, {240, 60, 4},
+        {241, 60, 4}, {360, 60, 1},
+        {120, 120, 1}, {240, 120, 2}, {241, 120, 2}, {239, 120, 1}, {144, 120, 1},
+        {180, 180, 1}, {240, 240, 1}, {480, 120, 4},
+    };
     for (const auto &rate : rates) {
-        if (fixedRefreshInterval(rate[0]) != rate[1]) return false;
+        if (fixedRefreshInterval(rate[0], rate[1]) != rate[2]) return false;
     }
+    if (!slowerThanGame(30.0f) || !slowerThanGame(50.0f) || slowerThanGame(0.0f) ||
+        slowerThanGame(59.0f) || slowerThanGame(60.0f) || slowerThanGame(144.0f)) return false;
     RecompD3dPresenter stats_presenter{};
     DXGI_FRAME_STATISTICS stats{};
     stats.PresentCount = 10u; stats.PresentRefreshCount = 100u;
@@ -2800,16 +2807,20 @@ static bool testPacingPolicies()
     }
     if (stats_presenter.refresh_holds[2] != 2u) return false;
 
-    const auto now = std::chrono::steady_clock::now();
-    stats_presenter.sync_interval = 4u;
-    stats_presenter.next_refresh_check = now + std::chrono::seconds(1);
+    const int64_t now = recomp_d3d_steady_ns();
+    stats_presenter.target_fps = 60u;
+    stats_presenter.refresh.display = reinterpret_cast<uintptr_t>(
+        MonitorFromWindow(stats_presenter.window, MONITOR_DEFAULTTONEAREST));
+    stats_presenter.refresh.refresh_hz = 240.0f;
+    stats_presenter.refresh.next_check_ns = now + 1000000000LL;
     if (syncInterval(&stats_presenter) != 4u) return false;
     stats_presenter.present_count = 1u; // Below 60 FPS, a due check still runs.
-    stats_presenter.next_refresh_check = now - std::chrono::seconds(1);
+    stats_presenter.refresh.next_check_ns = now - 1000000000LL;
     syncInterval(&stats_presenter);
-    if (stats_presenter.next_refresh_check <= now) return false;
+    if (stats_presenter.refresh.next_check_ns <= now) return false;
 
-    const auto worker = [] { recomp_d3d_sleep_until(0); };
+    // A past deadline returns before it makes a timer.
+    const auto worker = [] { recomp_d3d_sleep_until(recomp_d3d_steady_ns() + 2000000LL); };
     std::thread(worker).join(); // Initialize thread support before counting handles.
     DWORD before = 0u, after = 0u;
     if (!GetProcessHandleCount(GetCurrentProcess(), &before)) return false;

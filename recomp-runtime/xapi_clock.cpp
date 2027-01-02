@@ -1,4 +1,5 @@
 #include "xapi_time_adapter.h"
+#include "d3d_env.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -10,8 +11,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
-#include <cstring>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -97,11 +96,8 @@ uint64_t xbox_ReadTimeStampCounter(void)
 
 bool recomp_xapi_skip_wait(uint64_t deadline_ns)
 {
-    static const bool unpaced = [] {
-        const char *value = std::getenv("RECOMP_UNPACED");
-        return value != nullptr && std::strcmp(value, "1") == 0;
-    }();
-    const bool skip = unpaced || (recomp_xapi_fast_forward != nullptr && recomp_xapi_fast_forward());
+    const bool skip = recompD3dUnpacedRun() ||
+        (recomp_xapi_fast_forward != nullptr && recomp_xapi_fast_forward());
     if (recomp_xapi_deterministic) {
         const uint64_t now = virtual_ns.load(std::memory_order_relaxed);
         if (deadline_ns <= now) return true;

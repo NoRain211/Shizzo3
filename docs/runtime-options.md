@@ -18,6 +18,8 @@ them.
 | `RECOMP_D3D_WIDESCREEN` | Any value except `0` reports the dashboard's 16:9 setting to the game and shows it at 16:9. The 3D view widens; the HUD and menus keep their 4:3 shape in the center. `16:10`, `64:27` (2560x1080) or another `W:H` from 4:3 to 4:1 renders that shape instead. Online sessions and replays always render 16:9 and fit it to the window. |
 | `RECOMP_D3D_HUD_STRETCH` | Any value except `0` leaves the HUD, menus and subtitles as the game draws them at 16:9 on the Xbox: they fill the picture's width instead of keeping 4:3 in the center, and so do the runner's own overlays. Off by default (the launcher's HUD row, `stretch_hud`). Other widescreen shapes are filled the same way, so 64:27 stretches the 2D layer by 16/9. Movies keep the film's shape. No effect at 4:3. It changes only this side's picture, online too. |
 | `RECOMP_D3D_DISPLAY_MODE` | The launcher's Display Mode: `windowed`, `borderless` or `fullscreen` (exclusive at the monitor's mode). Unset keeps each platform's own rule: on Windows, a scaled picture fills the primary screen and a 480-line one opens in a window; on non-Steam Linux and macOS, scaled pictures stay windowed; Steam Big Picture and Steam Deck open fullscreen. F11 and Alt+Enter toggle a window with the chosen fullscreen kind without changing the setting. |
+| `RECOMP_D3D_FPS` | Presenter-side semantic frame interpolation: `60` (default, off), `120` (2x), `180` (3x) or `240` (4x). Game simulation, input, audio and netplay stay locked to 60 Hz; intermediate sub-frames interpolate camera, object transforms, skinning, vertex animations, water and 2D UI. Live-switchable from PC Settings > Display > Frame Rate. |
+| `RECOMP_D3D_VRR=1` | For G-SYNC and FreeSync variable-refresh displays on both Direct3D 11 and SDL_GPU (Vulkan and Metal): paces each presented frame on the `RECOMP_D3D_FPS` grid. When that target reaches the refresh rate the display reports, it drops back to tear-free presentation; if the rate is unknown, VRR pacing stays on. |
 | `RECOMP_FREE_CAMERA` | `1` lets F1, `` ` `` or the right stick's click take the camera and fly it ([Free camera](free-camera.md)); its other options are listed there. |
 | `RECOMP_KEYBOARD_PORT` | Player port the keyboard controls, `0`-`3` (`0`=P1 .. `3`=P4, default `0`). Allows playing on keyboard as P2-P4 alongside a controller on P1. |
 | `RECOMP_KEYBOARD_SETTINGS` | Path to a JSON file of keyboard button bindings (e.g. `private/keyboard.json`). |
@@ -42,13 +44,14 @@ The swimsuit switch reads `RECOMP_DOAXBV_DISC` and `RECOMP_COSTUME_PACK`;
 `run_game.sh`, `Launcher.exe` and `DOA3.exe` set both when a DOAXBV disc is chosen. See
 [DOAXBV swimsuits](doaxbv-swimsuits.md) for those and its other options.
 
-The launcher does not set this one:
+The launcher does not set these:
 
 | Variable | Effect |
 |---|---|
-| `RECOMP_D3D_VRR=1` | For variable-refresh displays: the game's own 60 Hz timer paces frames instead of the display's refresh. Direct3D 11 only. |
 | `RECOMP_D3D_HDR=0` | SDL_GPU on Vulkan only: keeps the SDR swapchain on a Windows HDR window instead of presenting through scRGB. Unset or any other value means on. |
 | `RECOMP_D3D_SHARPEN` | AMD FidelityFX CAS sharpening from 0 to 1, applied after anti-aliasing and before gamma. Unset or 0 turns it off. |
+| `RECOMP_D3D_INTERP_LOG=1` | Every 60 interpolated game frames, logs the totals for draw matches, camera cuts and draws that cannot be interpolated. |
+| `RECOMP_D3D_REPLAY_CACHE=0` | Disables multi-pass geometry and state caching during frame interpolation, for A/B testing. |
 
 ### Select screens
 
@@ -79,10 +82,12 @@ hides it, and how it applies while the game runs. A new setting is one row
 there; `Apply::NextStart` needs no other code.
 
 The runner reads `private/launcher.json` when it starts and sets the variables
-of the keys no launcher passes on, unless the variable is set already:
-`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3), `socd`
-(`neutral`, `up`, `last`, `off`), `stickDeadzone` (`0`, `10`, `15`, `20`, `25`, `30`),
-`unlockAll`,
+of the keys not already supplied in the environment (including direct-run and
+`tools/play.ps1` fallbacks for `fps` and `vrr`, which launchers also pass on;
+the Windows launcher always sets those two, replacing a value set by hand):
+`sharpen` (`off`, `low`, `medium`, `high`), `fps` (`60`, `120`, `180`, `240`),
+`vrr`, `keyboardPort` (0-3), `socd` (`neutral`, `up`, `last`, `off`),
+`stickDeadzone` (`0`, `10`, `15`, `20`, `25`, `30`), `unlockAll`,
 `randomCpuCostumes`, `randomStageDefault`, `rememberPicks`, `koReplay`
 (`original`, `dynamic`), `titleCategories`, `comboDamage`, `criticalStun`,
 `lifeBarColour`, `lifeBarCustom`, `frameData`, `frameMeter`, `holdFeedback`
@@ -183,7 +188,7 @@ drawn, so the window stays black for most of the run.
 | Flag | Effect |
 |---|---|
 | `--xbe <path>` | The `default.xbe` to run; its folder is the disc root. Required. |
-| `--vsync` | Also syncs presentation to the monitor. |
+| `--vsync` | On Direct3D 11 and macOS Metal, stops `RECOMP_UNPACED=1` from turning swap-chain synchronization off. It does not override VRR, guest fast-forward or a Direct3D 11 display under 60 Hz. Normal runs are synchronized already; Linux and Windows Vulkan prefer MAILBOX. |
 | `--expect-stop <id>` | Marks the run a match when it stops with this stop ID. |
 | `--milestone-log <path>` | Appends the stop ID, result and kernel-call count to this file. |
 | `--stop-at <id>` | Stops cleanly at a named boundary. The boundaries live in DOAXBV-bound adapters, so DOA3 does not reach them yet. |

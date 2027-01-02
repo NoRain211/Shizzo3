@@ -114,6 +114,17 @@ void recomp_d3d_presenter_set_immediate_present(bool enabled)
     (void)enabled;
 }
 
+void recomp_d3d_presenter_set_fps(uint32_t fps)
+{
+    /* The in-memory presenter replays no sub-frames. */
+    (void)fps;
+}
+
+uint32_t recomp_d3d_presenter_output_fps(void)
+{
+    return 0u;
+}
+
 void recomp_d3d_presenter_report_draw_textures(void)
 {
     /* The in-memory presenter uploads no textures, so it has none to report. */

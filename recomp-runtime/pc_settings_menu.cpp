@@ -180,13 +180,20 @@ void takeFrozenFrames() { menu.freezeHook = recomp_scene_freeze_set_frame_hook(f
 bool apply(const RecompPcSetting &setting, int choice)
 {
     const char *env = setting.choices[choice].env;
-    if (setting.apply != RecompPcApply::NextStart && env != nullptr) recomp_pc_settings_set_env(setting.env, env);
+    // Live FPS updates the presenter atomic directly; avoid mutating the process
+    // environment while the render worker thread may be running.
+    if (setting.apply != RecompPcApply::NextStart && setting.apply != RecompPcApply::Fps && env != nullptr) {
+        recomp_pc_settings_set_env(setting.env, env);
+    }
     switch (setting.apply) {
     case RecompPcApply::NextStart: break;
     case RecompPcApply::Volume: return recomp_dsound_set_master_gain(std::strtof(env, nullptr));
     case RecompPcApply::DisplayMode:
         if (choice == 0) return false; // Auto is the window's rule at its start
         recomp_d3d_presenter_set_display_mode(static_cast<unsigned>(choice - 1));
+        return true;
+    case RecompPcApply::Fps:
+        recomp_d3d_presenter_set_fps(static_cast<uint32_t>(std::strtoul(env, nullptr, 10)));
         return true;
     case RecompPcApply::KeyboardPort:
         recomp_input_host_set_keyboard_port(static_cast<std::uint32_t>(choice));
