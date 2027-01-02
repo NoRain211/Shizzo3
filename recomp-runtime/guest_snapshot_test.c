@@ -276,7 +276,9 @@ static int test_mprotect_fallback(void)
                 /* Concurrent writer faulting while the owner pauses; parked before reset copies shadow. */
                 StressArgs args = {ram, 0, 0, 0, 0};
                 pthread_t thread;
-                if (pthread_create(&thread, NULL, stress_writer, &args) == 0) {
+                if (pthread_create(&thread, NULL, stress_writer, &args) != 0) {
+                    result = fail("mprotect", "stress_writer pthread_create");
+                } else {
                     for (int spin = 0; spin < 100000 && atomic_load_explicit(&args.ready, memory_order_acquire) == 0; ++spin) {
                         sched_yield();
                     }

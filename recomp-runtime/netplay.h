@@ -250,7 +250,7 @@ void recomp_netplay_match_poll(RecompNetplay *net);
    one delay the room picks. */
 uint32_t recomp_netplay_suggested_delay(uint32_t rtt_ms);
 /* Input delay for a measured round trip, jitter and hidden-frame budget:
-   enough that the other side predicts at most hidden_frames, at most 4. */
+   enough that the other side predicts at most hidden_frames, at most 8. */
 uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uint32_t hidden_frames);
 /* Waits on a socket from recomp_netplay_listen, or a room's, for a joiner's
    hello, answering each with the host's
