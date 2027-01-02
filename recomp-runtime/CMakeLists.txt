@@ -1139,6 +1139,34 @@ if(WIN32)
     target_link_libraries(recomp_d3d_window_events_test PRIVATE user32)
 endif()
 
+add_executable(recomp_doa3_lighting_test
+    d3d_doa3_lighting_test.c
+    d3d_frame_adapter_test.c
+    d3d_draw_adapter.c
+    d3d_draw_model.c
+    d3d_frame_adapter.c
+    d3d_frame_model.c
+    d3d_texture_adapter.c
+    d3d_texture_model.c
+    d3d_render_state_adapter.c
+    d3d_render_state_model.c
+    d3d_vertex_shader_adapter.c
+    d3d_vertex_shader_model.c
+    d3d_tile_adapter.c
+    d3d_tile_model.c
+    d3d_presenter_memory.c
+    d3d_vblank.cpp
+    xapi_clock.cpp
+    runtime.c
+    recomp_math.c
+    stop_report.c
+    ohci_model.c
+    apu_model.c
+    kernel_ordinals.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_doa3_lighting_test PRIVATE m)
+endif()
+
 add_executable(recomp_save_transaction_test
     save_transaction.cpp save_transaction_test.cpp)
 
@@ -1316,6 +1344,7 @@ endif()
 add_test(NAME recomp-runtime-save-transaction COMMAND recomp_save_transaction_test)
 add_test(NAME recomp-runtime-d3d-presenter-capture COMMAND recomp_d3d_presenter_capture_test)
 add_test(NAME recomp-runtime-d3d-window-events COMMAND recomp_d3d_window_events_test)
+add_test(NAME recomp-runtime-doa3-lighting COMMAND recomp_doa3_lighting_test)
 add_test(NAME recomp-runtime-thread-scheduler COMMAND recomp_runtime_test --thread-scheduler)
 add_test(NAME recomp-runtime-four-cases COMMAND recomp_runtime_test)
 foreach(draw_case IN ITEMS draw up)
