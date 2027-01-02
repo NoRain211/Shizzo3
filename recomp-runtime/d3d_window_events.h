@@ -91,7 +91,16 @@ inline bool recompHideCursor(HWND window, LPARAM lparam, RecompCursorIdle &curso
     if (LOWORD(lparam) != HTCLIENT) return false;
     const uint64_t now = GetTickCount64();
     POINT at{};
-    if (GetCursorPos(&at)) cursor.moved(at.x, at.y, now);
+    if (GetCursorPos(&at)) {
+        if (cursor.x == INT_MIN && cursor.y == INT_MIN) {
+            /* Record the initial pointer position without counting it as movement
+               so fullscreen starts hidden until the mouse actually moves. */
+            cursor.x = at.x;
+            cursor.y = at.y;
+        } else {
+            cursor.moved(at.x, at.y, now);
+        }
+    }
     cursor.hiding = cursor.hidden(fullscreen, GetForegroundWindow() == window, now);
     if (cursor.hiding) SetCursor(nullptr);
     return cursor.hiding;

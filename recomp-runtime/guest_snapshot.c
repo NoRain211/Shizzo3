@@ -480,7 +480,8 @@ size_t recomp_snapshots_used(const RecompGuestSnapshots *s)
     /* Round up to a snapshot page so partial trailing pages are never dropped
        and kernel write-watch APIs (GetWriteWatch / UFFDIO_WRITEPROTECT /
        PAGEMAP_SCAN) always receive a page-aligned length. */
-    const size_t aligned = end > SIZE_MAX - (PAGE - 1u) ? s->size : (end + (PAGE - 1u)) & ~(PAGE - 1u);
+    const size_t mask = (size_t)PAGE - 1u;
+    const size_t aligned = end > SIZE_MAX - mask ? s->size : (end + mask) & ~mask;
     return aligned < s->size ? aligned : s->size;
 }
 

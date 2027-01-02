@@ -221,6 +221,6 @@ cut with `...`. PC Settings > Controllers lists ports 1-4 using it.
   keep the port rows read-only. Disconnected pads reclaim their previous port on
   reconnect.
 - **Online disconnect fallback:** During a live online match, if the local port
-  loses its controller, the runner reads the keyboard's port and shows the
+  loses its controller, the runner falls back to the keyboard and shows the
   host-only notice `Controller disconnected - reconnect pad or use keyboard`
   until the pad reconnects or the match ends.

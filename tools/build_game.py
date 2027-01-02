@@ -883,9 +883,13 @@ def build(source, movies=True, extractor=None, costumes=True):
                 staged_xbe, version, xbe_stage_dir = stage_xbe_from_iso(source)
                 if staged_xbe is not None:
                     if version.get("pp") and japan_base_disc() is None:
-                        raise ValueError("DOA3++ needs a Japan 3.1 build first (private/play-disc-jp not found)")
-                    xbe = staged_xbe
-                    defer_iso_import = True
+                        # A self-contained DOA3++ ISO needs no base, while a mod-only ISO must
+                        # fail before lifting; fall through to the synchronous check.
+                        xbe_stage_dir.cleanup()
+                        xbe_stage_dir = None
+                    else:
+                        xbe = staged_xbe
+                        defer_iso_import = True
         if not defer_iso_import:
             disc = find_disc(source, movies, extractor)
             xbe, version = disc_version(disc)
