@@ -11,18 +11,21 @@ extern "C" {
    Jukebox's preview (jukebox.c) plays on 259. */
 enum { RECOMP_AUDIO_OUTPUT_JUKEBOX_SLOT = 259, RECOMP_AUDIO_OUTPUT_SLOTS = 260 };
 
-/* Call on the runtime thread. Initialization is attempted once per process;
-   an unavailable device or shutdown leaves guest audio timing unchanged.
+/* Call on the runtime thread; the first call makes it the owner. A device that
+   is missing or lost leaves guest audio timing unchanged: output goes silent,
+   the master gain is kept, and later owner-thread calls (DirectSoundDoWork
+   makes one each pass) try to open it again every 2 s.
    RECOMP_AUDIO_GAIN is the host master gain (0..1, default 1); zero stays muted.
    RECOMP_AUDIO_CAPTURE optionally records the mixed float WAV (first 60 s).
-   Callers serialize all calls; the DirectSound adapter holds its clock lock. */
+   Calls are serialized internally; lock order is dsound audio_lock -> backend. */
 void recomp_audio_output_initialize(void);
 void recomp_audio_output_shutdown(void);
 void recomp_audio_output_reset_voice(uint32_t slot);
-/* Nonzero while a device is open. */
+/* Nonzero while a device is open and healthy. */
 int recomp_audio_output_enabled(void);
-/* Replaces RECOMP_AUDIO_GAIN's gain while the game runs; zero when no device is
-   open, as after a start at gain 0. */
+/* Replaces RECOMP_AUDIO_GAIN's gain while the game runs; zero when output is
+   muted at startup, disabled by a fatal host error, or shut down. A gain set
+   while a device is temporarily lost applies when it reopens. */
 int recomp_audio_output_set_gain(float gain);
 
 /* Copies PCM before returning; never retains a guest-memory pointer.

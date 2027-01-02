@@ -8,6 +8,9 @@
 void recomp_test_dsound_set_time(uint64_t now);
 void recomp_test_dsound_set_wall(uint64_t wall);
 uint32_t recomp_test_dsound_output_calls(void);
+uint32_t recomp_test_dsound_output_resets(void);
+uint32_t recomp_test_dsound_last_reset(void);
+uint32_t recomp_test_dsound_output_inits(void);
 int32_t recomp_test_dsound_volume(void);
 uint32_t recomp_test_dsound_slot(void);
 void recomp_test_heap_reset(uint32_t cursor, int fail_after);
@@ -373,6 +376,55 @@ static int real_clock_output(int *passed)
             "a one-shot restarted by a re-run plays again");
         call(0x001c6b7cu, (uint32_t[]){buffer}, 1u, passed);
     }
+
+    /* A predicted frame releases a buffer and creates another in its slot using
+       the same data address and generation. Rewinding restores the original
+       buffer: the phantom's host voice is reset while another slot plays on. */
+    buffer = real_clock_buffer(passed, 400u);
+    call(0x001c7ea9u, (uint32_t[]){1u, DESC, OUT, 0u}, 4u, passed);
+    const uint32_t other = *at(OUT);
+    *passed &= expect(call(0x001c7b6fu, (uint32_t[]){other, DATA + 0x200u, 400u}, 3u, passed) == 0u,
+                      "second buffer data");
+    for (uint32_t i = 0u; i < 200u; ++i) {
+        *(int16_t *)(memory + (DATA - BASE) + 0x200u + i * 2u) = (int16_t)(2000u + i);
+    }
+    call(0x001c7b33u, (uint32_t[]){buffer, 0u, 0u, 0u}, 4u, passed);
+    call(0x001c7b33u, (uint32_t[]){other, 0u, 0u, 0u}, 4u, passed);
+    pump_at(0u, 0u, passed);
+    pump_at(10u, 10u, passed);
+    recomp_dsound_api_state_save(saved);
+    /* Release slot 0 and reuse slot 0 with the exact same guest DATA address. */
+    call(0x001c6b7cu, (uint32_t[]){buffer}, 1u, passed);
+    call(0x001c7ea9u, (uint32_t[]){1u, DESC, OUT, 0u}, 4u, passed);
+    const uint32_t phantom = *at(OUT);
+    *passed &= expect(phantom == buffer, "phantom reused slot 0");
+    *passed &= expect(call(0x001c7b6fu, (uint32_t[]){phantom, DATA, 400u}, 3u, passed) == 0u,
+                      "phantom reuses same data address");
+    call(0x001c7b33u, (uint32_t[]){phantom, 0u, 0u, 0u}, 4u, passed);
+    pump_at(10u, 10u, passed);
+    pump_at(20u, 20u, passed);
+    const uint32_t resets_before = recomp_test_dsound_output_resets();
+    recomp_dsound_set_output_suppressed(true);
+    recomp_dsound_api_state_restore(saved);
+    recomp_dsound_set_output_suppressed(false);
+    *passed &= expect(recomp_test_dsound_output_resets() == resets_before + 1u &&
+        recomp_test_dsound_last_reset() == 0u, "rewind resets reused slot 0 only");
+    /* Slot 0 resyncs silently on the first pump after restore, while slot 1 plays on. */
+    pump_at(20u, 30u, passed);
+    *passed &= expect(recomp_test_dsound_slot() == 1u && submitted(20u, 2020.0f),
+                      "untouched slot 1 plays on across slot 0 rewind");
+    call(0x001c6b7cu, (uint32_t[]){other}, 1u, passed);
+    pump_at(30u, 40u, passed);
+    *passed &= expect(recomp_test_dsound_slot() == 0u && submitted(20u, 20.0f),
+                      "restored slot 0 resumes from its guest cursor");
+    call(0x001c6b7cu, (uint32_t[]){buffer}, 1u, passed);
+
+    /* DirectSoundDoWork retries audio output initialization even with no active buffers. */
+    recomp_dsound_api_reset();
+    const uint32_t inits_before = recomp_test_dsound_output_inits();
+    pump_at(0u, 0u, passed);
+    *passed &= expect(recomp_test_dsound_output_inits() == inits_before + 1u,
+                      "DoWork triggers audio output initialization");
 
     /* The game reads the same cursor with and without the real clock. */
     uint32_t app[4], real[4];

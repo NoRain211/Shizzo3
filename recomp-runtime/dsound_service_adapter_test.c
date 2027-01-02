@@ -12,7 +12,7 @@
 static uint64_t test_now, test_wall;
 static uint32_t output_bytes;
 static uint8_t output_first;
-static uint32_t output_calls, output_resets, output_slot;
+static uint32_t output_calls, output_resets, output_last_reset, output_inits, output_slot;
 static uint32_t output_rate, output_channels, output_bits;
 static int32_t output_volume;
 static int16_t output_pcm[80000];
@@ -21,6 +21,9 @@ void recomp_test_dsound_set_time(uint64_t now) { test_now = now; }
 uint64_t recomp_test_dsound_wall_ms(void) { return test_wall; }
 void recomp_test_dsound_set_wall(uint64_t wall) { test_wall = wall; }
 uint32_t recomp_test_dsound_output_calls(void) { return output_calls; }
+uint32_t recomp_test_dsound_output_resets(void) { return output_resets; }
+uint32_t recomp_test_dsound_last_reset(void) { return output_last_reset; }
+uint32_t recomp_test_dsound_output_inits(void) { return output_inits; }
 int32_t recomp_test_dsound_volume(void) { return output_volume; }
 uint32_t recomp_test_dsound_slot(void) { return output_slot; }
 uint32_t recomp_test_dsound_output(uint32_t *rate, uint32_t *channels, uint32_t *bits, float *first)
@@ -30,7 +33,8 @@ uint32_t recomp_test_dsound_output(uint32_t *rate, uint32_t *channels, uint32_t 
     else *first = output_pcm[0];
     return output_bytes;
 }
-void recomp_audio_output_reset_voice(uint32_t slot) { (void)slot; ++output_resets; }
+void recomp_audio_output_initialize(void) { ++output_inits; }
+void recomp_audio_output_reset_voice(uint32_t slot) { output_last_reset = slot; ++output_resets; }
 int recomp_audio_output_set_gain(float gain) { (void)gain; return 0; }
 void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm,
     uint32_t bytes, uint32_t sample_rate, uint32_t channels,

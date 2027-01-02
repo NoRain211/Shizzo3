@@ -7,11 +7,14 @@
 #include <xaudio2.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -27,37 +30,53 @@ static void check(bool condition)
 
 struct FakeSource {
     WAVEFORMATEX format{};
-    bool destroyed = false;
-    bool started = false;
+    std::atomic<bool> destroyed{false};
+    std::atomic<bool> started{false};
+    std::atomic<bool> stopped{false};
+    std::atomic<DWORD> destroyed_thread{0};
     float volume = 1.0f;
     float ratio = 1.0f;
     UINT64 played = 0;
+    HRESULT submit_error = S_OK;
     std::vector<XAUDIO2_BUFFER> queued;
 
-    void DestroyVoice() { check(!destroyed); destroyed = true; queued.clear(); }
-    HRESULT Start() { started = true; return S_OK; }
+    void DestroyVoice()
+    {
+        check(!destroyed.exchange(true));
+        destroyed_thread.store(GetCurrentThreadId(), std::memory_order_release);
+        queued.clear();
+    }
+    HRESULT Start() { started.store(true); return S_OK; }
+    HRESULT Stop(UINT32 flags) { check(flags == 0); stopped.store(true); return S_OK; }
     void GetState(XAUDIO2_VOICE_STATE *state, UINT32 flags);
     HRESULT SetVolume(float gain) { volume = gain; return S_OK; }
     HRESULT SetFrequencyRatio(float value) { ratio = value; return S_OK; }
     HRESULT SubmitSourceBuffer(const XAUDIO2_BUFFER *buffer)
     {
-        check(started && !destroyed);
+        check(started.load() && !destroyed.load());
+        if (FAILED(submit_error)) return submit_error;
         queued.push_back(*buffer);
         return S_OK;
     }
 };
 
+static std::mutex fake_mutex;
 static std::vector<FakeSource *> fake_sources;
 static FakeSource *current_source;
 static std::map<void *, FakeSource *> allocations;
 static unsigned com_balance, create_calls, release_calls;
+static DWORD com_thread;
 static bool create_unavailable, master_unavailable;
 static const char *fake_gain;
 static unsigned gain_reads;
+static ULONGLONG fake_ticks = 10000;
+static UINT32 fake_glitches;
+
+static ULONGLONG fakeGetTickCount64() { return fake_ticks; }
 
 void FakeSource::GetState(XAUDIO2_VOICE_STATE *state, UINT32 flags)
 {
-    check(!destroyed && flags == 0);
+    check(!destroyed.load() && flags == 0);
     state->BuffersQueued = static_cast<UINT32>(queued.size());
     state->SamplesPlayed = played;
     current_source = this;
@@ -68,7 +87,7 @@ struct FakeMaster {
     HRESULT SetVolume(float gain) { volume = gain; return S_OK; }
     void DestroyVoice()
     {
-        for (const auto *source : fake_sources) check(source->destroyed);
+        for (const auto *source : fake_sources) check(source->destroyed.load());
     }
 };
 
@@ -105,7 +124,11 @@ struct FakeEngine {
         return S_OK;
     }
     void Release() { check(callback == nullptr); ++release_calls; }
-    void GetPerformanceData(XAUDIO2_PERFORMANCE_DATA *data) { *data = {}; }
+    void GetPerformanceData(XAUDIO2_PERFORMANCE_DATA *data)
+    {
+        *data = {};
+        data->GlitchesSinceEngineStarted = fake_glitches;
+    }
 };
 
 static FakeEngine fake_engine;
@@ -124,11 +147,16 @@ static HRESULT fakeCreate(FakeEngine **out, UINT32 flags, XAUDIO2_PROCESSOR cpu)
 static HRESULT fakeComInitialize(void *, DWORD flags)
 {
     check(flags == COINIT_MULTITHREADED);
+    com_thread = GetCurrentThreadId();
     ++com_balance;
     return S_OK;
 }
 
-static void fakeComUninitialize() { check(com_balance == 1); --com_balance; }
+static void fakeComUninitialize()
+{
+    check(com_balance == 1 && com_thread == GetCurrentThreadId());
+    --com_balance;
+}
 
 /* Track frees separately from XAudio2 so a premature release fails even when
    the allocator leaves the old PCM bytes intact. */
@@ -138,7 +166,10 @@ using std::fprintf;
 using std::isfinite;
 using std::memcpy;
 using std::memset;
+using std::memory_order_acquire;
 using std::memory_order_relaxed;
+using std::memory_order_release;
+using std::nothrow;
 using std::pow;
 using std::strtod;
 
@@ -151,7 +182,8 @@ const char *getenv(const char *name)
 
 void *realloc(void *old, size_t size)
 {
-    check(current_source && !current_source->destroyed);
+    std::lock_guard<std::mutex> lock(fake_mutex);
+    check(current_source && !current_source->destroyed.load());
     for (const auto &buffer : current_source->queued)
         check(buffer.pAudioData != old);
     void *data = std::realloc(old, size);
@@ -165,8 +197,9 @@ void *realloc(void *old, size_t size)
 void free(void *data)
 {
     if (!data) return;
+    std::lock_guard<std::mutex> lock(fake_mutex);
     auto allocation = allocations.find(data);
-    check(allocation != allocations.end() && allocation->second->destroyed);
+    check(allocation != allocations.end() && allocation->second->destroyed.load());
     allocations.erase(allocation);
     std::free(data);
 }
@@ -178,6 +211,7 @@ void free(void *data)
 #define XAudio2Create fakeCreate
 #define CoInitializeEx fakeComInitialize
 #define CoUninitialize fakeComUninitialize
+#define GetTickCount64 fakeGetTickCount64
 #define std test_std
 #define recomp_audio_capture_attach fakeCaptureAttach
 #define recomp_audio_capture_save fakeCaptureSave
@@ -185,6 +219,7 @@ void free(void *data)
 #undef recomp_audio_capture_save
 #undef recomp_audio_capture_attach
 #undef std
+#undef GetTickCount64
 #undef CoUninitialize
 #undef CoInitializeEx
 #undef XAudio2Create
@@ -192,52 +227,95 @@ void free(void *data)
 #undef IXAudio2MasteringVoice
 #undef IXAudio2
 
+static void waitDestroyed(const FakeSource *source)
+{
+    for (int i = 0; i < 2000 && source->destroyed_thread.load(std::memory_order_acquire) == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(source->destroyed.load(std::memory_order_acquire) &&
+        source->destroyed_thread.load(std::memory_order_acquire) != 0);
+}
+
+static bool allocationsEmpty()
+{
+    std::lock_guard<std::mutex> lock(fake_mutex);
+    return allocations.empty();
+}
+
+static void resetLifecycle()
+{
+    attempted = false;
+    summary_printed = false;
+    outage_reported = false;
+    opening = false;
+    next_retry_ms = 0;
+    usable.store(false);
+    muted.store(false);
+    engine_open.store(false);
+    owner_thread.store(0);
+    critical_error.store(S_OK);
+}
+
 int main()
 {
     uint8_t pcm[8] = {1, 0, 2, 0, 3, 0, 4, 0};
     const char *muted_values[] = {
         "0", "", "garbage", "nan", "inf", "-0.1", "1.01", "1x"};
     for (const char *value : muted_values) {
-        attempted = false;
+        resetLifecycle();
         fake_gain = value;
         const unsigned reads = gain_reads;
         recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
         recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
-        check(!engine && create_calls == 0 && com_balance == 0 &&
+        check(!engine && !recomp_audio_output_enabled() &&
+            !recomp_audio_output_set_gain(0.5f) &&
+            create_calls == 0 && com_balance == 0 &&
             gain_reads == reads + 1);
     }
-    attempted = false;
+
+    /* Missing device at startup stays usable and retries every kRetryMs. */
+    resetLifecycle();
     fake_gain = "1";
     create_unavailable = true;
     recomp_audio_output_initialize();
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
-    check(!engine && create_calls == 1 && com_balance == 0);
+    check(!engine && !recomp_audio_output_enabled() && create_calls == 1 && com_balance == 0);
+    /* Gain changes during an outage stick and apply once the device appears. */
+    check(recomp_audio_output_set_gain(0.4f));
+    fake_ticks += kRetryMs - 1;
+    recomp_audio_output_initialize();
+    check(!engine && create_calls == 1);
+    create_unavailable = false;
+    fake_ticks += 1;
+    recomp_audio_output_initialize();
+    check(engine && recomp_audio_output_enabled() && create_calls == 2 &&
+        std::fabs(fake_engine.master.volume - 0.4f) < 0.00001f);
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
-    check(release_calls == 0);
+    check(release_calls == 1 && com_balance == 0);
 
     /* Begin a separate process lifecycle inside this test translation unit. */
-    attempted = summary_printed = false;
-    create_unavailable = false;
+    resetLifecycle();
     master_unavailable = true;
     recomp_audio_output_initialize();
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
     check(!engine && !master && !fake_engine.callback && !callback_registered &&
-        create_calls == 2 && release_calls == 1 && com_balance == 0 &&
-        fake_sources.empty() && allocations.empty() && submitted_buffers == 0);
+        create_calls == 3 && release_calls == 2 && com_balance == 0 &&
+        fake_sources.empty() && allocationsEmpty() && submitted_buffers == 0);
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
-    check(release_calls == 1);
+    check(release_calls == 2);
 
-    attempted = summary_printed = false;
+    resetLifecycle();
     master_unavailable = false;
     fake_gain = nullptr;
     recomp_audio_output_initialize();
     check(fake_engine.master.volume == 1.0f);
     check(recomp_audio_output_set_gain(0.5f) && fake_engine.master.volume == 0.5f);
+    check(!recomp_audio_output_set_gain(-0.1f) && !recomp_audio_output_set_gain(1.5f));
     recomp_audio_output_shutdown();
     check(!recomp_audio_output_set_gain(1.0f));
-    attempted = summary_printed = false;
+
+    resetLifecycle();
     fake_gain = "0.02";
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 1000);
     FakeSource *source = voices[0].source;
@@ -279,7 +357,13 @@ int main()
     check(underruns == 1 && source->queued.size() == 2 &&
         source->queued[0].AudioBytes == 800 && source->queued[1].AudioBytes == 8);
     recomp_audio_output_reset_voice(0);
-    check(source->destroyed && !voices[0].source && allocations.empty());
+    /* Reset stops the voice synchronously and retires DestroyVoice to the reaper thread. */
+    check(source->stopped.load() && !voices[0].source);
+    waitDestroyed(source);
+    check(source->destroyed_thread.load() != GetCurrentThreadId());
+    for (int i = 0; i < 2000 && !allocationsEmpty(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(allocationsEmpty());
 
     /* The pitch trim slows a short queue and speeds up a long one. */
     recomp_audio_output_submit(2, pcm, sizeof pcm, 8000, 1, 16, 0);
@@ -303,8 +387,9 @@ int main()
     check(nonzero_buffers == 2 && reported_nonzero[1]);
     source = voices[1].source;
     recomp_audio_output_submit(1, pcm, sizeof pcm, 16000, 2, 16, 0);
-    check(source->destroyed && voices[1].sample_rate == 16000 &&
+    check(source->stopped.load() && voices[1].sample_rate == 16000 &&
         voices[1].channels == 2 && voices[1].bits_per_sample == 16);
+    waitDestroyed(source);
 
     auto submitted = submitted_buffers;
     recomp_audio_output_submit(RECOMP_AUDIO_OUTPUT_SLOTS, pcm, sizeof pcm, 8000, 1, 16, 0);
@@ -324,7 +409,7 @@ int main()
     const auto bytes_before = submitted_bytes;
     source = voices[1].source;
     recomp_audio_output_submit(1, float_bytes, sizeof float_pcm, 48000, 2, 32, -2000);
-    check(source->destroyed);
+    waitDestroyed(source);
     source = voices[1].source;
     check(source && source->format.wFormatTag == WAVE_FORMAT_IEEE_FLOAT &&
         source->format.wBitsPerSample == 32 && source->format.nBlockAlign == 8 &&
@@ -356,21 +441,56 @@ int main()
     check(submitted_buffers == submitted && dropped_buffers == dropped + 2 &&
         source->queued.size() == kQueueSize && nonzero_buffers == nonzero_before + 1);
 
+    /* Device loss via critical error: off-owner thread stops submitting and leaves
+       COM teardown to the owner; owner tears down, waits kRetryMs, then reopens. */
+    fake_glitches = 3;
+    const unsigned releases_before = release_calls;
+    const unsigned creates_before = create_calls;
     fake_engine.callback->OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED);
-    check(engine && !allocations.empty());
-    /* Another thread stops submitting but leaves COM teardown to the owner. */
+    check(engine && !recomp_audio_output_enabled() && !allocationsEmpty());
     std::thread([&] { recomp_audio_output_submit(1, pcm, sizeof pcm, 8000, 1, 8, 0); }).join();
-    check(engine && release_calls == 2 && com_balance == 1 &&
+    check(engine && release_calls == releases_before && com_balance == 1 &&
         submitted_buffers == submitted);
     recomp_audio_output_submit(1, pcm, sizeof pcm, 8000, 1, 8, 0);
-    check(!engine && allocations.empty() && submitted_buffers == submitted &&
-        release_calls == 3 && com_balance == 0);
+    check(!engine && allocationsEmpty() && submitted_buffers == submitted &&
+        release_calls == releases_before + 1 && com_balance == 0 && engine_glitches == 3);
+    /* Before kRetryMs elapses, owner calls do not retry. */
     recomp_audio_output_initialize();
-    check(create_calls == 4);
+    check(!engine && create_calls == creates_before);
+    /* After kRetryMs, owner reopens and audio resumes with preserved master gain. */
+    fake_ticks += kRetryMs;
+    recomp_audio_output_submit(1, pcm, sizeof pcm, 8000, 1, 8, 0);
+    check(engine && recomp_audio_output_enabled() && create_calls == creates_before + 1 &&
+        submitted_buffers == submitted + 1 &&
+        std::fabs(fake_engine.master.volume - 0.02f) < 0.00001f);
+
+    /* Fatal XAudio2 misuse on a healthy device disables output permanently. */
+    voices[1].source->submit_error = XAUDIO2_E_INVALID_CALL;
+    fake_glitches = 2;
+    recomp_audio_output_submit(1, pcm, sizeof pcm, 8000, 1, 8, 0);
+    check(!engine && !recomp_audio_output_enabled() && !recomp_audio_output_set_gain(0.5f) &&
+        engine_glitches == 5);
+    fake_ticks += kRetryMs * 2;
+    recomp_audio_output_initialize();
+    check(!engine && create_calls == creates_before + 1);
+
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
-    check(release_calls == 3);
+    check(release_calls == releases_before + 2 && com_balance == 0);
+
+    /* Off-owner shutdown (watchdog exit) releases engine and reaper without
+       calling CoUninitialize on the wrong thread. */
+    resetLifecycle();
+    fake_gain = "1";
+    recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
+    check(engine && com_balance == 1);
+    std::thread([] { recomp_audio_output_shutdown(); }).join();
+    check(!engine && !recomp_audio_output_enabled() && com_balance == 1 && com_initialized);
+    /* Clean up the test's COM balance on the owner thread. */
+    fakeComUninitialize();
+    com_initialized = false;
+
     for (auto *voice : fake_sources) delete voice;
-    std::puts("PASS audio output ownership, FIFO, overflow, volume, teardown, failures");
+    std::puts("PASS audio output ownership, FIFO, overflow, volume, recovery, reaper, failures");
     return 0;
 }
