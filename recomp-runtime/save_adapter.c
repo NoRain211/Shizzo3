@@ -9,6 +9,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 RecompFunction recomp_lookup(uint32_t guest_address);
@@ -131,19 +132,32 @@ static void doa3_auto_save(void)
 }
 
 /* Costume tiers. Each of the 19 characters has a byte in the save block
-   (USA 0x00487806, Japan 0x0059FB16): how many costume tiers the player has
+   (USA 0x00487806, Japan 0x0059FB16, Europe 0x005A0556): how many costume tiers the player has
    earned (new saves start at 2). Each of the 25 select slots names its
-   character's byte (USA 0x00309CB8, Japan 0x002FF868) and its tier count
-   (USA 0x0036806C, Japan 0x0029C70C: at most 3 on USA, 5 on Japan 3.1); the
+   character's byte (USA 0x00309CB8, Japan 0x002FF868, Europe 0x00300268) and
+   its tier count (USA 0x0036806C, Japan 0x0029C70C, Europe 0x0029D11C: at most
+   3 on USA, 5 on Japan 3.1 and Europe 3.2); the
    select screen shows min(earned, count). Raising each byte to its slots'
    largest count is what awarding every tier writes. The other byte is the
    extra-characters flag. The runner calls this each frame, which also covers
-   saves loaded afterwards. */
+   saves loaded afterwards, and the next auto-save keeps the raised bytes.
+   RECOMP_UNLOCK_ALL=0 leaves them as earned; it cannot lower bytes a save
+   already holds. Online, replays, SyncTest and input logs always unlock, as
+   every run must hold the same bytes. */
+static bool unlock_all = true;
+
+void recomp_save_unlock_install(bool online)
+{
+    const char *value = getenv("RECOMP_UNLOCK_ALL");
+    unlock_all = online || value == NULL || strcmp(value, "0") != 0;
+}
+
 void recomp_save_unlock_all(void)
 {
+    if (!unlock_all) return;
     uint8_t *earned = recomp_memory(DOA3(0x00487806u, 0x0059fb16u, 0x005a0556u), 19u);
-    const uint8_t *character = recomp_memory(DOA3(0x00309cb8u, 0x002ff868u, 0x003001a8u), 25u);
-    const uint8_t *count = recomp_memory(DOA3(0x0036806cu, 0x0029c70cu, 0x0029d04cu), 25u);
+    const uint8_t *character = recomp_memory(DOA3(0x00309cb8u, 0x002ff868u, 0x00300268u), 25u);
+    const uint8_t *count = recomp_memory(DOA3(0x0036806cu, 0x0029c70cu, 0x0029d11cu), 25u);
     for (unsigned slot = 0u; slot < 25u; ++slot) {
         if (character[slot] < 19u && earned[character[slot]] < count[slot]) {
             earned[character[slot]] = count[slot];

@@ -3,13 +3,17 @@
 
 #include "runtime.h"
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 RecompFunction recomp_save_lookup_manual(uint32_t guest_address);
 
-/* DOA3: offers every costume tier and the extra characters; see save_adapter.c. */
+/* DOA3: offers every costume tier and the extra characters, unless
+   RECOMP_UNLOCK_ALL=0 and the boot is offline; see save_adapter.c. */
+void recomp_save_unlock_install(bool online);
 void recomp_save_unlock_all(void);
 
 /* DOA3: turns Analog Button on once the boot save load ends; see save_adapter.c. */

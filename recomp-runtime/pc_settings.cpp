@@ -10,6 +10,7 @@
 namespace {
 
 constexpr RecompPcChoice OffOn[] = {{"Off", "false", "0"}, {"On", "true", "1"}};
+constexpr RecompPcChoice Unlocks[] = {{"Everything", "true", "1"}, {"Earn", "false", "0"}};
 constexpr RecompPcChoice Heights[] = {{"480p", "480"}, {"720p", "720"}, {"1080p", "1080"}, {"1440p", "1440"}, {"4K", "2160"}};
 constexpr RecompPcChoice Samples[] = {{"Off", "1"}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}};
 constexpr RecompPcChoice Sharpness[] = {{"Off", "off", "0"}, {"Low", "low", "0.3"}, {"Medium", "medium", "0.6"}, {"High", "high", "1"}};
@@ -76,6 +77,8 @@ const RecompPcSetting recomp_pc_settings[] = {
         CHOICES(OffOn), 1, false, true, true, Apply::NextStart},
     {Page::Gameplay, "Start In Favorite", "Each fighter starts in her first favorite.", "swimsuit_start_favorite",
         "RECOMP_COSTUME_START_FAVORITE", CHOICES(OffOn), 0, false, true, true, Apply::NextStart},
+    {Page::Gameplay, "Unlocks", "Earn needs a new save, or all stays unlocked.", "unlockAll", "RECOMP_UNLOCK_ALL",
+        CHOICES(Unlocks), 0, false, false, true, Apply::NextStart},
     {Page::Gameplay, "Random CPU Costumes", "Story, Time Attack and Survival opponents.", "randomCpuCostumes",
         "RECOMP_CPU_RANDOM_COSTUME", CHOICES(OffOn), 0, false, false, true, Apply::CpuCostumes},
     {Page::Gameplay, "Random Stage First", "Stage Select opens on Random.", "randomStageDefault",
