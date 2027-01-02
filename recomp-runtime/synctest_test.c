@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+extern void recomp_rollback_ring_test_fail_alloc(size_t nth);
+
 static unsigned char world[64];
 static unsigned char extra[4];
 static int failures;
@@ -199,6 +201,15 @@ int main(void)
     swap_caller_stub = 0x28284Fu;
     check("ring keeps caller", !recomp_rollback_ring_load(1u) && world[0] == 1u);
     swap_caller_stub = 0u;
+    recomp_rollback_ring_end();
+
+    // A ring init that runs out of memory drops the prior ring cleanly and refuses saves/loads.
+    recomp_rollback_ring_test_fail_alloc(2u);
+    check("a ring without memory refuses", !recomp_rollback_ring_init(3u));
+    recomp_rollback_ring_test_fail_alloc(0u);
+    check("a refused ring forgets the last session", !recomp_rollback_ring_load(1u));
+    check("a refused ring refuses saves", !recomp_rollback_ring_save(11u));
+    check("a ring after a refused one", recomp_rollback_ring_init(3u) && recomp_rollback_ring_save(40u));
 
     if (failures != 0) return 1;
     puts("PASS SyncTest saves, replays and compares frame state");

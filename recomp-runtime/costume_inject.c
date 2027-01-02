@@ -105,7 +105,7 @@ typedef struct Asset {
     float head_up, head_forward;
     /* Suit mode: chest frame to head frame at the captured pose (see neck_follow); 0 unknown, 1 found, -1 none. */
     float chest_to_head[16]; int chest_to_head_state;
-    bool cloth_bound; /* bind_cloth has run */
+    bool cloth_bound, chest_matched; /* bind_cloth, match_chest_softness have run */
     /* DOAXBV's skirts (suit_skirt.h): each one's numbers and the vertices
        its grid points place (point, part, vertex, offset). */
     uint32_t serial, skirt_count;
@@ -271,6 +271,20 @@ static void doax_bank(const Asset *a, const float doa3[DOA3_BONES][16], float b[
             if (a->relative_parent[i] == parent) relative = (int)i; else extra = (int)i;
         }
         if (relative >= 0) {
+            if (extra < 0 && parent == 0u && (bone == 16u || bone == 20u)) {
+                /* Only DOA3's bones 0..14 reach this bank, so the clavicles
+                   (16, 20) would take the recipe's relative matrices, which
+                   capture arbitrary idle-frame tilts while part offsets are
+                   pure translations. Keep each aligned to the chest so
+                   shoulders do not drop or yaw and the seams stay closed. */
+                const float *t = a->relative[relative] + 12, *pm = b[parent];
+                for (unsigned r = 0; r < 3; ++r)
+                    memcpy(b[bone] + r * 4, pm + r * 4, 3 * sizeof(float));
+                for (unsigned c = 0; c < 3; ++c)
+                    b[bone][12+c] = t[0]*pm[c] + t[1]*pm[4+c] + t[2]*pm[8+c] + pm[12+c];
+                b[bone][15] = 1.0f;
+                continue;
+            }
             multiply(a->relative[relative], b[parent], b[bone]);
             /* A second relative (the neck to the head): DOA3 has no neck, so
                carry it halfway between the chest and the head it joins. */
@@ -1633,6 +1647,82 @@ static bool hand_part(const Part *p)
     return p->world_count == 1u && !(p->flags & 16u) && (p->bones[0] == 5u || p->bones[0] == 11u);
 }
 
+/* The bind that puts a chest-physics part's vertices in the chest bone's space,
+   or NULL for any other part. */
+static const float *soft_chest_bind(const Part *p)
+{
+    if (!p->soft || !p->mask || p->soft_params[0] < 100.0f) return NULL;
+    for (uint32_t k = 0; k < p->world_count; ++k) if (p->bones[k] == 0u) return p->offsets[k];
+    return NULL;
+}
+
+static void rest_position(const Part *p, const float bind[16], uint32_t v, float out[3])
+{
+    float pos[3];
+    memcpy(pos, p->vertices + (size_t)v * p->stride, 12);
+    for (unsigned c = 0; c < 3; ++c)
+        out[c] = pos[0] * bind[c] + pos[1] * bind[4 + c] + pos[2] * bind[8 + c] + bind[12 + c];
+}
+
+/* The recipes' softness masks were captured per part, so skin can swing further
+   than the fabric over it and show through. Fabric within 1 cm of skin that
+   shares the same chest spring gain and limit takes the skin's softness, fading
+   back to its own at 2 cm. */
+static void match_chest_softness(Asset *a)
+{
+    enum { NEAREST = 6 };
+    size_t count = 0;
+    for (uint32_t i = 0; i < a->part_count; ++i)
+        if (!(a->parts[i].flags & 16u) && soft_chest_bind(&a->parts[i])) count += a->parts[i].vertex_count;
+    float (*flesh)[6] = count ? malloc(count * sizeof *flesh) : NULL;
+    a->chest_matched = flesh || !count; /* out of memory: try again next pose */
+    if (!flesh) return;
+    count = 0;
+    for (uint32_t i = 0; i < a->part_count; ++i) {
+        const Part *p = &a->parts[i];
+        const float *bind = soft_chest_bind(p);
+        if ((p->flags & 16u) || !bind) continue;
+        for (uint32_t v = 0; v < p->vertex_count; ++v, ++count) {
+            rest_position(p, bind, v, flesh[count]);
+            flesh[count][3] = p->mask[v];
+            flesh[count][4] = p->soft_params[2];
+            flesh[count][5] = p->soft_params[3];
+        }
+    }
+    for (uint32_t i = 0; i < a->part_count; ++i) {
+        Part *p = &a->parts[i];
+        const float *bind = soft_chest_bind(p);
+        if (!(p->flags & 16u) || !bind) continue;
+        for (uint32_t v = 0; v < p->vertex_count; ++v) {
+            float at[3], best[NEAREST], soft[NEAREST] = {0};
+            rest_position(p, bind, v, at);
+            for (unsigned k = 0; k < NEAREST; ++k) best[k] = INFINITY;
+            for (size_t s = 0; s < count; ++s) {
+                if (fabsf(flesh[s][4] - p->soft_params[2]) > 1e-5f ||
+                    fabsf(flesh[s][5] - p->soft_params[3]) > 1e-5f) continue;
+                const float x = flesh[s][0] - at[0], y = flesh[s][1] - at[1], z = flesh[s][2] - at[2];
+                const float d = x * x + y * y + z * z;
+                if (d >= best[NEAREST - 1]) continue;
+                unsigned k = NEAREST - 1;
+                for (; k > 0 && d < best[k - 1]; --k) { best[k] = best[k - 1]; soft[k] = soft[k - 1]; }
+                best[k] = d;
+                soft[k] = flesh[s][3];
+            }
+            if (!(best[0] < INFINITY)) continue;
+            const float share = clamp01((0.02f - sqrtf(best[0])) / 0.01f);
+            if (share == 0.0f) continue;
+            float sum = 0.0f, total = 0.0f;
+            for (unsigned k = 0; k < NEAREST && best[k] < INFINITY; ++k) {
+                const float w = 1.0f / (best[k] + 1e-8f);
+                sum += w * soft[k];
+                total += w;
+            }
+            p->mask[v] += share * (sum / total - p->mask[v]);
+        }
+    }
+    free(flesh);
+}
+
 /* One damped spring per soft part, in its bone's frame, pushed opposite to
    the bone's acceleration (inertia). Two substeps per present at 60 Hz. */
 static void step_soft(unsigned f, Asset *a, float bank[DOAX_BONES][16], uint32_t present)
@@ -2496,6 +2586,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
             doax_bank(inject.fighter_asset[f], bones, bank);
             if (inject.keep_head) attach_head(inject.fighter_asset[f], bones, bank);
             for (unsigned h = 0; h < 2u; ++h) recomp_suit_hand_shift(bones[h ? 11u : 5u], bank[h ? 11u : 5u], inject.hand_shift[f][h]);
+            if (!inject.fighter_asset[f]->chest_matched) match_chest_softness(inject.fighter_asset[f]);
             step_soft(f, inject.fighter_asset[f], bank, present);
             submit_fighter(f, inject.fighter_asset[f], template_material, pass_lights, bank, view, projection, template_draw);
         }

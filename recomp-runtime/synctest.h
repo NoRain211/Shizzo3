@@ -76,6 +76,9 @@ bool recomp_rollback_ring_hash(const RecompRamRange *ignored, size_t count, uint
 /* The ring's guest RAM saves, whose page hashes and shadow the last hash
    left current, for desync dumps (netplay_desync_dump.h). */
 const RecompGuestSnapshots *recomp_rollback_ring_ram(void);
+/* Pauses the ring's active RAM write tracking at session end while keeping
+   its buffers allocated for a rematch. */
+void recomp_rollback_ring_end(void);
 /* Zeroes the guest RAM ranges SyncTest ignores (host-scheduled state). */
 void recomp_synctest_mask_ignored(uint8_t *ram, size_t size);
 /* Those ranges, sorted, or SIZE_MAX when they do not all fit in capacity. */

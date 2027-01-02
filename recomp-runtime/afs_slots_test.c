@@ -2,11 +2,30 @@
 /* A synthetic nameless AFS written at run time: the overlay's layout, its
    rewritten table, assignments taking effect at a track's start, online
    (disabled) reads, the entry-start callback, and the D:/Z: open guard. */
+#if !defined(_WIN32)
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#elif defined(__APPLE__)
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#endif
+#endif
 #include "afs_slots.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifndef MAP_ANON
+#define MAP_ANON MAP_ANONYMOUS
+#endif
+#endif
 
 static unsigned failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "afs_slots:%d: %s\n", __LINE__, #c); ++failures; } } while (0)
@@ -187,6 +206,74 @@ static void test_guard(uint64_t size)
     recomp_afs_slots_enable(true);
 }
 
+#if !defined(_WIN32)
+static uint8_t *protected_base;
+static size_t protected_size;
+static size_t protected_page;
+
+static void unprotect_on_write(int sig, siginfo_t *info, void *ucontext)
+{
+    (void)sig;
+    (void)ucontext;
+    const uintptr_t addr = (uintptr_t)info->si_addr;
+    const uintptr_t base = (uintptr_t)protected_base;
+    if (protected_base != NULL && addr >= base && addr - base < protected_size) {
+        const uintptr_t page = base + ((addr - base) / protected_page) * protected_page;
+        if (mprotect((void *)page, protected_page, PROT_READ | PROT_WRITE) == 0) return;
+    }
+    _exit(128 + sig);
+}
+
+/* Large overlay reads into PROT_READ guest RAM must bounce through a host
+   buffer so pages fault in user space rather than failing fread with EFAULT. */
+static void test_protected_read(void)
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const size_t span_size = 32768u;
+    const size_t map_size = ((span_size + page - 1u) / page) * page;
+    uint8_t *expected = malloc(span_size);
+    uint8_t *buf = mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    CHECK(expected != NULL && buf != MAP_FAILED);
+    if (expected == NULL || buf == MAP_FAILED) {
+        free(expected);
+        if (buf != MAP_FAILED) munmap(buf, map_size);
+        return;
+    }
+    for (size_t i = 0u; i < span_size; ++i) expected[i] = (uint8_t)((i * 29u) ^ 0xa5u);
+    write_file(TRACK, expected, span_size);
+
+    recomp_afs_slots_reserve((uint32_t)span_size);
+    CHECK(recomp_afs_slots_install(ARCHIVE));
+    CHECK(recomp_afs_slots_assign(0u, TRACK, 0u, 0u));
+
+    protected_base = buf;
+    protected_size = map_size;
+    protected_page = page;
+    struct sigaction sa = {0}, old_segv = {0};
+    sa.sa_sigaction = unprotect_on_write;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    CHECK(sigaction(SIGSEGV, &sa, &old_segv) == 0);
+#ifdef __APPLE__
+    struct sigaction old_bus = {0};
+    CHECK(sigaction(SIGBUS, &sa, &old_bus) == 0);
+#endif
+    CHECK(mprotect(buf, map_size, PROT_READ) == 0);
+    uint32_t got = 0u;
+    CHECK(recomp_afs_slots_read(SECTOR, buf, (uint32_t)span_size, &got) &&
+          got == (uint32_t)span_size && memcmp(buf, expected, span_size) == 0);
+    (void)sigaction(SIGSEGV, &old_segv, NULL);
+#ifdef __APPLE__
+    (void)sigaction(SIGBUS, &old_bus, NULL);
+#endif
+    protected_base = NULL;
+    recomp_afs_slots_shutdown();
+    munmap(buf, map_size);
+    free(expected);
+    remove(TRACK);
+}
+#endif
+
 int main(void)
 {
     uint32_t got = 0u;
@@ -212,6 +299,9 @@ int main(void)
     test_guard(size);
 
     recomp_afs_slots_shutdown();
+#if !defined(_WIN32)
+    test_protected_read();
+#endif
     CHECK(recomp_afs_slots_count() == 0u && !recomp_afs_slots_read(0u, &byte, 1u, &got));
     /* Without a reservation the slots fit the largest entry. */
     CHECK(recomp_afs_slots_install(ARCHIVE) && recomp_afs_slots_slot_size() == 3u * SECTOR);

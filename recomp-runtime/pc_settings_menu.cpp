@@ -69,6 +69,7 @@ struct {
     void (*samplePads)() = nullptr;
     bool open = false, froze = false, sampled = false;
     bool options = false;        // opened from Options
+    bool paused = false;         // opened from a menu over a fight that already waits
     unsigned sinceNative = 0u;   // presents since the game's own drawing last held the page
     std::uint32_t sound = 0u;    // for the next native frame, which runs in the game
     bool usable = true; // launcher.json could be read
@@ -99,13 +100,44 @@ std::uint16_t hostKeys()
     return keys;
 }
 
-std::vector<int> rowsOf(int page)
+struct Row {
+    int setting = -1; // index into recomp_pc_settings[], or -1 for Port 1-4
+    int port = -1;    // 0..3 for Port 1-4, or -1 for a setting
+};
+
+bool portsEditable()
 {
-    std::vector<int> rows;
+    return recomp_pc_ports_editable(menu.mode == RECOMP_PC_SETTINGS_ONLINE, menu.options, menu.paused, menu.froze);
+}
+
+int settingIndex(RecompPcApply applyKind)
+{
+    for (std::size_t i = 0u; i < recomp_pc_setting_count; ++i)
+        if (recomp_pc_settings[i].apply == applyKind) return static_cast<int>(i);
+    return -1;
+}
+
+std::string portValue(int port)
+{
+    char name[RECOMP_CONTROLLER_NAME_MAX + 1] = {};
+    const std::uint32_t p = static_cast<std::uint32_t>(port);
+    if (recomp_input_host_pad_name(p, name) && name[0] != '\0') return name;
+    if (recomp_input_host_pad_connected(p)) return "Controller";
+    if (recomp_input_host_keyboard_port() == p) return "Keyboard";
+    return "None";
+}
+
+std::vector<Row> rowsOf(int page)
+{
+    std::vector<Row> rows;
+    if (page == static_cast<int>(RecompPcPage::Controllers)) {
+        for (int port = 0; port < static_cast<int>(RECOMP_INPUT_PORT_COUNT); ++port)
+            rows.push_back(Row{-1, port});
+    }
     for (std::size_t i = 0u; i < recomp_pc_setting_count; ++i)
         if (recomp_pc_settings[i].page == static_cast<RecompPcPage>(page) &&
             !(menu.mode == RECOMP_PC_SETTINGS_ONLINE && recomp_pc_settings[i].offline))
-            rows.push_back(static_cast<int>(i));
+            rows.push_back(Row{static_cast<int>(i), -1});
     return rows;
 }
 
@@ -166,6 +198,12 @@ bool apply(const RecompPcSetting &setting, int choice)
     case RecompPcApply::KeyboardPort:
         recomp_input_host_set_keyboard_port(static_cast<std::uint32_t>(choice));
         return true;
+    case RecompPcApply::Socd:
+        recomp_input_host_set_socd(static_cast<unsigned>(choice));
+        return true;
+    case RecompPcApply::StickDeadzone:
+        recomp_input_host_set_stick_deadzone(static_cast<unsigned>(std::strtoul(env, nullptr, 10)));
+        return true;
     case RecompPcApply::FreeCamera:
         recomp_free_camera_install(false);
         if (menu.froze) takeFrozenFrames();
@@ -190,8 +228,22 @@ void holdNative()
     if (menu.open && menu.mode == RECOMP_PC_SETTINGS_OFFLINE) recomp_hud_text_add_draw(drawNative);
 }
 
-void change(int index, int step)
+void change(const Row &row, int step)
 {
+    if (row.port >= 0) {
+        if (!portsEditable()) return;
+        const std::uint32_t kbPort = recomp_input_host_step_port(static_cast<std::uint32_t>(row.port), step > 0);
+        const int kb = settingIndex(RecompPcApply::KeyboardPort);
+        if (kb >= 0 && kbPort < static_cast<std::uint32_t>(recomp_pc_settings[kb].count)) {
+            menu.values[kb].choice = static_cast<int>(kbPort);
+            menu.running[kb] = static_cast<int>(kbPort);
+            const char *env = recomp_pc_settings[kb].choices[kbPort].env;
+            if (env != nullptr) recomp_pc_settings_set_env(recomp_pc_settings[kb].env, env);
+        }
+        menu.sound = MoveSound;
+        return;
+    }
+    const int index = row.setting;
     const RecompPcSetting &setting = recomp_pc_settings[index];
     int &choice = menu.values[index].choice;
     choice = choice < 0 ? (step > 0 ? 0 : setting.count - 1) : (choice + step + setting.count) % setting.count;
@@ -230,11 +282,14 @@ void openPage(bool options, bool paused)
     menu.message = menu.usable ? "" : "PRIVATE/LAUNCHER.JSON IS NOT VALID. NOTHING IS SAVED.";
     menu.open = true;
     menu.options = options;
+    menu.paused = paused;
     menu.sinceNative = 0u;
     menu.sound = 0u;
     menu.input.open(hostKeys());
     menu.mouseX = menu.mouseY = -1.0f;
-    if (rowsOf(menu.page).empty()) menu.page = 0;
+    const std::vector<int> pages = shownPages();
+    if (!pages.empty() && std::find(pages.begin(), pages.end(), menu.page) == pages.end())
+        menu.page = pages.front();
     menu.row = -1;
     holdNative();
     menu.froze = menu.mode == RECOMP_PC_SETTINGS_OFFLINE && !options && !paused && recomp_game_fight_shown() &&
@@ -299,7 +354,8 @@ void mouse()
     if (moved) { menu.mouseX = std::max(x, 0.0f); menu.mouseY = y; }
     if (first || !(moved || click)) return;
     const Layout &at = layout();
-    const std::vector<int> rows = rowsOf(menu.page), pages = shownPages();
+    const std::vector<Row> rows = rowsOf(menu.page);
+    const std::vector<int> pages = shownPages();
     const int line = static_cast<int>(std::floor((y - static_cast<float>(at.top)) / static_cast<float>(at.step)));
     if (x >= at.labelX && x < at.valueX + at.valueWidth && line >= 0 && line < static_cast<int>(rows.size())) {
         menu.row = line;
@@ -328,7 +384,7 @@ void update()
     }
     if (keys & Key::Previous) showPage(-1);
     if (keys & Key::Next) showPage(1);
-    const std::vector<int> rows = rowsOf(menu.page);
+    const std::vector<Row> rows = rowsOf(menu.page);
     if (menu.row < 0) { // in the categories
         if (keys & (Key::Up | Key::Down)) showPage((keys & Key::Up) ? -1 : 1);
         else if (keys & (Key::Right | Key::Confirm)) {
@@ -377,9 +433,11 @@ void text(int x, int y, RecompHudTextAlign align, float scale, std::uint32_t col
 void draw()
 {
     const Layout &at = layout();
-    const std::vector<int> pages = shownPages(), rows = rowsOf(menu.page);
+    const std::vector<int> pages = shownPages();
+    const std::vector<Row> rows = rowsOf(menu.page);
     const int middle = at.height / 2 + 2; // the lettering's own rows sit high
     const bool inList = menu.row < 0;
+    const bool editablePorts = portsEditable();
     if (!menu.options) text(360, 63, RECOMP_HUD_TEXT_CENTRE, 1.3f, White, "PC SETTINGS");
     for (std::size_t i = 0u; i < pages.size(); ++i) {
         const int y = at.top + at.step * static_cast<int>(i);
@@ -389,25 +447,45 @@ void draw()
             PageNames[pages[i]]);
     }
     for (std::size_t i = 0u; i < rows.size(); ++i) {
-        const RecompPcSetting &setting = recomp_pc_settings[rows[i]];
-        const RecompPcValue &value = menu.values[rows[i]];
+        const Row &row = rows[i];
         const bool current = static_cast<int>(i) == menu.row;
         const int y = at.top + at.step * static_cast<int>(i);
-        const std::string name = value.choice >= 0 ? setting.choices[value.choice].name : value.other.substr(0u, 14u);
         plate(at.labelX, y, at.labelWidth, current);
         plate(at.valueX, y, at.valueWidth, current);
+        if (row.port >= 0) {
+            const std::string label = "Port " + std::to_string(row.port + 1);
+            const std::string name = portValue(row.port);
+            text(at.labelX + at.labelWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, current ? White : Gray,
+                label.c_str());
+            text(at.valueX + at.valueWidth / 2, y + middle, RECOMP_HUD_TEXT_CENTRE, 0.85f,
+                current ? White : Gray, name.c_str());
+            if (current && editablePorts) {
+                text(at.valueX + 8, y + middle, RECOMP_HUD_TEXT_LEFT, 0.85f, White, "<");
+                text(at.valueX + at.valueWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, White, ">");
+            }
+            continue;
+        }
+        const RecompPcSetting &setting = recomp_pc_settings[row.setting];
+        const RecompPcValue &value = menu.values[row.setting];
+        const std::string name = value.choice >= 0 ? setting.choices[value.choice].name : value.other.substr(0u, 14u);
         text(at.labelX + at.labelWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, current ? White : Gray, setting.label);
         text(at.valueX + at.valueWidth / 2, y + middle, RECOMP_HUD_TEXT_CENTRE, 0.85f,
-            waits(rows[i]) ? Yellow : current ? White : Gray, name.c_str());
+            waits(row.setting) ? Yellow : current ? White : Gray, name.c_str());
         if (current) {
             text(at.valueX + 8, y + middle, RECOMP_HUD_TEXT_LEFT, 0.85f, White, "<");
             text(at.valueX + at.valueWidth - 8, y + middle, RECOMP_HUD_TEXT_RIGHT, 0.85f, White, ">");
         }
     }
 
-    const RecompPcSetting *const setting = inList ? nullptr : &recomp_pc_settings[rows[menu.row]];
-    text(InfoX, InfoY, RECOMP_HUD_TEXT_LEFT, 0.9f, White, setting != nullptr ? setting->info : PageInfo[menu.page]);
-    const bool later = setting != nullptr && (waits(rows[menu.row]) || setting->apply == RecompPcApply::NextStart);
+    const Row *const activeRow = inList ? nullptr : &rows[menu.row];
+    const bool isPort = activeRow != nullptr && activeRow->port >= 0;
+    const RecompPcSetting *const setting = activeRow == nullptr || isPort ? nullptr : &recomp_pc_settings[activeRow->setting];
+    const char *const info = isPort
+        ? (editablePorts ? "Left/Right swaps the device on this port."
+                         : "Read-only here. Change in Options PC SETTINGS.")
+        : setting != nullptr ? setting->info : PageInfo[menu.page];
+    text(InfoX, InfoY, RECOMP_HUD_TEXT_LEFT, 0.9f, White, info);
+    const bool later = setting != nullptr && (waits(activeRow->setting) || setting->apply == RecompPcApply::NextStart);
     if (!menu.message.empty()) text(NoteX, NoteY, RECOMP_HUD_TEXT_LEFT, 0.8f, Yellow, menu.message.c_str());
     else if (later) text(NoteX, NoteY, RECOMP_HUD_TEXT_LEFT, 0.8f, Yellow, "Applies the next time the game starts");
     if (menu.options && native) return; // Options draws its own prompts

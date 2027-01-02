@@ -240,13 +240,18 @@ bool recomp_dispatch_frame_at(
    knowing how the guest call was intercepted. */
 void recomp_fpu_context_save(RecompFpuContext *context);
 void recomp_fpu_context_restore(const RecompFpuContext *context);
+/* Compares the x87 slots in use, which run from top to 7. Popped ones hold
+   leftovers that are no longer live.
+   shortcut: a full stack also has top 0; upgrade if a fiber ever switches or
+   a frame ever ends with eight values pushed. */
+bool recomp_fpu_stack_equal(const double left[8], const double right[8], uint32_t top);
 /* Whole guest CPU context for a frame snapshot. The pointer fields of
    RecompRuntime stay with the host. */
 size_t recomp_runtime_state_size(void);
 void recomp_runtime_state_save(void *state);
 void recomp_runtime_state_restore(const void *state);
-/* At a frame boundary only eax and esp are defined by the adapter; the other
-   registers and the FPU hold caller-saved scratch. */
+/* Compares the saved CPU, live x87, MMX, XMM, flag and dispatch state
+   bit-for-bit across SyncTest passes from a common baseline. */
 bool recomp_runtime_state_equal(const void *left, const void *right, size_t size);
 
 extern uint32_t recomp_last_dispatch_address;

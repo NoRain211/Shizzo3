@@ -663,8 +663,13 @@ static void copy_root(char *host_path, size_t host_path_size)
     strncpy(host_path, recomp_disc_root_path, host_path_size - 1u);
     host_path[host_path_size - 1u] = '\0';
     size_t len = strlen(host_path);
-    if (len > 1 && (host_path[len - 1] == '\\' || host_path[len - 1] == '/')) {
-        host_path[len - 1] = '\0';
+    const bool drive_root = len >= 3u &&
+        ((host_path[0] >= 'A' && host_path[0] <= 'Z') ||
+         (host_path[0] >= 'a' && host_path[0] <= 'z')) &&
+        host_path[1] == ':';
+    while (len > 1u && !(drive_root && len == 3u) &&
+           (host_path[len - 1u] == '\\' || host_path[len - 1u] == '/')) {
+        host_path[--len] = '\0';
     }
 }
 
@@ -1955,6 +1960,10 @@ static void bridge_nt_set_information_file(void)
 
         required_save_io = file_handles[i].save_write ||
             file_information_class == FILE_END_OF_FILE_INFORMATION;
+        if (file_information_class == FILE_END_OF_FILE_INFORMATION &&
+            is_profile_path(file_handles[i].host_path)) {
+            note_profile_mutation(); /* attempts count, even rejected or failed ones */
+        }
         if (required_save_io &&
             !save_write_allowed(&file_handles[i], current_save_owner())) {
             status = 0xc0000001u;

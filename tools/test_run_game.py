@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """private/keyboard.json becomes the runner's RECOMP_KEYMAP, and private/build.json
 picks which installed version plays."""
+import gzip
 import json
 import os
 import shutil
@@ -14,7 +15,8 @@ from unittest.mock import patch
 from build_game import MOVIE_STUB
 from package_test import build_launchers
 from run_game import (adx_encoder, chosen_version, installed_versions, keyboard_map, launcher_settings, main,
-                      rebuild_after_update, runner)
+                      rebuild_after_update, runner,
+                      suit_pack)
 
 
 class KeyboardMapTests(unittest.TestCase):
@@ -255,6 +257,47 @@ class InstalledVersionTests(unittest.TestCase):
     def test_nothing_built_plays_nothing(self):
         self.assertIsNone(chosen_version())
         self.assertIsNone(chosen_version("USA 3.0"))
+
+
+class SuitPackTests(unittest.TestCase):
+    def test_suit_pack_unpacks_once_and_again_when_the_archive_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "recipes").mkdir()
+            packed = root / "recipes" / "doaxbv-suits.pack.gz"
+            pack = root / "private" / "doaxbv-suits.pack"
+            with patch("run_game.ROOT", root):
+                packed.write_bytes(gzip.compress(b"one"))
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"one")
+                with patch("gzip.open") as unpack:
+                    self.assertEqual(suit_pack(), pack)
+                    unpack.assert_not_called()
+                # An update can arrive with any mtime, including identical or 1 s apart.
+                base_mtime = packed.stat().st_mtime
+                for text, age in ((b"two", 0), (b"three", 1), (b"four", -1), (b"five", -10)):
+                    packed.write_bytes(gzip.compress(text))
+                    os.utime(packed, (base_mtime + age,) * 2)
+                    self.assertEqual(suit_pack(), pack)
+                    self.assertEqual(pack.read_bytes(), text)
+                with patch("gzip.open") as unpack:
+                    self.assertEqual(suit_pack(), pack)
+                    unpack.assert_not_called()
+                # Multi-member gzip changes in an earlier member also invalidate the cache.
+                packed.write_bytes(gzip.compress(b"one") + gzip.compress(b"end"))
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"oneend")
+                packed.write_bytes(gzip.compress(b"two") + gzip.compress(b"end"))
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"twoend")
+                # A malformed stamp triggers a refresh, and is ignored when no archive exists.
+                stamp = pack.with_name(pack.name + ".stamp")
+                stamp.write_bytes(b"\xff\xfe")
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"twoend")
+                packed.unlink()
+                stamp.write_bytes(b"\xff\xfe")
+                self.assertEqual(suit_pack(), pack)
 
 
 class UpdateRebuildTests(unittest.TestCase):

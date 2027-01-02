@@ -1163,6 +1163,40 @@ int main(int argc, char **argv)
     passed &= run_usb0_ohci_initialization();
     passed &= recomp_kernel_allocation_test();
 
+    /* recomp_runtime_state_equal compares full CPU, XMM, MMX, x87, flags and dispatch state. */
+    {
+        const size_t state_size = recomp_runtime_state_size();
+        uint8_t *a = malloc(state_size);
+        uint8_t *b = malloc(state_size);
+        if (a == NULL || b == NULL) {
+            passed = 0;
+        } else {
+            memset(a, 0xaa, state_size);
+            memset(b, 0x55, state_size);
+            recomp_runtime_state_save(a);
+            recomp_runtime_state_save(b);
+            if (!recomp_runtime_state_equal(a, b, state_size)) passed = 0;
+            const uint32_t saved_ebx = recomp_runtime.registers.ebx;
+            recomp_runtime.registers.ebx ^= 1u;
+            recomp_runtime_state_save(b);
+            if (recomp_runtime_state_equal(a, b, state_size)) passed = 0;
+            recomp_runtime.registers.ebx = saved_ebx;
+            const uint32_t saved_xmm = recomp_runtime.xmm[3].u[2];
+            recomp_runtime.xmm[3].u[2] ^= 1u;
+            recomp_runtime_state_save(b);
+            if (recomp_runtime_state_equal(a, b, state_size)) passed = 0;
+            recomp_runtime.xmm[3].u[2] = saved_xmm;
+            const uint32_t saved_flags = recomp_runtime.arithmetic_flags;
+            recomp_runtime.arithmetic_flags ^= 1u;
+            recomp_runtime_state_save(b);
+            if (recomp_runtime_state_equal(a, b, state_size)) passed = 0;
+            recomp_runtime.arithmetic_flags = saved_flags;
+            recomp_runtime_state_restore(a);
+        }
+        free(a);
+        free(b);
+    }
+
     if (!passed) {
         return EXIT_FAILURE;
     }

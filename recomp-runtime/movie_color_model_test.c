@@ -10,8 +10,73 @@
     } \
 } while (0)
 
+enum { WIDE = 512, TALL = 128 };
+
+/* Scalar reference for Sofdec's MMX table conversion. */
+static void reference(const RecompMoviePlane planes[3], uint32_t width, uint32_t height,
+    const int16_t *table, uint8_t *out, size_t pitch)
+{
+    for (uint32_t y = 0u; y < height; ++y) {
+        for (uint32_t x = 0u; x < width; ++x) {
+            const int luma = planes[0].data[y * planes[0].stride_bytes + x];
+            const int u = planes[1].data[y / 2u * planes[1].stride_bytes + x / 2u];
+            const int v = planes[2].data[y / 2u * planes[2].stride_bytes + x / 2u];
+            for (unsigned channel = 0u; channel < 4u; ++channel) {
+                const uint16_t word = (uint16_t)((int32_t)table[luma * 4 + (int)channel] +
+                    table[1024 + u * 4 + (int)channel] + table[2048 + v * 4 + (int)channel]);
+                const int32_t sum = word < 32768u ? (int32_t)word : (int32_t)word - 65536;
+                out[y * pitch + x * 4u + channel] = sum <= 0 ? 0u :
+                    sum >= 255 * 64 ? 255u : (uint8_t)(sum / 64);
+            }
+        }
+    }
+}
+
+/* Verify the SIMD and scalar-tail paths against the reference across full
+   16-bit wraparound tables, odd widths, unaligned offsets, and padded pitches. */
+static int test_bit_exact(void)
+{
+    static uint8_t y[WIDE * TALL], u[WIDE / 2 * TALL / 2], v[WIDE / 2 * TALL / 2];
+    static uint8_t want[WIDE * TALL * 4], got[WIDE * TALL * 4];
+    static int16_t noise[RECOMP_MOVIE_COLOR_TABLE_ENTRIES];
+    uint32_t seed = 1u;
+#define RANDOM() ((seed = seed * 1664525u + 1013904223u) >> 16)
+    for (unsigned i = 0u; i < sizeof y; ++i) y[i] = (uint8_t)RANDOM();
+    for (unsigned i = 0u; i < sizeof u; ++i) { u[i] = (uint8_t)RANDOM(); v[i] = (uint8_t)RANDOM(); }
+    /* Full-range entries wrap the 16-bit sum both ways. */
+    for (unsigned i = 0u; i < RECOMP_MOVIE_COLOR_TABLE_ENTRIES; ++i) noise[i] = (int16_t)RANDOM();
+#undef RANDOM
+
+    const RecompMoviePlane full[3] = {
+        {y, sizeof y, WIDE}, {u, sizeof u, WIDE / 2}, {v, sizeof v, WIDE / 2}};
+    reference(full, WIDE, TALL, noise, want, WIDE * 4u);
+    CHECK(recomp_movie_color_convert(full, WIDE, TALL, noise,
+        RECOMP_MOVIE_COLOR_TABLE_ENTRIES, got, sizeof got, WIDE * 4u));
+    CHECK(memcmp(want, got, sizeof want) == 0);
+
+    for (uint32_t width = 1u; width <= 67u; ++width) {
+        for (uint32_t height = 1u; height <= 3u; ++height) {
+            /* Each plane ends at its last byte, and the pitch leaves padding. */
+            const uint32_t chroma = (width + 1u) / 2u, rows = (height + 1u) / 2u;
+            const size_t pitch = width * 4u + 5u, bytes = pitch * (height - 1u) + width * 4u;
+            const RecompMoviePlane small[3] = {
+                {y + 1, (width + 3u) * (height - 1u) + width, width + 3u},
+                {u + 3, (chroma + 1u) * (rows - 1u) + chroma, chroma + 1u},
+                {v + 5, (chroma + 2u) * (rows - 1u) + chroma, chroma + 2u}};
+            memset(want, 0xa5, bytes + 1u);
+            memset(got, 0xa5, bytes + 1u);
+            reference(small, width, height, noise, want, pitch);
+            CHECK(recomp_movie_color_convert(small, width, height, noise,
+                RECOMP_MOVIE_COLOR_TABLE_ENTRIES, got, bytes, pitch));
+            CHECK(memcmp(want, got, bytes + 1u) == 0);
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (test_bit_exact() != 0) return 1;
     int16_t table[RECOMP_MOVIE_COLOR_TABLE_ENTRIES] = {0};
     const uint8_t y[] = {0, 1, 2, 238, 238, 3, 4, 5, 238, 238, 6, 7, 8};
     const uint8_t u[] = {10, 20, 238, 30, 40};

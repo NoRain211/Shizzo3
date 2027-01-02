@@ -140,29 +140,57 @@ def doaxbv_disc():
     return None
 
 
+def _suit_pack_fingerprint(packed):
+    """SHA-256 digest of the compressed archive, shared across launchers."""
+    import hashlib
+    digest = hashlib.sha256()
+    with packed.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def suit_pack():
     """The suit recipes ship as recipes/doaxbv-suits.pack.gz (a copy in
     private/ is used only when that is missing); the runtime reads them
-    unpacked, so unpack once into private/."""
+    unpacked, so unpack once into private/. A sidecar SHA-256 fingerprint
+    invalidates the cache on any replacement pack regardless of mtime."""
     pack = ROOT / "private" / "doaxbv-suits.pack"
+    stamp_file = pack.with_name(pack.name + ".stamp")
     packed = next((p for p in (ROOT / "recipes" / "doaxbv-suits.pack.gz",
                                ROOT / "private" / "doaxbv-suits.pack.gz") if p.is_file()),
                   ROOT / "recipes" / "doaxbv-suits.pack.gz")
-    if packed.is_file() and (not pack.is_file() or pack.stat().st_mtime < packed.stat().st_mtime):
+    fingerprint = _suit_pack_fingerprint(packed) if packed.is_file() else None
+    cached = None
+    if fingerprint is not None:
+        try:
+            cached = stamp_file.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            pass
+    if fingerprint is not None and (not pack.is_file() or cached != fingerprint):
         import gzip
         pack.parent.mkdir(parents=True, exist_ok=True)
         staging = pack.with_name(pack.name + ".tmp")
         with gzip.open(packed, "rb") as source, staging.open("wb") as target:
             shutil.copyfileobj(source, target)
         staging.replace(pack)
+        try:
+            stamp_tmp = stamp_file.with_name(stamp_file.name + ".tmp")
+            stamp_tmp.write_text(fingerprint, encoding="ascii")
+            stamp_tmp.replace(stamp_file)
+        except OSError:
+            pass
     return pack if pack.is_file() else None
 
 
 def swimsuit_env():
     """Variables for the swimsuit switch: every DOA3 woman can wear her DOAXBV
     swimsuits, built from the player's own DOAXBV disc (see README)."""
-    disc, pack = doaxbv_disc(), suit_pack()
-    if disc is None or pack is None:
+    disc = doaxbv_disc()
+    if disc is None:
+        return {}
+    pack = suit_pack()
+    if pack is None:
         return {}
     env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
     try:

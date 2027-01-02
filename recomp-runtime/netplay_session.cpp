@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netplay_session.h"
 
+#include "combo_hud.h"
 #include "d3d_frame_adapter.h"
 #include "d3d_vblank.h"
 #include "fiber_adapter.h"
@@ -140,6 +141,15 @@ static RecompInputGamepad generatedPad(std::uint32_t frame)
     return pad;
 }
 
+/* One player is here: without a pad on the local port, the keyboard plays
+   without pulling in another controller that may share the keyboard's port. */
+static bool sampleLocalKeyboardFallback(std::uint32_t port, RecompInputGamepad *pad)
+{
+    const std::uint32_t keyboard = recomp_input_host_keyboard_port();
+    if (keyboard == port || recomp_input_host_pad_connected(port)) return false;
+    return recomp_input_host_sample_keyboard(port, pad);
+}
+
 static RecompInputGamepad localPad(std::uint32_t frame)
 {
     RecompInputGamepad pad{};
@@ -154,6 +164,7 @@ static RecompInputGamepad localPad(std::uint32_t frame)
         return pad;
     }
     (void)recomp_input_host_sample(0u, &pad);
+    (void)sampleLocalKeyboardFallback(0u, &pad);
     recomp_pc_settings_menu_filter(0u, &pad); // the peer sees an idle pad while the page is open
     return pad;
 }
@@ -419,6 +430,7 @@ static void finishRollback()
         "(%u frames run again in %.0f ms, %u waited, %u saves in %.0f ms) in %.1f s\n",
         rollback.session.frame, rollback.rollbacks, rollback.loadMs, rollback.replayed, rollback.rerunTotalMs,
         rollback.waited, rollback.saves, rollback.saveMs, seconds);
+    recomp_rollback_ring_end();
     writeDump();
     if (rollback.mode == RollbackMode::Udp) {
         // shortcut: the peer may still need our acknowledgement; repeat it briefly instead of a close handshake.
@@ -528,6 +540,8 @@ static void confirmSaveFrame()
         recomp_netplay_receive(&rollback.net, &s);
         repeatPads(sent);
         stalled(began);
+        // Already proven wrong: a peer that finished sends no more pads to wait for.
+        if (s.rewind_to <= running) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     resumed(began);
@@ -670,8 +684,8 @@ static void drawFightNames()
 static void drawSessionOverlay(const RecompD3dPresenterTarget *target)
 {
     const bool names = !rollback.fightNames[0].empty() && recomp_game_fight_shown();
-    // Full: the meter samples the session every shown frame, on or off, and submits the panel with its own draw.
-    if (rollback.networkDisplay >= 2) recomp_netplay_stats_overlay(target);
+    // Sample every shown frame so the meter stays fresh and the disconnect notice shows even with stats off.
+    recomp_netplay_stats_overlay(target);
     if (names) drawFightNames();
     if (rollback.networkDisplay != 1) {
         if (names) recomp_overlay_submit(target, recomp_overlay_display_aspect());
@@ -705,6 +719,10 @@ bool recomp_netplay_session_stats(RecompNetplayStatsSample *sample)
     sample->jitter_ms = rollback.net.rtt_known ? rollback.net.rtt_jitter_ms : 0u;
     sample->delay = rollback.delay;
     sample->relay = rollback.net.match.relay;
+    if (rollback.mode == RollbackMode::Udp) {
+        sample->pad_connected = recomp_input_host_pad_connected(0u);
+        sample->pad_in_use = recomp_input_host_pad_in_use(0u);
+    }
     return sample->active;
 }
 
@@ -726,6 +744,9 @@ static void onRollbackFrame(std::uint32_t swap)
         std::fprintf(stderr, "recomp rollback: session starts at swap %u as player %u\n",
             swap, rollback.player);
         if (rollback.lobby && rollback.mode == RollbackMode::Udp) startReplay(swap);
+    } else if (rollback.hidden || rollback.landOnVersus) {
+        // Hidden/unseen presents skipped overlay hooks; still advance combo HUD state.
+        recomp_combo_hud_step();
     }
     recordReplay();
     bool saved = true;
@@ -1056,6 +1077,7 @@ static void startRoomSession()
 static void endSession(const char *reason)
 {
     closeReplay();
+    recomp_rollback_ring_end();
     if (!rollback.fromRoom) recomp_stop(4, "%s", reason);
     std::fprintf(stderr, "recomp netplay: session ended (%s); back to the room\n", reason);
     sayGoodbye();
@@ -1106,7 +1128,7 @@ void recomp_netplay_session_install(bool synctest)
     if (enabled && rollback.mode != RollbackMode::Replay) {
         rollback.networkDisplay = recomp_netplay_menu_display(storage);
         recomp_netplay_stats_set_enabled(rollback.networkDisplay >= 2);
-        if (rollback.lobby || rollback.networkDisplay >= 2)
+        if (rollback.lobby || rollback.mode == RollbackMode::Udp || rollback.networkDisplay >= 2)
             recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_NETPLAY] = drawSessionOverlay;
     } else if (!enabled && !synctest) {
         // DOA3 has no profile names; NETPLAY SETTINGS' NAME names the player.

@@ -373,6 +373,45 @@ class CliTests(ImporterTest):
         with mock.patch.object(ic, "chosen_version", return_value={"version": "DOA3++ 1.49"}):
             self.assertEqual(ic.target_version(None)["title"], "54430000")
 
+    def test_xor_stream_matches_reference_cipher_with_and_without_numpy(self):
+        import doa2u_format as fmt
+
+        def reference_xor(buf, start, length, seed):
+            out = bytearray(buf)
+            mt = [seed & 0xFFFFFFFF]
+            for i in range(1, 624):
+                prev = mt[-1]
+                mt.append((1812433253 * (prev ^ (prev >> 30)) + i) & 0xFFFFFFFF)
+            idx = 624
+            for offset in range(start, min(len(out) - 3, start + (length & ~3)), 4):
+                if idx == 624:
+                    for k in range(624):
+                        y = (mt[k] & 0x80000000) | (mt[(k + 1) % 624] & 0x7FFFFFFF)
+                        mt[k] = mt[(k + 397) % 624] ^ (y >> 1) ^ (0x9908B0DF if y & 1 else 0)
+                    idx = 0
+                v = mt[idx]
+                idx += 1
+                v ^= v >> 11
+                v ^= (v << 7) & 0x9D2C5680
+                v ^= (v << 15) & 0xEFC60000
+                v ^= v >> 18
+                word = int.from_bytes(out[offset:offset + 4], "little")
+                out[offset:offset + 4] = (word ^ ((v + 0x31415926) & 0xFFFFFFFF)).to_bytes(4, "little")
+            return out
+
+        backends = [None] if fmt.np is None else [fmt.np, None]
+        for seed in (0, 1, 0x12345678, 0xFFFFFFFF):
+            for start, length, total in ((12, 0, 16), (12, 3, 20), (12, 4, 16), (12, 4, 15),
+                                         (12, 2500, 2515), (20, 5003, 5030)):
+                plain = bytes(i * 7 & 0xFF for i in range(total))
+                expected = reference_xor(plain, start, length, seed)
+                for backend in backends:
+                    with self.subTest(seed=seed, start=start, length=length, total=total, numpy=backend is not None), \
+                            mock.patch.object(fmt, "np", backend):
+                        buf = bytearray(plain)
+                        fmt._xor_stream(buf, start, length, seed)
+                        self.assertEqual(buf, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

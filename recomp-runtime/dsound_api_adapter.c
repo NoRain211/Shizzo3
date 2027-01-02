@@ -111,6 +111,9 @@ typedef struct Buffer {
     /* When the span the game last filled finishes playing. Lock times it and
        Unlock, or the next Lock, commits it (retail's Unlock is a no-op). */
     uint64_t filled_until_ms, locked_until_ms;
+    /* Names this buffer among all created; saved with the state, so a rewind
+       that puts an older buffer back in a reused slot resets stale host PCM. */
+    uint64_t serial;
     /* Names each restart of this buffer's playback for heard[]; saved with the
        state, so a rewind across one resyncs host output. */
     uint32_t generation;
@@ -124,6 +127,7 @@ typedef struct Heard {
     RecompDsoundBufferModel model;
     RecompHrtfVoice hrtf;
     uint64_t send_frame;
+    uint64_t serial;
     uint32_t identity, generation, data;
     bool stopped; /* resynced to a stopped buffer, so it has played nothing since */
 } Heard;
@@ -131,6 +135,9 @@ static Heard heard[BUFFER_COUNT];
 /* Names each buffer created in a slot for heard[]. Outside the rollback state,
    so a create run again gets a new name. */
 static uint32_t identity[BUFFER_COUNT], identities;
+/* Last Buffer.serial assigned; inside the rollback state so restored buffers
+   keep their serials and a re-simulated create saves identical state. */
+static uint64_t buffer_serial;
 static float listener_position_xyz[3], listener_velocity_xyz[3];
 /* 3D voices' I3DL2 mix-bin sends, summed at 48 kHz frames since the clock origin. */
 static RecompReverb reverb;
@@ -166,6 +173,8 @@ void recomp_dsound_api_reset(void)
         if (buffers[i].owned_data) recomp_kernel_free_pool(buffers[i].owned_data);
     }
     memset(buffers, 0, sizeof buffers);
+    memset(heard, 0, sizeof heard);
+    buffer_serial = 0u;
     recomp_audio_output_reset_voice(REVERB_SLOT);
     memset(&reverb, 0, sizeof reverb);
     memset(reverb_send, 0, sizeof reverb_send);
@@ -226,6 +235,7 @@ bool recomp_dsound_set_master_gain(float gain)
 typedef struct DsoundApiState {
     Buffer buffers[BUFFER_COUNT];
     float listener_position_xyz[3], listener_velocity_xyz[3];
+    uint64_t buffer_serial;
 } DsoundApiState;
 
 size_t recomp_dsound_api_state_size(void)
@@ -240,6 +250,7 @@ void recomp_dsound_api_state_save(void *state)
     memcpy(out->buffers, buffers, sizeof buffers);
     memcpy(out->listener_position_xyz, listener_position_xyz, sizeof listener_position_xyz);
     memcpy(out->listener_velocity_xyz, listener_velocity_xyz, sizeof listener_velocity_xyz);
+    out->buffer_serial = buffer_serial;
     UNLOCK_AUDIO();
 }
 
@@ -248,12 +259,16 @@ void recomp_dsound_api_state_restore(const void *state)
     const DsoundApiState *in = state;
     LOCK_AUDIO();
     for (uint32_t i = 0; i < BUFFER_COUNT; ++i) {
-        if (buffers[i].used != in->buffers[i].used || buffers[i].data != in->buffers[i].data)
+        if (buffers[i].used != in->buffers[i].used ||
+            buffers[i].data != in->buffers[i].data ||
+            buffers[i].serial != in->buffers[i].serial) {
             recomp_audio_output_reset_voice(i);
+        }
     }
     memcpy(buffers, in->buffers, sizeof buffers);
     memcpy(listener_position_xyz, in->listener_position_xyz, sizeof listener_position_xyz);
     memcpy(listener_velocity_xyz, in->listener_velocity_xyz, sizeof listener_velocity_xyz);
+    buffer_serial = in->buffer_serial;
     UNLOCK_AUDIO();
 }
 
@@ -384,12 +399,14 @@ static uint32_t heard_span(Buffer *clock, uint64_t now, uint32_t *offset, uint64
     /* A re-run after a rewind can reach the same generation by another path, so
        a buffer the guest plays and output does not, or new data, resyncs as well.
        A one-shot output played to its end stays done. */
-    if (h->identity != identity[slot] || h->generation != clock->generation || h->data != clock->data ||
+    if (h->identity != identity[slot] || h->serial != clock->serial ||
+        h->generation != clock->generation || h->data != clock->data ||
         h->model.size_bytes != copy.size_bytes || h->model.block_align != copy.block_align ||
         h->model.loop_start_bytes != copy.loop_start_bytes ||
         h->model.loop_end_bytes != copy.loop_end_bytes || h->model.play_flags != copy.play_flags ||
         (copy.playing && (h->stopped || ((copy.play_flags & RECOMP_DSOUND_PLAY_LOOPING) && !h->model.playing)))) {
         h->identity = identity[slot];
+        h->serial = clock->serial;
         h->generation = clock->generation;
         h->data = clock->data;
         h->stopped = !copy.playing;
@@ -855,6 +872,7 @@ static void create_sound_buffer(void)
     }
     buffer = &buffers[slot];
     identity[slot] = ++identities;
+    memset(buffer, 0, sizeof *buffer);
     *buffer = (Buffer){
         .used = 1,
         .format = *recomp_memory_u16(format),
@@ -867,6 +885,7 @@ static void create_sound_buffer(void)
         .min_distance = 1.0f,
         .max_distance = 1000000000.0f,
         .doppler = 1.0f,
+        .serial = ++buffer_serial,
     };
     if (size > UINT32_MAX - 31u ||
         (buffer->format != 1u && buffer->format != 0x69u) ||
@@ -1043,18 +1062,19 @@ static void buffer_stop_ex(void)
     kernel_return(4u, RECOMP_DSOUND_OK);
 }
 
+static uint32_t status_bits(const Buffer *buffer)
+{
+    return buffer->model.playing ? DSBSTATUS_PLAYING |
+        ((buffer->model.play_flags & RECOMP_DSOUND_PLAY_LOOPING)
+             ? DSBSTATUS_LOOPING : 0u) : 0u;
+}
+
 static void buffer_get_status(void)
 {
     Buffer *buffer = buffer_at(kernel_arg(1u));
-    uint32_t status = 0u;
 
     recomp_dsound_buffer_cursor(&buffer->model, now_ms());
-    if (buffer->model.playing) {
-        status = DSBSTATUS_PLAYING |
-            ((buffer->model.play_flags & RECOMP_DSOUND_PLAY_LOOPING)
-                 ? DSBSTATUS_LOOPING : 0u);
-    }
-    set_u32(kernel_arg(2u), status);
+    set_u32(kernel_arg(2u), status_bits(buffer));
     kernel_return(2u, RECOMP_DSOUND_OK);
 }
 
@@ -1130,6 +1150,12 @@ static void buffer_set_volume(void)
 
 static void do_work(void)
 {
+    /* The game thread owns the output, so a missing or lost device reopens
+       from here even when only another thread (such as Jukebox) is playing. */
+    recomp_audio_output_initialize();
+#if defined(RECOMP_FULL_PROGRAM)
+    start_output_pump();
+#endif
     uint64_t now = now_ms();
     for (uint32_t i = 0; i < BUFFER_COUNT; ++i) {
         if (buffers[i].used) pump_buffer(&buffers[i], now);
@@ -1282,6 +1308,29 @@ static void mix_bins(void)
 #define SERIALIZED(name) static void name##_locked(void) { LOCK_AUDIO(); name(); UNLOCK_AUDIO(); }
 SERIALIZED(buffer_get_current_position)
 SERIALIZED(buffer_get_status)
+
+/* On the frame-locked clock only the game thread touches buffers[].used and
+   buffers[].model (the pump thread moves only heard[]), so a voice that is
+   stopped or already at this millisecond needs neither the lock nor a cursor
+   advance. */
+static void buffer_get_status_fast(void)
+{
+    if (!frame_clock()) {
+        buffer_get_status_locked();
+        return;
+    }
+    Buffer *buffer = buffer_at(kernel_arg(1u));
+    const uint64_t now = now_ms(); /* each read moves the guest clock a tick */
+    const bool needs_loop_wrap = (buffer->model.play_flags & RECOMP_DSOUND_PLAY_LOOPING) != 0u &&
+        buffer->model.cursor_bytes >= buffer->model.loop_end_bytes;
+    if ((buffer->model.playing && now > buffer->model.last_ms) || needs_loop_wrap) {
+        LOCK_AUDIO();
+        recomp_dsound_buffer_cursor(&buffer->model, now);
+        UNLOCK_AUDIO();
+    }
+    set_u32(kernel_arg(2u), status_bits(buffer));
+    kernel_return(2u, RECOMP_DSOUND_OK);
+}
 SERIALIZED(buffer_lock)
 SERIALIZED(buffer_unlock)
 SERIALIZED(buffer_play)
@@ -1337,7 +1386,7 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t guest_address)
     case BUF_SET_VELOCITY: return voice_velocity_locked;
     case BUF_STOP_EX: return buffer_stop_ex_locked;
     case BUF_SET_LOOP_REGION: return buffer_set_loop_region_locked;
-    case BUF_GET_STATUS: return buffer_get_status_locked;
+    case BUF_GET_STATUS: return buffer_get_status_fast;
     case BUF_GET_CURRENT_POSITION: return buffer_get_current_position_locked;
     case BUF_SET_CURRENT_POSITION: return buffer_set_current_position_locked;
     case BUF_LOCK: return buffer_lock_locked;

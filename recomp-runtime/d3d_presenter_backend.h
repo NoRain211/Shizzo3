@@ -17,6 +17,10 @@ RecompD3dPresenterError d3d_backend_release_memory(
 RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter);
 
 void d3d_backend_set_immediate_present(bool enabled);
+/* When enabled, the caller owns the Win32 message loop and submitPresent will
+   not drain messages with PeekMessageW (avoiding re-entrancy/input theft during
+   Windows modal drag/resize/menu loops). */
+void d3d_backend_set_external_pump(RecompD3dPresenter *presenter, bool enabled);
 /* Sub-frame cap when presenting with blocking VSYNC on a known display refresh
    rate (e.g. 1 at 60 Hz, 2 at 120/144 Hz), or 0 when uncapped (VRR, MAILBOX,
    immediate present, or unknown refresh). */

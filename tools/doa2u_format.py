@@ -15,10 +15,17 @@ from __future__ import annotations
 import random
 import re
 import struct
+from array import array
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
+import sys
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 from disc_source import open_source
 from xact import afs_index
@@ -70,15 +77,32 @@ def read_costume(disc: Path, name: str) -> tuple[bytes, bytes]:
 
 def _xor_stream(data: bytearray, start: int, length: int, seed: int) -> None:
     """XOR whole words of ``data`` from ``start`` with the games' MT19937 keystream."""
+    end = min(len(data) - 3, start + (length & ~3))
+    if end <= start:
+        return
+    word_count = ((end - 1 - start) // 4) + 1
+    body_len = 4 * word_count
     state = [seed & MASK32]
     for index in range(1, 624):
         state.append((1812433253 * (state[-1] ^ (state[-1] >> 30)) + index) & MASK32)
-    # Python's generator is the same one, but its seed() fills the state another way.
+    # Python's generator is the same MT19937, only its seed() fills the state another way.
     generator = random.Random()
     generator.setstate((3, (*state, 624), None))
-    for offset in range(start, min(len(data) - 3, start + (length & ~3)), 4):
-        key = (generator.getrandbits(32) + MT_ADD) & MASK32
-        struct.pack_into("<I", data, offset, u32(data, offset) ^ key)
+    raw = generator.randbytes(body_len)  # each word little-endian on every host
+    if np is not None:
+        stream = np.frombuffer(raw, "<u4") + np.uint32(MT_ADD)
+        target = np.frombuffer(memoryview(data)[start:start + body_len], "<u4")
+        target ^= stream
+        return
+    words = array("I", raw)
+    if sys.byteorder != "little":
+        words.byteswap()
+    stream = array("I", [(v + MT_ADD) & MASK32 for v in words])
+    if sys.byteorder != "little":
+        stream.byteswap()
+    view = memoryview(data)[start:start + body_len]
+    xored = int.from_bytes(view, "little") ^ int.from_bytes(stream.tobytes(), "little")
+    view[:] = xored.to_bytes(body_len, "little")
 
 
 def decrypt_xpr(data: bytes) -> bytes:

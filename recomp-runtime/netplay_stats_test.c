@@ -9,10 +9,11 @@
    and counts what the hook draws. */
 static unsigned rects, texts;
 static char drawn[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
+static char last_text[128];
 static float panel_x, panel_y, panel_w, panel_h, first_text_x, first_text_y;
 static bool sample_valid;
 static RecompNetplayStatsSample sample;
-static void reset_draws(void) { rects = texts = 0u; }
+static void reset_draws(void) { rects = texts = 0u; last_text[0] = '\0'; }
 void recomp_overlay_rect(float x, float y, float width, float height, uint32_t argb)
 {
     (void)argb;
@@ -25,6 +26,7 @@ float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const ch
 {
     (void)scale; (void)argb;
     if (texts < RECOMP_NETPLAY_STATS_LINES) snprintf(drawn[texts], sizeof drawn[texts], "%s", text);
+    snprintf(last_text, sizeof last_text, "%s", text);
     if (texts == 0u) {
         first_text_x = x;
         first_text_y = y;
@@ -292,6 +294,39 @@ int main(void)
     reset_draws();
     recomp_netplay_stats_overlay(NULL);
     expect("turning it on shows the session so far", strcmp(drawn[2], "ROLLBACK 4/4") == 0);
+
+    /* The local player's controller, with the readout off: a notice from the
+       disconnect of the one in use until one is back or the match ends. */
+    recomp_netplay_stats_set_enabled(false);
+    sample = (RecompNetplayStatsSample){0};
+    sample_valid = true;
+#define NOTICE() (reset_draws(), recomp_netplay_stats_overlay(NULL), texts > 0u)
+    expect("no notice offline", !NOTICE());
+    sample.active = true;
+    expect("a keyboard player is not told", !NOTICE());
+    sample.pad_connected = sample.pad_in_use = true;
+    expect("no notice with the pad", !NOTICE());
+    sample.pad_connected = sample.pad_in_use = false;
+    expect("notice on disconnect", NOTICE() && rects == 2u && texts == 1u &&
+        strcmp(last_text, "Controller disconnected - reconnect pad or use keyboard") == 0);
+    expect("notice stays", NOTICE());
+    sample.pad_connected = true;
+    expect("notice clears on reconnect", !NOTICE());
+    sample.pad_connected = false;
+    expect("an idle pad beside the keyboard is not missed", !NOTICE());
+    sample.pad_connected = sample.pad_in_use = true;
+    (void)NOTICE();
+    sample.pad_connected = false;
+    expect("notice returns when pad in use disconnects again", NOTICE());
+    sample.active = false;
+    expect("notice clears with the match", !NOTICE());
+    sample.active = true;
+    expect("the next match starts without it", !NOTICE());
+    sample.loopback = sample.pad_connected = sample.pad_in_use = true;
+    (void)NOTICE();
+    sample.pad_connected = false;
+    expect("loopback has no player to tell", !NOTICE());
+#undef NOTICE
 
     /* The end of a session clears the readout for the next one. */
     s.active = false;

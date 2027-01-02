@@ -18,6 +18,9 @@ enum {
     RECOMP_OVERLAY_CONTROLS = 18,
     RECOMP_OVERLAY_KEY_SIZE = 20,
     RECOMP_OVERLAY_LABEL_SIZE = 24,
+    RECOMP_OVERLAY_TOAST_SIZE = 64,
+    RECOMP_OVERLAY_TOAST_HOLD_MS = 1600,
+    RECOMP_OVERLAY_TOAST_FADE_MS = 400,
 };
 
 typedef enum RecompOverlayInputStyle {
@@ -57,12 +60,19 @@ typedef struct RecompOverlayCameraHud {
     RecompOverlayControl controls[RECOMP_OVERLAY_CONTROLS];
 } RecompOverlayCameraHud;
 
+typedef struct RecompOverlayToast {
+    bool visible;
+    float alpha; /* 1 while held, falling to 0 as it fades */
+    char text[RECOMP_OVERLAY_TOAST_SIZE];
+} RecompOverlayToast;
+
 typedef struct RecompOverlayText {
     char title[RECOMP_OVERLAY_LINE_SIZE];
     char line[RECOMP_OVERLAY_LINES][RECOMP_OVERLAY_LINE_SIZE];
     unsigned count;
     char hint[RECOMP_OVERLAY_HINT_SIZE];
     RecompOverlayCameraHud camera;
+    RecompOverlayToast toast;
 } RecompOverlayText;
 
 /* Empties the overlay; an empty overlay draws nothing. */
@@ -92,6 +102,12 @@ typedef enum RecompOverlaySource {
    possibly on its own thread, takes a copy of the one to draw. */
 void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText *text);
 void recomp_overlay_take(RecompOverlayText *text);
+
+/* A short host-only toast (e.g. screenshot outcome) that holds, then fades by
+   itself. A new one replaces it. Never written to guest memory or rollback. */
+void recomp_overlay_show_toast(const char *text);
+void recomp_overlay_show_toast_at(const char *text, double now_ms);
+bool recomp_overlay_take_toast_at(RecompOverlayToast *out, double now_ms);
 
 #ifdef __cplusplus
 }

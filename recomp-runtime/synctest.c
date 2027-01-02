@@ -163,6 +163,41 @@ static void *allocate(size_t size)
     return block;
 }
 
+static size_t ring_fail_alloc_countdown;
+
+/* Test hook: fails the Nth snapshot-slot allocation (1-based; 0 disables) so
+   OOM cleanup tests run deterministically under AddressSanitizer. */
+void recomp_rollback_ring_test_fail_alloc(size_t nth)
+{
+    ring_fail_alloc_countdown = nth;
+}
+
+static bool try_allocate_snapshot(Snapshot *snapshot)
+{
+    memset(snapshot, 0, sizeof *snapshot);
+    for (size_t i = 0u; i < module_count; ++i) {
+        if (ring_fail_alloc_countdown != 0u && --ring_fail_alloc_countdown == 0u) return false;
+        snapshot->block[i] = calloc(1u, modules[i].size == 0u ? 1u : modules[i].size);
+        if (snapshot->block[i] == NULL) return false;
+    }
+    if (extra_size != 0u) {
+        if (ring_fail_alloc_countdown != 0u && --ring_fail_alloc_countdown == 0u) return false;
+        snapshot->extra = calloc(1u, extra_size);
+        if (snapshot->extra == NULL) return false;
+    }
+    return true;
+}
+
+static void free_snapshot(Snapshot *snapshot)
+{
+    for (size_t m = 0u; m < MAX_MODULES; ++m) {
+        free(snapshot->block[m]);
+        snapshot->block[m] = NULL;
+    }
+    free(snapshot->extra);
+    snapshot->extra = NULL;
+}
+
 static void allocate_snapshot(Snapshot *snapshot)
 {
     for (size_t i = 0u; i < module_count; ++i)
@@ -321,28 +356,44 @@ static RecompGuestSnapshots ring_ram;
 
 bool recomp_rollback_ring_init(size_t frames)
 {
-    /* A second session in one process replaces the first one's ring. */
-    for (size_t i = 0u; ring != NULL && i < ring_size; ++i) {
-        for (size_t m = 0u; m < MAX_MODULES; ++m) free(ring[i].block[m]);
-        free(ring[i].extra);
+    if (frames == 0u || frames == SIZE_MAX) return false;
+    if (ram_live != NULL && !ram_write_watch) {
+        fprintf(stderr, "recomp rollback: guest RAM write tracking is unavailable; "
+            "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
     }
+    /* A second session in one process replaces the first one's ring. */
+    for (size_t i = 0u; ring != NULL && i < ring_size; ++i) free_snapshot(&ring[i]);
     free(ring);
-    ring_size = frames + 1u;
-    ring = calloc(ring_size, sizeof *ring);
-    if (ring == NULL) return false;
-    for (size_t i = 0u; i < ring_size; ++i) allocate_snapshot(&ring[i]);
     recomp_snapshots_free(&ring_ram);
-    ring_newest = ring_count = 0u;
+    /* Running out of memory below must not leave the old counts over no ring. */
+    ring_size = ring_newest = ring_count = 0u;
+    ring = calloc(frames + 1u, sizeof *ring);
+    if (ring == NULL) return false;
+    for (size_t i = 0u; i <= frames; ++i) {
+        if (try_allocate_snapshot(&ring[i])) continue;
+        for (size_t j = 0u; j <= i; ++j) free_snapshot(&ring[j]);
+        free(ring);
+        ring = NULL;
+        return false;
+    }
+    ring_size = frames + 1u;
     return true;
 }
 
 bool recomp_rollback_ring_save(uint32_t frame)
 {
+    if (ring == NULL) return false;
     bool saved = true;
     if (ram_live != NULL) {
-        saved = ring_ram.ram == NULL
-            ? recomp_snapshots_init(&ring_ram, ram_live, ram_size, ram_write_watch, ring_size - 1u)
-            : recomp_snapshots_save(&ring_ram);
+        if (ring_ram.ram == NULL) {
+            saved = recomp_snapshots_init(&ring_ram, ram_live, ram_size, ram_write_watch, ring_size - 1u);
+            if (saved && ram_write_watch && !ring_ram.write_watch) {
+                fprintf(stderr, "recomp rollback: guest RAM write tracking could not arm; "
+                    "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
+            }
+        } else {
+            saved = recomp_snapshots_save(&ring_ram);
+        }
     }
     ring_newest = (ring_newest + 1u) % ring_size;
     save_snapshot(&ring[ring_newest]);
@@ -350,6 +401,11 @@ bool recomp_rollback_ring_save(uint32_t frame)
     if (!saved) ring_count = 1u;
     else if (ring_count < ring_size) ++ring_count;
     return saved;
+}
+
+void recomp_rollback_ring_end(void)
+{
+    if (ring_ram.ram != NULL) recomp_snapshots_pause(&ring_ram);
 }
 
 bool recomp_rollback_ring_load(uint32_t frame)

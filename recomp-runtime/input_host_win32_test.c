@@ -231,6 +231,323 @@ static void disable_physical_pads(void)
     for (size_t i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) SDL_SetHint(drivers[i], "0");
 }
 
+/* Opposite directions, held in each order, under each mode. */
+static int test_socd(void)
+{
+    enum { UP = 1u, DOWN = 2u, LEFT = 4u, RIGHT = 8u, START = 0x10u };
+    RecompInputSocdState state = {0};
+#define CLEAN(mode, buttons) recomp_input_bindings_socd(&state, RECOMP_INPUT_SOCD_##mode, (buttons))
+    CHECK(CLEAN(NEUTRAL, LEFT | START) == (LEFT | START) && CLEAN(NEUTRAL, UP | RIGHT) == (UP | RIGHT));
+    CHECK(CLEAN(NEUTRAL, LEFT | RIGHT | UP | START) == (UP | START) && CLEAN(NEUTRAL, UP | DOWN | LEFT) == LEFT);
+    CHECK(CLEAN(UP, UP | DOWN) == UP && CLEAN(UP, LEFT | RIGHT | DOWN) == DOWN &&
+          CLEAN(UP, UP | DOWN | LEFT | RIGHT) == UP);
+    CHECK(CLEAN(OFF, UP | DOWN | LEFT | RIGHT) == (UP | DOWN | LEFT | RIGHT));
+    /* Last: the newer press wins while both are held, and the older one is back on its release. */
+    CHECK(CLEAN(LAST, 0u) == 0u && CLEAN(LAST, LEFT) == LEFT);
+    CHECK(CLEAN(LAST, LEFT | RIGHT) == RIGHT && CLEAN(LAST, LEFT | RIGHT) == RIGHT);
+    CHECK(CLEAN(LAST, LEFT) == LEFT && CLEAN(LAST, LEFT | RIGHT) == RIGHT);
+    CHECK(CLEAN(LAST, RIGHT) == RIGHT && CLEAN(LAST, LEFT | RIGHT) == LEFT);
+    /* Each axis keeps its own order. */
+    CHECK(CLEAN(LAST, LEFT | RIGHT | DOWN) == (LEFT | DOWN) && CLEAN(LAST, LEFT | RIGHT | DOWN | UP) == (LEFT | UP));
+    CHECK(CLEAN(LAST, 0u) == 0u);
+    /* Both in one sample have no order, so neither wins until one is let go. */
+    CHECK(CLEAN(LAST, UP | DOWN) == 0u && CLEAN(LAST, DOWN) == DOWN && CLEAN(LAST, UP | DOWN) == UP);
+#undef CLEAN
+    return 0;
+}
+
+static int test_deadzone(void)
+{
+    int16_t x, y;
+#define ZONE(percent, from_x, from_y) (x = (from_x), y = (from_y), recomp_input_host_apply_deadzone((percent), &x, &y))
+    ZONE(0u, 123, INT16_MIN);
+    CHECK(x == 123 && y == INT16_MIN);
+    ZONE(100u, INT16_MAX, INT16_MIN);
+    CHECK(x == 0 && y == 0);
+    ZONE(20u, 6553, 0);
+    CHECK(x == 0 && y == 0);
+    ZONE(20u, 4500, -4500); /* 6364 from the centre: inside radial zone */
+    CHECK(x == 0 && y == 0);
+    ZONE(20u, 6600, 0); /* just past the edge starts near 0 */
+    CHECK(x > 0 && x < 100 && y == 0);
+    ZONE(20u, 0, -19660); /* halfway from the edge to full */
+    CHECK(x == 0 && y < -16300 && y > -16450);
+    ZONE(20u, 9000, 12000); /* angle stays */
+    CHECK(x * 4 - y * 3 >= -4 && x * 4 - y * 3 <= 4 && x > 0);
+    for (unsigned percent = 10u; percent <= 30u; percent += 5u) {
+        ZONE(percent, INT16_MAX, 0);
+        CHECK(x >= INT16_MAX - 1 && y == 0);
+        ZONE(percent, 0, INT16_MIN);
+        CHECK(x == 0 && y <= -INT16_MAX);
+        ZONE(percent, INT16_MAX, INT16_MIN); /* square gate corner must not wrap */
+        CHECK(x >= INT16_MAX - 1 && y <= -INT16_MAX);
+        ZONE(percent, INT16_MAX, 16000);
+        CHECK(x == INT16_MAX && y == 16000);
+        ZONE(percent, INT16_MIN, 16000);
+        CHECK(x == INT16_MIN && y == 16000);
+        int16_t before = 0;
+        for (int from = 0; from <= INT16_MAX; from += 97) {
+            ZONE(percent, (int16_t)from, 0);
+            CHECK(x >= before && x - before < 200);
+            before = x;
+        }
+    }
+#undef ZONE
+    return 0;
+}
+
+static SDL_Joystick *attach_as(const char *name, SDL_JoystickType type, uint16_t product, uint16_t hats, SDL_JoystickID *id)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = (Uint16)type;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.nhats = hats;
+    desc.name = name;
+    desc.vendor_id = 0x1209;
+    desc.product_id = product;
+    *id = SDL_AttachVirtualJoystick(&desc);
+    return *id != 0 ? SDL_OpenJoystick(*id) : NULL;
+}
+
+/* What each port shows: a pad's first letter, K for the keyboard, - for nothing. */
+static const char *layout(void)
+{
+    static char text[RECOMP_INPUT_PORT_COUNT + 1];
+    char name[RECOMP_CONTROLLER_NAME_MAX + 1];
+    for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port)
+        text[port] = recomp_input_host_pad_name(port, name) ? name[0]
+            : recomp_input_host_keyboard_port() == port ? 'K' : '-';
+    return text;
+}
+
+static bool layout_is(const char *want)
+{
+    const char *now = layout();
+    if (strcmp(now, want) != 0) fprintf(stderr, "ports are %s, not %s\n", now, want);
+    return strcmp(now, want) == 0;
+}
+
+static void clear_test_keys(void)
+{
+    recomp_input_host_test_key(0x25u, SDL_SCANCODE_LEFT, false);
+    recomp_input_host_test_key(0x26u, SDL_SCANCODE_UP, false);
+    recomp_input_host_test_key(0x27u, SDL_SCANCODE_RIGHT, false);
+    recomp_input_host_test_key(0x28u, SDL_SCANCODE_DOWN, false);
+    recomp_input_host_test_key(0x5au, SDL_SCANCODE_Z, false);
+}
+
+/* Port swaps, unmapped joysticks, custom gamecontrollerdb.txt, SOCD, deadzone, and pad_in_use. */
+static int test_ports(void)
+{
+    RecompInputGamepad pad;
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    if (test_socd() != 0 || test_deadzone() != 0) return 1;
+    clear_test_keys();
+    recomp_input_host_test_set_focused(1);
+    recomp_input_host_set_keyboard_port(0u);
+    CHECK(layout_is("K---"));
+    CHECK(recomp_input_host_step_port(0u, true) == 1u && layout_is("-K--"));
+    CHECK(recomp_input_host_step_port(0u, false) == 0u && layout_is("K---"));
+    for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) (void)recomp_input_host_sample(port, &pad);
+
+    SDL_JoystickID stick_id, wheel_id, mapped_id, a_id, b_id;
+    /* The joystick is attached first, but a gamepad discovered with it takes an earlier port. */
+    SDL_Joystick *stick = attach_as("Stick", SDL_JOYSTICK_TYPE_ARCADE_STICK, 0x0001, 1u, &stick_id);
+    SDL_Joystick *wheel = attach_as("Wheel", SDL_JOYSTICK_TYPE_WHEEL, 0x0002, 1u, &wheel_id);
+    SDL_Joystick *a = attach_as("A pad", SDL_JOYSTICK_TYPE_GAMEPAD, 0x0003, 0u, &a_id);
+    SDL_Joystick *mapped = attach_as("Mapped", SDL_JOYSTICK_TYPE_ARCADE_STICK, 0x0004, 1u, &mapped_id);
+    CHECK(stick != NULL && wheel != NULL && a != NULL && mapped != NULL);
+    CHECK(!SDL_IsGamepad(stick_id));
+
+    /* A player's gamecontrollerdb.txt turns the mapped stick into a gamepad: button 5 is A. */
+    char guid[33], line[256];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(mapped_id), guid, sizeof guid);
+    snprintf(line, sizeof line, "%s,My Stick,a:b5,dpup:h0.1,platform:%s,\n", guid, SDL_GetPlatform());
+    const char *db_path = "recomp_input_host_gamecontrollerdb_test.txt";
+    FILE *db = fopen(db_path, "wb");
+    CHECK(db != NULL);
+    fputs(line, db);
+    fclose(db);
+    recomp_input_host_set_mapping_file(db_path);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    remove(db_path);
+    recomp_input_host_set_mapping_file(NULL);
+    CHECK(layout_is("AMS-")); /* and the wheel takes no port */
+    SDL_SetJoystickVirtualButton(mapped, 5, true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0x20u);
+    SDL_CloseJoystick(mapped);
+    SDL_CloseJoystick(wheel);
+    CHECK(SDL_DetachVirtualJoystick(mapped_id) && SDL_DetachVirtualJoystick(wheel_id));
+    CHECK(recomp_input_host_sample(0u, &pad) && layout_is("A-S-"));
+
+    /* The unmapped joystick: hat = D-pad, axes 0/1 = left stick, buttons in order, later axes ignored. */
+    CHECK(recomp_input_host_pad_id(2u, id) && strcmp(id, "1209:0001") == 0);
+    CHECK(!recomp_input_host_port_playstation_pad(2u));
+    SDL_SetJoystickVirtualHat(stick, 0, SDL_HAT_LEFTUP);
+    SDL_SetJoystickVirtualAxis(stick, 0, 20000);
+    SDL_SetJoystickVirtualAxis(stick, 1, -30000);
+    SDL_SetJoystickVirtualAxis(stick, 2, -32768);
+    CHECK(recomp_input_host_sample(2u, &pad));
+    CHECK(pad.buttons == 0x0005u && pad.thumb_lx == 20000 && pad.thumb_ly == 30000 && pad.thumb_rx == 0 && pad.thumb_ry == 0);
+    SDL_SetJoystickVirtualHat(stick, 0, SDL_HAT_CENTERED);
+    SDL_SetJoystickVirtualAxis(stick, 0, 0);
+    SDL_SetJoystickVirtualAxis(stick, 1, 0);
+    static const uint8_t analogs[8] = {RECOMP_INPUT_ANALOG_A, RECOMP_INPUT_ANALOG_B, RECOMP_INPUT_ANALOG_X, RECOMP_INPUT_ANALOG_Y,
+        RECOMP_INPUT_ANALOG_WHITE, RECOMP_INPUT_ANALOG_BLACK, RECOMP_INPUT_ANALOG_LTRIG, RECOMP_INPUT_ANALOG_RTRIG};
+    static const uint16_t digitals[4] = {0x0020u, 0x0010u, 0x0040u, 0x0080u};
+    for (int button = 0; button < 12; ++button) {
+        SDL_SetJoystickVirtualButton(stick, button, true);
+        CHECK(recomp_input_host_sample(2u, &pad));
+        const uint8_t want = (button == 6 || button == 7) ? 0xffu : 0x20u;
+        for (int i = 0; i < 8; ++i) CHECK(pad.analog_buttons[analogs[i]] == (i == button ? want : 0u));
+        CHECK(pad.buttons == (button >= 8 ? digitals[button - 8] : 0u));
+        SDL_SetJoystickVirtualButton(stick, button, false);
+    }
+
+    /* Per-model rebinding isolates this stick model from shared pad bindings. */
+    CHECK(recomp_input_host_pad_bind(RECOMP_INPUT_BIND_A, id, RECOMP_INPUT_PAD_SOURCE_RT));
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, id) == RECOMP_INPUT_PAD_SOURCE_RT);
+    CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == RECOMP_INPUT_PAD_SOURCE_A);
+    SDL_SetJoystickVirtualButton(stick, 7, true);
+    CHECK(recomp_input_host_sample(2u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0x20u);
+    SDL_SetJoystickVirtualButton(stick, 7, false);
+    recomp_input_host_pad_reset(id);
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, id) == RECOMP_INPUT_PAD_SOURCE_A);
+
+    /* An encoder with no hat reports its lever as axes 0/1: D-pad and left stick. */
+    SDL_JoystickID lever_id;
+    SDL_Joystick *lever = attach_as("Lever", SDL_JOYSTICK_TYPE_UNKNOWN, 0x0005, 0u, &lever_id);
+    CHECK(lever != NULL && recomp_input_host_sample(0u, &pad) && layout_is("ALS-"));
+    SDL_SetJoystickVirtualAxis(lever, 0, 32767);
+    SDL_SetJoystickVirtualAxis(lever, 1, 32767);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x000au && pad.thumb_lx == 32767 && pad.thumb_ly == -32767);
+    SDL_CloseJoystick(lever);
+    CHECK(SDL_DetachVirtualJoystick(lever_id));
+    CHECK(recomp_input_host_sample(0u, &pad) && layout_is("A-S-"));
+    SDL_CloseJoystick(stick);
+    CHECK(SDL_DetachVirtualJoystick(stick_id));
+
+    /* P1-P4 swaps: Right on P1 cycles B, Keyboard alone, None, A again. */
+    SDL_Joystick *b = attach_as("B pad", SDL_JOYSTICK_TYPE_GAMEPAD, 0x0006, 0u, &b_id);
+    CHECK(b != NULL && recomp_input_host_sample(0u, &pad) && layout_is("AB--"));
+    CHECK(recomp_input_host_step_port(0u, true) == 0u && layout_is("BA--"));
+    CHECK(recomp_input_host_step_port(0u, true) == 0u && layout_is("KAB-"));
+    CHECK(recomp_input_host_step_port(0u, true) == 3u && layout_is("-ABK"));
+    CHECK(recomp_input_host_step_port(0u, true) == 3u && layout_is("A-BK"));
+    CHECK(recomp_input_host_step_port(0u, false) == 3u && layout_is("-ABK"));
+    CHECK(recomp_input_host_step_port(0u, false) == 0u && layout_is("KAB-"));
+    CHECK(recomp_input_host_step_port(1u, false) == 0u && layout_is("K-BA"));
+    CHECK(recomp_input_host_step_port(1u, false) == 1u && layout_is("-KBA"));
+    CHECK(recomp_input_host_step_port(1u, false) == 2u && layout_is("-BKA"));
+    CHECK(recomp_input_host_step_port(0u, true) == 2u && layout_is("ABK-"));
+    CHECK(recomp_input_host_step_port(0u, true) == 2u && layout_is("BAK-"));
+    CHECK(recomp_input_host_step_port(1u, false) == 2u && layout_is("B-KA"));
+    CHECK(recomp_input_host_step_port(1u, false) == 1u && layout_is("BK-A"));
+    CHECK(recomp_input_host_step_port(RECOMP_INPUT_PORT_COUNT, true) == 1u && layout_is("BK-A"));
+
+    /* The press that moved a pad stays silent on its new port until released. */
+    for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) (void)recomp_input_host_sample(port, &pad);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.buttons == 0x0008u);
+    CHECK(recomp_input_host_step_port(0u, false) == 1u && layout_is("AK-B"));
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.buttons == 0u && recomp_input_host_sample(3u, &pad) && pad.buttons == 0u);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.buttons == 0u);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.buttons == 0x0008u);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false);
+
+    /* A disconnected pad reclaims the port it left. */
+    SDL_CloseJoystick(a);
+    CHECK(SDL_DetachVirtualJoystick(a_id));
+    SDL_CloseJoystick(b);
+    CHECK(SDL_DetachVirtualJoystick(b_id));
+    CHECK(recomp_input_host_sample(0u, &pad) && layout_is("-K--"));
+    b = attach_as("B pad", SDL_JOYSTICK_TYPE_GAMEPAD, 0x0006, 0u, &b_id);
+    CHECK(b != NULL && recomp_input_host_sample(0u, &pad) && layout_is("-K-B"));
+
+    /* SOCD on samples: keys on P2, D-pad on P4, and key+pad merged on P4. */
+    CHECK(recomp_input_host_sample(1u, &pad));
+    recomp_input_host_test_key(0x25u, SDL_SCANCODE_LEFT, true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x0004u);
+    recomp_input_host_test_key(0x27u, SDL_SCANCODE_RIGHT, true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0u); /* neutral by default */
+    recomp_input_host_set_socd(RECOMP_INPUT_SOCD_LAST);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x0008u);
+    recomp_input_host_set_socd(RECOMP_INPUT_SOCD_OFF);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x000cu);
+    recomp_input_host_set_socd(RECOMP_INPUT_SOCD_UP);
+    recomp_input_host_test_key(0x25u, SDL_SCANCODE_LEFT, false);
+    recomp_input_host_test_key(0x27u, SDL_SCANCODE_RIGHT, false);
+    CHECK(recomp_input_host_sample(3u, &pad));
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_UP, true);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.buttons == 0x0001u);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_UP, false);
+    recomp_input_host_set_keyboard_port(3u);
+    recomp_input_host_test_key(0x26u, SDL_SCANCODE_UP, true);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.buttons == 0x0001u);
+    recomp_input_host_set_socd(99u); /* unknown clamps to neutral */
+    CHECK(recomp_input_host_socd() == RECOMP_INPUT_SOCD_NEUTRAL);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.buttons == 0u);
+    clear_test_keys();
+
+    /* Deadzone reaches both sticks of a sample. */
+    SDL_SetJoystickVirtualAxis(b, SDL_GAMEPAD_AXIS_LEFTX, 6000);
+    SDL_SetJoystickVirtualAxis(b, SDL_GAMEPAD_AXIS_RIGHTY, -6000);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.thumb_lx == 6000 && pad.thumb_ry == 6000);
+    recomp_input_host_set_stick_deadzone(20u);
+    CHECK(recomp_input_host_stick_deadzone() == 20u);
+    CHECK(recomp_input_host_sample(3u, &pad) && pad.thumb_lx == 0 && pad.thumb_ry == 0);
+    recomp_input_host_set_stick_deadzone(0u);
+
+    /* Moving a pad off the port it shares with the keyboard leaves the keyboard there. */
+    CHECK(recomp_input_host_step_port(0u, true) == 3u && layout_is("B--K"));
+
+    /* Per-port pad_in_use tracks the local port's input source. */
+    SDL_SetJoystickVirtualAxis(b, SDL_GAMEPAD_AXIS_LEFTX, 0);
+    SDL_SetJoystickVirtualAxis(b, SDL_GAMEPAD_AXIS_RIGHTY, 0);
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false);
+    recomp_input_host_set_keyboard_port(1u);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(recomp_input_host_pad_in_use(0u) && !recomp_input_host_pad_in_use(1u));
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    recomp_input_host_test_key(0x5au, SDL_SCANCODE_Z, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_input_host_pad_in_use(0u));
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_input_host_pad_in_use(0u));
+    recomp_input_host_set_keyboard_port(0u);
+    CHECK(recomp_input_host_sample(0u, &pad) && !recomp_input_host_pad_in_use(0u));
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_input_host_pad_in_use(0u));
+    SDL_SetJoystickVirtualButton(b, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    clear_test_keys();
+    recomp_input_host_set_keyboard_port(3u);
+    CHECK(layout_is("B--K"));
+
+    /* With four pads no port is free for Keyboard or None, so stepping skips both. */
+    SDL_JoystickID more_ids[3];
+    SDL_Joystick *more[3];
+    static const char *const names[3] = {"C pad", "D pad", "E pad"};
+    for (int i = 0; i < 3; ++i)
+        CHECK((more[i] = attach_as(names[i], SDL_JOYSTICK_TYPE_GAMEPAD, (uint16_t)(0x10 + i), 0u, &more_ids[i])) != NULL);
+    CHECK(recomp_input_host_sample(0u, &pad) && layout_is("BCDE"));
+    CHECK(recomp_input_host_step_port(0u, false) == 3u && layout_is("ECDB"));
+    CHECK(recomp_input_host_step_port(0u, true) == 3u && layout_is("BCDE"));
+    for (int i = 0; i < 3; ++i) {
+        SDL_CloseJoystick(more[i]);
+        CHECK(SDL_DetachVirtualJoystick(more_ids[i]));
+    }
+    SDL_CloseJoystick(b);
+    CHECK(SDL_DetachVirtualJoystick(b_id));
+    recomp_input_host_set_keyboard_port(0u);
+    recomp_input_host_test_set_focused(-1);
+    puts("input host ports: ok");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     disable_physical_pads();
@@ -359,5 +676,5 @@ int main(int argc, char **argv)
     CHECK(SDL_DetachVirtualJoystick(second_id));
     CHECK(!recomp_input_host_sample(1u, &pad));
     puts("input host SDL mapping: ok");
-    return 0;
+    return test_ports();
 }

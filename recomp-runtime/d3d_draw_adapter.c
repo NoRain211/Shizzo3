@@ -12,6 +12,7 @@
 #include <inttypes.h>
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,6 +100,34 @@ void sub_001E7750(void);
 void sub_001E78B0(void);
 
 static RecompD3dDrawState draw_state;
+#ifndef RECOMP_DOAXBV_BINDINGS
+/* The material and light block of the last lit draw, with every guest byte read
+   to pack it. Guest code writes this state without calling a setter, so a hit is
+   decided by comparing the bytes, never by a dirty flag. Material and scene
+   ambient change between meshes far more than lights do, so they alone are
+   reapplied to the packed lights. */
+typedef struct Doa3LightBlock {
+    uint32_t device;
+    uint32_t head;
+    uint32_t count;
+    uint32_t addresses[8];
+    uint8_t records[8][0x90u];
+    float material[17];
+    uint32_t ambient;
+    bool specular;
+    bool valid;
+    /* Raw light specular RGB before material multiply and specular_enabled gating. */
+    float light_specular[8][3];
+    /* Raw light ambient RGB before material multiply. */
+    float light_ambient[8][3];
+    /* Only count and the material and light fields are filled. */
+    RecompD3dDirectionalLighting lit;
+    RecompD3dSceneLights scene;
+    float power;
+} Doa3LightBlock;
+
+static Doa3LightBlock doa3_light_block;
+#endif
 
 const RecompSyncTestModule recomp_d3d_draw_adapter_module = {"d3d_draw",
     sizeof draw_state, .live = &draw_state, .reset = recomp_d3d_draw_adapter_reset};
@@ -189,6 +218,9 @@ void recomp_d3d_draw_adapter_report_fvf(void)
 void recomp_d3d_draw_adapter_reset(void)
 {
     recomp_d3d_draw_reset(&draw_state);
+#ifndef RECOMP_DOAXBV_BINDINGS
+    memset(&doa3_light_block, 0, sizeof doa3_light_block);
+#endif
     draw_submitted = 0u;
     draw_declined = 0u;
     memset(draw_fvf_seen, 0, sizeof draw_fvf_seen);
@@ -795,7 +827,11 @@ static void attach_backbuffer_texture(
     if (recomp_d3d_texture_adapter_describe(resource, &backbuffer) &&
         backbuffer.data != 0u && !backbuffer.depth &&
         same_texture_storage(&draw->texture, &backbuffer)) {
+        /* Both backends sample their own back buffer and never read these bytes;
+           secondary stages keep theirs. */
         draw->texture_is_backbuffer = true;
+        draw->texture_bytes = NULL;
+        draw->texture_byte_count = 0u;
     }
 }
 
@@ -2430,6 +2466,117 @@ static void attach_doa3_fog(const RecompD3dVertexLayout *layout,
     draw->fog = fog;
 }
 
+static bool doa3_lights_current(uint32_t device)
+{
+    const Doa3LightBlock *b = &doa3_light_block;
+    if (!b->valid || b->device != device) return false;
+    const uint8_t *head_span = guest_span(device + DOA3_DEVICE_LIGHTS, 4u);
+    if (!head_span) return false;
+    uint32_t head;
+    memcpy(&head, head_span, sizeof head);
+    if (head != b->head) return false;
+    for (uint32_t i = 0u; i < b->count; ++i) {
+        const uint8_t *span = guest_span(b->addresses[i], 0x90u);
+        if (!span || memcmp(span, b->records[i], 0x90u) != 0) return false;
+    }
+    return true;
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool doa3_pack_lights(uint32_t device)
+{
+    Doa3LightBlock *b = &doa3_light_block;
+    memset(b, 0, sizeof *b); /* Invalid until doa3_apply_material finishes. */
+    const uint8_t *head_span = guest_span(device + DOA3_DEVICE_LIGHTS, 4u);
+    if (!head_span) return false;
+    uint32_t head;
+    memcpy(&head, head_span, sizeof head);
+    b->device = device;
+    b->head = head;
+    RecompD3dDirectionalLighting *result = &b->lit;
+    for (uint32_t light = head; light; ++result->count) {
+        const uint8_t *bytes = guest_span(light, 0x90u);
+        if (!bytes || result->count == 8u) return false;
+        const uint32_t i = result->count;
+        b->addresses[i] = light;
+        memcpy(b->records[i], bytes, 0x90u);
+        float l[36];
+        memcpy(l, b->records[i], sizeof l);
+        uint32_t type, next;
+        memcpy(&type, b->records[i], sizeof type);
+        memcpy(&next, b->records[i] + 0x8cu, sizeof next);
+        if (type != 1u && type != 2u && type != 3u) return false;
+        const uint32_t finite_count = type == 2u ? 26u : 24u;
+        for (uint32_t k = 1u; k < finite_count; ++k) if (!isfinite(l[k])) return false;
+        float length = sqrtf(l[16] * l[16] + l[17] * l[17] + l[18] * l[18]);
+        if ((type == 2u || type == 3u) && !(length > 0.0f)) return false;
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            result->colors[i][c] = l[1u + c];
+            b->light_specular[i][c] = l[5u + c];
+            b->light_ambient[i][c] = l[9u + c];
+            result->positions[i][c] = l[13u + c];
+            if (type == 2u || type == 3u) result->directions[i][c] = -l[16u + c] / length;
+            result->attenuation[i][c] = l[21u + c];
+        }
+        result->positions[i][3] = type == 2u ? 2.0f : (type == 1u ? 1.0f : 0.0f);
+        result->attenuation[i][3] = l[19];
+        if (type == 2u) {
+            const float phi = fminf(fmaxf(l[25], 0.0f), 3.14159265f);
+            const float theta = fminf(fmaxf(l[24], 0.0f), phi);
+            result->directions[i][3] = cosf(theta * 0.5f);
+            result->colors[i][3] = cosf(phi * 0.5f);
+            result->ambient[i][3] = l[20] > 0.0f ? l[20] : 0.0f;
+        }
+        light = next;
+    }
+    b->count = result->count;
+    return true;
+}
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool doa3_apply_material(uint32_t device, bool specular_enabled, uint32_t ambient)
+{
+    Doa3LightBlock *b = &doa3_light_block;
+    b->valid = false;
+    const uint8_t *m_bytes = guest_span(device + DOA3_DEVICE_MATERIAL, 0x44u);
+    if (!m_bytes) return false;
+    float m[17];
+    memcpy(m, m_bytes, sizeof m);
+    for (uint32_t i = 0u; i < 17u; ++i) if (!isfinite(m[i])) return false;
+    memcpy(b->material, m, sizeof m);
+    RecompD3dDirectionalLighting *result = &b->lit;
+    b->scene.specular_enabled = specular_enabled;
+    for (uint32_t c = 0u; c < 3u; ++c) {
+        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        b->scene.scene_ambient[c] = scene_c;
+        result->ambient_emissive[c] = m[12u + c] + m[4u + c] * scene_c;
+        result->material_diffuse[c] = m[c];
+    }
+    result->material_diffuse[3] = m[3];
+    for (uint32_t i = 0u; i < b->count; ++i) {
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            result->specular[i][c] = b->light_specular[i][c] * m[8u + c];
+            result->ambient[i][c] = b->light_ambient[i][c] * m[4u + c];
+            b->scene.light_ambient[i][c] = b->light_ambient[i][c];
+            b->scene.light_specular[i][c] = specular_enabled ? b->light_specular[i][c] : 0.0f;
+        }
+    }
+    b->power = m[16] > 0.0f ? m[16] : 1e-6f;
+    b->ambient = ambient;
+    b->specular = specular_enabled;
+    b->scene.valid = true;
+    b->valid = true;
+    return true;
+}
+
 /* Fixed-function lighting as 3925 programs it (0x001B7180): material at
    device +0xB18, active light list at +0x488 (0x90-byte records, next at
    +0x8C), LIGHTING/SPECULARENABLE/LOCALVIEWER/COLORVERTEX at 0x1C04F0..FC,
@@ -2458,82 +2605,71 @@ static void attach_doa3_lighting(uint32_t device, const RecompD3dVertexLayout *l
         stage[32] == DOA3(13u, 14u, 14u) && stage[34] == 2u && stage[35] == 1u &&
         stage[64] == 4u && stage[66] == 0u && stage[67] == 1u && stage[96] == 1u;
     if (stage[32] != 1u && !later_diffuse && !draw->modulate_texture_factor) return;
-    RecompD3dDirectionalLighting result = {0};
+    float stage_out[4];
     for (uint32_t channel = 0u; channel < 2u; ++channel) {
         uint32_t op = stage[channel * 4u], arg1 = stage[channel * 4u + 2u], arg2 = stage[channel * 4u + 3u];
         bool first = op == 2u || op == 4u, second = op == 3u || op == 4u;
         if (!first && !second) return;
         if ((first && arg1 > 2u) || (second && arg2 > 2u)) return;
-        result.stage[channel * 2u] = (first && arg1 == 2u) || (second && arg2 == 2u);
-        result.stage[channel * 2u + 1u] = (float)((first && arg1 < 2u) + (second && arg2 < 2u));
+        stage_out[channel * 2u] = (first && arg1 == 2u) || (second && arg2 == 2u);
+        stage_out[channel * 2u + 1u] = (float)((first && arg1 < 2u) + (second && arg2 < 2u));
     }
-    if (later_diffuse) result.stage[1] = 1.0f;
-    const float *m = (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 0x44u);
-    if (!m) return;
-    for (uint32_t i = 0u; i < 17u; ++i) if (!isfinite(m[i])) return;
+    if (later_diffuse) stage_out[1] = 1.0f;
+    const uint8_t *m_bytes = guest_span(device + DOA3_DEVICE_MATERIAL, 0x44u);
+    if (!m_bytes) return;
     const bool specular_enabled = *recomp_memory_u32(DOA3_LIGHTING + 4u) != 0u;
     const uint32_t ambient = *recomp_memory_u32(DOA3_AMBIENT);
-    if (scene_lights) scene_lights->specular_enabled = specular_enabled;
-    for (uint32_t c = 0u; c < 3u; ++c) {
-        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
-        if (scene_lights) scene_lights->scene_ambient[c] = scene_c;
-        result.ambient_emissive[c] = m[12u + c] + m[4u + c] * scene_c;
-        result.material_diffuse[c] = m[c];
+    const bool lights = doa3_lights_current(device);
+    if (!lights || specular_enabled != doa3_light_block.specular ||
+        ambient != doa3_light_block.ambient ||
+        memcmp(m_bytes, doa3_light_block.material, sizeof doa3_light_block.material) != 0) {
+        if (!lights && !doa3_pack_lights(device)) return;
+        if (!doa3_apply_material(device, specular_enabled, ambient)) return;
     }
-    result.material_diffuse[3] = m[3];
-    for (uint32_t light = *recomp_memory_u32(device + DOA3_DEVICE_LIGHTS); light; ++result.count) {
-        const float *l = (const float *)(const void *)guest_span(light, 0x90u);
-        if (!l || result.count == 8u) return;
-        const uint32_t type = ((const uint32_t *)l)[0], i = result.count;
-        if (type != 1u && type != 2u && type != 3u) return;
-        const uint32_t finite_count = type == 2u ? 26u : 24u;
-        for (uint32_t k = 1u; k < finite_count; ++k) if (!isfinite(l[k])) return;
-        float length = sqrtf(l[16] * l[16] + l[17] * l[17] + l[18] * l[18]);
-        if ((type == 2u || type == 3u) && !(length > 0.0f)) return;
-        for (uint32_t c = 0u; c < 3u; ++c) {
-            result.colors[i][c] = l[1u + c];
-            result.specular[i][c] = l[5u + c] * m[8u + c];
-            result.ambient[i][c] = l[9u + c] * m[4u + c];
-            result.positions[i][c] = l[13u + c];
-            if (type == 2u || type == 3u) result.directions[i][c] = -l[16u + c] / length;
-            result.attenuation[i][c] = l[21u + c];
-            if (scene_lights) {
-                scene_lights->light_ambient[i][c] = l[9u + c];
-                scene_lights->light_specular[i][c] = specular_enabled ? l[5u + c] : 0.0f;
-            }
-        }
-        result.positions[i][3] = type == 2u ? 2.0f : (type == 1u ? 1.0f : 0.0f);
-        result.attenuation[i][3] = l[19];
-        if (type == 2u) {
-            const float phi = fminf(fmaxf(l[25], 0.0f), 3.14159265f);
-            const float theta = fminf(fmaxf(l[24], 0.0f), phi);
-            result.directions[i][3] = cosf(theta * 0.5f);
-            result.colors[i][3] = cosf(phi * 0.5f);
-            result.ambient[i][3] = l[20] > 0.0f ? l[20] : 0.0f;
-        }
-        light = ((const uint32_t *)l)[0x23];
-    }
+    float worlds[4][16];
     for (uint32_t i = 0u; i <= layout->blend_weight_count; ++i) {
-        if (!read_transform(device, D3D_TRANSFORM_WORLD + i, result.world_transforms[i])) return;
-        /* Forest dust and similar flat billboards use a singular world matrix.
-           shortcut: keep zero normals so material alpha still applies; diffuse
-           light is lost, revisit if a lit surface ever uses one. */
-        recomp_d3d_normal_transform(result.world_transforms[i], result.normal_transforms[i]);
+        if (!read_transform(device, D3D_TRANSFORM_WORLD + i, worlds[i])) return;
     }
     /* LOCALVIEWER is off in DOA3: the viewer direction is eye-space -Z in world space. */
-    float view[16];
+    float view_out[4] = {0};
     if (specular_enabled) {
+        float view[16];
         if (*recomp_memory_u32(DOA3_LIGHTING + 8u) || !read_transform(device, D3D_TRANSFORM_VIEW, view)) return;
         float length = sqrtf(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]);
         if (!(length > 0.0f)) return;
-        for (uint32_t c = 0u; c < 3u; ++c) result.view[c] = -view[2u + 4u * c] / length;
-        result.view[3] = m[16] > 0.0f ? m[16] : 1e-6f;
+        for (uint32_t c = 0u; c < 3u; ++c) view_out[c] = -view[2u + 4u * c] / length;
+        view_out[3] = doa3_light_block.power;
     }
-    result.normalize = recomp_d3d_render_state_adapter_model()->normalize_normals != 0;
-    result.stage_mode = true;
-    result.enabled = true;
-    draw->directional = result;
-    if (scene_lights) scene_lights->valid = true;
+    _Static_assert(offsetof(RecompD3dDirectionalLighting, normal_transforms) +
+            sizeof draw->directional.normal_transforms == offsetof(RecompD3dDirectionalLighting, ambient_emissive) &&
+        offsetof(RecompD3dDirectionalLighting, world_transforms) +
+            sizeof draw->directional.world_transforms == offsetof(RecompD3dDirectionalLighting, positions) &&
+        offsetof(RecompD3dDirectionalLighting, view) +
+            sizeof draw->directional.view == offsetof(RecompD3dDirectionalLighting, stage),
+        "the cached light block skips only the matrices and the view");
+    RecompD3dDirectionalLighting *result = &draw->directional;
+    /* The matrices, view, and stage are per draw; everything else comes from the block. */
+    memset(result->normal_transforms, 0, sizeof result->normal_transforms);
+    memcpy(result->ambient_emissive, doa3_light_block.lit.ambient_emissive,
+        offsetof(RecompD3dDirectionalLighting, world_transforms) -
+            offsetof(RecompD3dDirectionalLighting, ambient_emissive));
+    memset(result->world_transforms, 0, sizeof result->world_transforms);
+    for (uint32_t i = 0u; i <= layout->blend_weight_count; ++i) {
+        memcpy(result->world_transforms[i], worlds[i], sizeof worlds[i]);
+        /* Forest dust and similar flat billboards use a singular world matrix.
+           shortcut: keep zero normals so material alpha still applies; diffuse
+           light is lost, revisit if a lit surface ever uses one. */
+        recomp_d3d_normal_transform(result->world_transforms[i], result->normal_transforms[i]);
+    }
+    memcpy(result->positions, doa3_light_block.lit.positions,
+        offsetof(RecompD3dDirectionalLighting, view) - offsetof(RecompD3dDirectionalLighting, positions));
+    memcpy(result->view, view_out, sizeof view_out);
+    memcpy(result->stage, stage_out, sizeof stage_out);
+    result->count = doa3_light_block.lit.count;
+    result->normalize = recomp_d3d_render_state_adapter_model()->normalize_normals != 0;
+    result->stage_mode = true;
+    result->enabled = true;
+    if (scene_lights) *scene_lights = doa3_light_block.scene;
 }
 
 /* Chrome materials (FUN_00156300 layer mode 0x1000000, e.g. Zack's third

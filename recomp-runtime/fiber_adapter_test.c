@@ -3,6 +3,7 @@
 #include "xbox_memory_layout.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -229,6 +230,37 @@ static int test_bindings_round_trip(const RecompFiberBindings *bindings)
     }
     passed &= switch_passed;
 
+    /* SyncTest compares the x87 slots a parked fiber still uses, not popped ones. */
+    {
+        static const struct { double popped, live; uint32_t equal; } x87[] = {
+            {1.0, 2.0, 1u}, {3.0, 2.0, 1u}, {1.0, 4.0, 0u}};
+        const size_t state_size = recomp_fiber_adapter_module.size;
+        void *states[2] = {calloc(1u, state_size), calloc(1u, state_size)};
+        if (states[0] == NULL || states[1] == NULL) {
+            free(states[0]);
+            free(states[1]);
+            return 0;
+        }
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            recomp_runtime.fpu_top = 7u;
+            recomp_runtime.fpu_stack[6] = x87[i].popped;
+            recomp_runtime.fpu_stack[7] = x87[i].live;
+            arguments[0] = second_handle;
+            prepare_call(1u, arguments);
+            adapter = recomp_fiber_lookup_manual(bindings->switch_to, bindings);
+            adapter();
+            recomp_fiber_adapter_module.save(states[i != 0u]);
+            if (i == 0u) recomp_fiber_adapter_module.save(states[1]);
+            passed &= expect_u32(
+                "fiber x87 compare",
+                recomp_fiber_adapter_module.equal(states[0], states[1], state_size),
+                x87[i].equal);
+        }
+        recomp_runtime.fpu_top = 0u;
+        free(states[0]);
+        free(states[1]);
+    }
+
     arguments[0] = second_handle;
     prepare_call(1u, arguments);
     adapter = recomp_fiber_lookup_manual(bindings->delete_fiber, bindings);
@@ -277,10 +309,69 @@ static int test_native_rewind(void)
     return passed;
 }
 
+static int test_runtime_x87_equal(void)
+{
+    const size_t state_size = recomp_runtime_state_size();
+    void *saved = calloc(1u, state_size);
+    void *other = calloc(1u, state_size);
+    int passed = saved != NULL && other != NULL;
+    if (!passed) {
+        free(saved);
+        free(other);
+        return 0;
+    }
+
+    /* Empty stack (top 0) ignores leftover values in all slots. */
+    recomp_runtime.fpu_top = 0u;
+    recomp_runtime.fpu_stack[7] = 1.0;
+    recomp_runtime_state_save(saved);
+    recomp_runtime.fpu_stack[7] = 9.0;
+    recomp_runtime_state_save(other);
+    passed &= expect_u32(
+        "runtime empty x87 ignores popped",
+        recomp_runtime_state_equal(saved, other, state_size),
+        1u);
+
+    /* Non-empty stack ignores popped slots (< top) and detects live slots (>= top). */
+    recomp_runtime.fpu_top = 5u;
+    recomp_runtime.fpu_stack[4] = 1.0;
+    recomp_runtime.fpu_stack[5] = 2.0;
+    recomp_runtime_state_save(saved);
+
+    recomp_runtime.fpu_stack[4] += 1.0;
+    recomp_runtime_state_save(other);
+    passed &= expect_u32(
+        "runtime x87 ignores popped slot",
+        recomp_runtime_state_equal(saved, other, state_size),
+        1u);
+    recomp_runtime.fpu_stack[4] -= 1.0;
+
+    recomp_runtime.fpu_stack[5] += 1.0;
+    recomp_runtime_state_save(other);
+    passed &= expect_u32(
+        "runtime x87 detects live slot",
+        recomp_runtime_state_equal(saved, other, state_size),
+        0u);
+    recomp_runtime.fpu_stack[5] -= 1.0;
+
+    recomp_runtime.fpu_top = 2u;
+    recomp_runtime_state_save(other);
+    passed &= expect_u32(
+        "runtime x87 detects fpu_top",
+        recomp_runtime_state_equal(saved, other, state_size),
+        0u);
+
+    recomp_runtime_state_restore(saved);
+    free(saved);
+    free(other);
+    return passed;
+}
+
 int recomp_fiber_adapter_test(void)
 {
     int passed = test_bindings_round_trip(&recomp_fiber_doaxbv_bindings);
     passed &= test_bindings_round_trip(&recomp_fiber_doa3_bindings);
+    passed &= test_runtime_x87_equal();
     passed &= test_native_rewind();
     return passed;
 }

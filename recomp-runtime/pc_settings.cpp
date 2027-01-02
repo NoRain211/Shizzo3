@@ -24,6 +24,20 @@ constexpr RecompPcChoice Renderers[] = {{"Direct3D 11", "false"}, {"Vulkan", "tr
 #endif
 constexpr RecompPcChoice Volumes[] = {{"0", "0", "0"}, {"25", "25", "0.25"}, {"50", "50", "0.5"}, {"75", "75", "0.75"}, {"100", "100", "1"}};
 constexpr RecompPcChoice Players[] = {{"Player 1", "0", "0"}, {"Player 2", "1", "1"}, {"Player 3", "2", "2"}, {"Player 4", "3", "3"}};
+constexpr RecompPcChoice SocdModes[] = {
+    {"Neutral", "neutral", "neutral"},
+    {"Up Priority", "up", "up"},
+    {"Last Input", "last", "last"},
+    {"Off", "off", "off"},
+};
+constexpr RecompPcChoice StickDeadzones[] = {
+    {"Off", "0", "0"},
+    {"10%", "10", "10"},
+    {"15%", "15", "15"},
+    {"20%", "20", "20"},
+    {"25%", "25", "25"},
+    {"30%", "30", "30"},
+};
 #ifndef RECOMP_DOA3_EUR_BINDINGS
 constexpr RecompPcChoice KoReplays[] = {{"Original", "original", "0"}, {"Dynamic", "dynamic", "dynamic"}};
 #endif
@@ -111,6 +125,10 @@ const RecompPcSetting recomp_pc_settings[] = {
 #endif
     {Page::Controllers, "Keyboard Plays", "The player the keyboard controls.", "keyboardPort", "RECOMP_KEYBOARD_PORT",
         CHOICES(Players), 0, false, false, true, Apply::KeyboardPort},
+    {Page::Controllers, "SOCD Cleaning", "Resolves opposite directions on a port.", "socd", "RECOMP_SOCD",
+        CHOICES(SocdModes), 0, true, false, false, Apply::Socd},
+    {Page::Controllers, "Stick Deadzone", "Round deadzone on both analog sticks.", "stickDeadzone", "RECOMP_STICK_DEADZONE",
+        CHOICES(StickDeadzones), 0, false, false, false, Apply::StickDeadzone},
 };
 const std::size_t recomp_pc_setting_count = std::size(recomp_pc_settings);
 

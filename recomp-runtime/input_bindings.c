@@ -96,6 +96,23 @@ static struct {
     {"l3", XBOX_LEFT_THUMB, -1, {KEY_TAB, RECOMP_INPUT_PAD_SOURCE_LS}},
 };
 
+/* Per-model controller binding overrides (for fight sticks and unmapped
+   joysticks alongside gamepads). */
+enum { MAX_PAD_MODEL_SETS = 16 };
+static struct {
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    int source[RECOMP_INPUT_BIND_COUNT];
+} pad_model_sets[MAX_PAD_MODEL_SETS];
+static unsigned pad_model_set_count;
+
+static int find_pad_model_locked(const char *id)
+{
+    if (id == NULL || id[0] == '\0') return -1;
+    for (unsigned i = 0u; i < pad_model_set_count; ++i)
+        if (strcmp(pad_model_sets[i].id, id) == 0) return (int)i;
+    return -1;
+}
+
 const char *recomp_input_host_binding_name(unsigned binding)
 {
     return binding < RECOMP_INPUT_BIND_COUNT ? bindings[binding].name : NULL;
@@ -297,6 +314,36 @@ void recomp_input_bindings_snapshot(bool pad, RecompInputBindingEntry entries[RE
     unlock_bindings();
 }
 
+void recomp_input_bindings_snapshot_pad(const char *id, RecompInputBindingEntry entries[RECOMP_INPUT_BIND_COUNT])
+{
+    ensure_loaded();
+    lock_bindings();
+    const int model = find_pad_model_locked(id);
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
+        entries[i].source = model >= 0 ? pad_model_sets[model].source[i] : bindings[i].source[1];
+        entries[i].button = bindings[i].button;
+        entries[i].analog = bindings[i].analog;
+    }
+    unlock_bindings();
+}
+
+uint16_t recomp_input_bindings_socd(RecompInputSocdState *state, unsigned mode, uint16_t buttons)
+{
+    static const uint16_t axes[2] = {XBOX_DPAD_UP | XBOX_DPAD_DOWN, XBOX_DPAD_LEFT | XBOX_DPAD_RIGHT};
+    const uint16_t pressed = buttons & (uint16_t)~state->held;
+    uint16_t out = buttons;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        const uint16_t axis = axes[i], fresh = pressed & axis;
+        if (fresh != 0u) state->latest = (uint16_t)((state->latest & ~axis) | (fresh != axis ? fresh : 0u));
+        if ((buttons & axis) != axis || mode == RECOMP_INPUT_SOCD_OFF) continue;
+        out &= (uint16_t)~axis;
+        if (mode == RECOMP_INPUT_SOCD_LAST) out |= state->latest & axis;
+        else if (mode == RECOMP_INPUT_SOCD_UP) out |= XBOX_DPAD_UP & axis;
+    }
+    state->held = buttons;
+    return out;
+}
+
 static const char *playstation_source_name(RecompInputPadFamily family, int source)
 {
     switch (source) {
@@ -371,4 +418,54 @@ bool recomp_input_host_load_keyboard_settings(const char *path)
     const bool ok = load_keyboard_file_locked(path);
     unlock_bindings();
     return ok;
+}
+
+int recomp_input_host_pad_bound(unsigned binding, const char *id)
+{
+    ensure_loaded();
+    if (binding >= RECOMP_INPUT_BIND_COUNT) return -1;
+    lock_bindings();
+    const int model = find_pad_model_locked(id);
+    const int source = model >= 0 ? pad_model_sets[model].source[binding] : bindings[binding].source[1];
+    unlock_bindings();
+    return source;
+}
+
+bool recomp_input_host_pad_bind(unsigned binding, const char *id, int source)
+{
+    ensure_loaded();
+    if (binding >= RECOMP_INPUT_BIND_COUNT || id == NULL || id[0] == '\0') return false;
+    if (source >= 0 && recomp_input_host_source_name(true, source) == NULL) return false;
+    lock_bindings();
+    int model = find_pad_model_locked(id);
+    if (model < 0) {
+        if (pad_model_set_count >= MAX_PAD_MODEL_SETS) {
+            unlock_bindings();
+            return false;
+        }
+        model = (int)pad_model_set_count++;
+        snprintf(pad_model_sets[model].id, sizeof pad_model_sets[model].id, "%s", id);
+        for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
+            pad_model_sets[model].source[i] = bindings[i].source[1];
+    }
+    if (source < 0) source = bindings[binding].defaults[1];
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
+        if (pad_model_sets[model].source[i] == source)
+            pad_model_sets[model].source[i] = pad_model_sets[model].source[binding];
+    pad_model_sets[model].source[binding] = source;
+    unlock_bindings();
+    return true;
+}
+
+void recomp_input_host_pad_reset(const char *id)
+{
+    ensure_loaded();
+    lock_bindings();
+    const int model = find_pad_model_locked(id);
+    if (model >= 0) {
+        if ((unsigned)model + 1u < pad_model_set_count)
+            pad_model_sets[model] = pad_model_sets[pad_model_set_count - 1u];
+        --pad_model_set_count;
+    }
+    unlock_bindings();
 }

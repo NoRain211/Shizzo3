@@ -34,7 +34,11 @@ typedef struct RecompNetplayStatsSample {
     uint32_t jitter_ms;  /* smoothed pad round-trip jitter in ms; 0 when unknown or steady */
     uint32_t delay;      /* the input delay the room picked, in frames */
     bool relay;          /* routed through the matchmaker relay, not direct */
+    bool pad_connected;  /* a controller is on the local player's port */
+    bool pad_in_use;     /* ... and it, not the keyboard, was pressed last */
 } RecompNetplayStatsSample;
+
+#define RECOMP_NETPLAY_PAD_LOST_TEXT "Controller disconnected - reconnect pad or use keyboard"
 
 /* One 125 ms bucket of the rolling history. */
 typedef struct RecompNetplayStatsPoint {
@@ -81,10 +85,15 @@ typedef struct RecompNetplayStatsMeter {
    whether the readout is on or not, so turning it on shows current numbers. */
 unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms);
-/* NETPLAY SETTINGS' NETWORK DISPLAY row: off and "ping" draw nothing here. */
+/* Follows the local player's controller through an online match, one call per
+   shown frame: true from when the one in use disconnects until one is back on
+   its port or the match ends. *in_use is the state between calls, false at first. */
+bool recomp_netplay_stats_pad_lost(bool *in_use, const RecompNetplayStatsSample *sample);
+/* NETPLAY SETTINGS' NETWORK DISPLAY row: off and "ping" draw nothing for the meter;
+   the controller disconnect notice still renders during live online matches. */
 void recomp_netplay_stats_set_enabled(bool on);
-/* The session overlay's hook: samples the session and draws the readout in
-   the bottom-right corner once per shown frame. */
+/* The session overlay's hook: samples the session and draws the disconnect
+   notice and (when enabled) the readout in the bottom-right corner once per shown frame. */
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target);
 
 /* The session's numbers for the meter (netplay_session.cpp). */
