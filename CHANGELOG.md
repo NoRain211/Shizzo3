@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.10.0 — 2027-01-02
+
+DOA2U and DOA4 costumes converted from your own discs, wet reflections on
+DOATEC Hong Kong, an Unlocks setting with full Europe unlocks, swimsuit fixes,
+audio device recovery, and faster rollback tracking on macOS and Linux. Both
+online players need 0.10.0: it cannot play against 0.9.x.
+
+### Added
+
+- **DOA2U costumes in DOA3** (#211, #219, #229). `tools/import_costumes.py --doa2u`
+  converts 164 costumes from your own DOA2U Disc 2 for the 14 shared fighters,
+  with hair, cloth, hands and faces. Guest RAM expands to 128 MiB so large
+  costumes fit outside the game's 64 MiB rollback space, and damaged or
+  oversized save costumes fall back to the disc's costume instead of stopping
+  the game.
+- **DOA4 costumes in DOA3** (#220, #229). `tools/import_costumes.py --doa4`
+  adds 83 more costumes for the shared fighters plus Christie, Brad Wong and
+  Hayate (needs both discs and Python with numpy).
+- **DOATEC Hong Kong wet street and polished floor reflections** (#224) under
+  **Water: Enhanced**, sharing one water shader across Direct3D 11, Vulkan and
+  Metal (#223).
+- **Unlocks setting** (#202, #212, #232). **Gameplay > Unlocks** in PC Settings
+  switches between **Everything** (default) and **Earn** (`RECOMP_UNLOCK_ALL=0`,
+  needs a new save to start locked).
+
+### Changed
+
+- **POSIX `mprotect` dirty-page tracking** (#237) replaces full 64 MiB RAM
+  comparisons during rollback on macOS and on Linux kernels without async
+  `userfaultfd`, with bounce buffers on `ReadFile` and Jukebox `bgm.afs` reads.
+- **Auto netplay input delay** (#237) raises the cap from 4 to 8 frames with
+  jitter bounded to 2 frames, and skips extra save-frame waits once an incoming
+  pad already requires a rewind.
+- **Audio voice reaping and movie conversion** (#235) move XAudio2 voice
+  destruction off the game and audio threads, add DirectSound buffer serials to
+  stop stale audio after rollback, and vectorize Sofdec YUV conversion with
+  SSE2.
+
+### Fixed
+
+- **Europe 3.2 unlocks** (#202, #232) now unlock every fighter as USA 3.0 and
+  Japan 3.1 do.
+- **Swimsuit fixes** (#226, #230, #236): kept fighters' ears on in swimsuits,
+  restored missing fabric on Christie's Diamond swimsuit, matched chest cloth
+  softness and clavicle alignment, skipped capture-pose residuals on soft
+  parts, and fingerprinted `doaxbv-suits.pack.gz` by SHA-256 across all three
+  launchers so updated packs unpack even when timestamps are older.
+- **Audio device loss recovery** (#235) retries missing or lost audio devices
+  every two seconds on XAudio2 and SDL3 instead of staying silent for the rest
+  of the session.
+- **AQUA PALACE water surface** (#222) keeps the stage's own tank water.
+- **PC Settings navigation** (#218, #221) stops held analog sticks and stale
+  key repeats from spamming directions, and keeps PC Settings open while
+  Start+Back is held.
+- **Steam overlay errors during disc listing** (#233, #217) no longer break
+  ISO builds on Linux/SteamOS.
+- **Rollback state checks** (#237) rewind combo HUD counters (including across
+  hidden rollback frames), compare full CPU/SIMD/flag state in SyncTest, and
+  confirm netplay frames before profile EOF truncation.
+
 ## 0.9.0 — 2026-12-25
 
 Settings inside the game, a new launcher, a stretched HUD, Versus against the
