@@ -2,13 +2,21 @@
 
 ## 0.10.0 — 2027-01-02
 
-DOA2U and DOA4 costumes converted from your own discs, wet reflections on
+120/180/240 FPS frame interpolation and VRR pacing, DOA2U and DOA4 costumes
+converted from your own discs, fighting-game controller options (SOCD,
+deadzone, fight sticks and port swaps), windowing polish, wet reflections on
 DOATEC Hong Kong, an Unlocks setting with full Europe unlocks, swimsuit fixes,
-audio device recovery, and faster rollback tracking on macOS and Linux. Both
-online players need 0.10.0: it cannot play against 0.9.x.
+audio device recovery, faster builds, and faster rollback tracking on macOS
+and Linux. Both online players need 0.10.0: it cannot play against 0.9.x.
 
 ### Added
 
+- **120, 180 and 240 FPS frame interpolation and VRR pacing** (#211, #234).
+  **Display > Frame Rate** (`60`, `120`, `180`, `240`) and **Display >
+  Variable Refresh** (G-SYNC / FreeSync) in the launchers and PC Settings
+  display interpolated frames across Direct3D 11, Vulkan and Metal while
+  keeping game logic, physics, audio, replays and netplay locked to 60 Hz.
+  The F3 performance overlay now reports output FPS (`OUT`).
 - **DOA2U costumes in DOA3** (#211, #219, #229). `tools/import_costumes.py --doa2u`
   converts 164 costumes from your own DOA2U Disc 2 for the 14 shared fighters,
   with hair, cloth, hands and faces. Guest RAM expands to 128 MiB so large
@@ -18,6 +26,17 @@ online players need 0.10.0: it cannot play against 0.9.x.
 - **DOA4 costumes in DOA3** (#220, #229). `tools/import_costumes.py --doa4`
   adds 83 more costumes for the shared fighters plus Christie, Brad Wong and
   Hayate (needs both discs and Python with numpy).
+- **Fighting-game controller options** (#238). **Controllers > SOCD Cleaning**
+  (`Neutral`, `Up Priority`, `Last Input`, `Off`), **Controllers > Stick
+  Deadzone** (`Off` to `30%`), interactive **Port 1–4** swaps in PC Settings,
+  SDL joystick fallback for unmapped fight sticks (plus
+  `private/gamecontrollerdb.txt`), and a disconnect notice with keyboard
+  fallback online.
+- **Windowing polish and screenshot toast** (#238). Swallows `Alt`/`F10` menu
+  activation, keeps presenting while dragging or resizing the Windows window,
+  hides the idle mouse cursor after 2.5 seconds (and at fullscreen start until
+  moved), keeps the display awake on Direct3D 11, and shows a brief toast when
+  F12 saves a screenshot.
 - **DOATEC Hong Kong wet street and polished floor reflections** (#224) under
   **Water: Enhanced**, sharing one water shader across Direct3D 11, Vulkan and
   Metal (#223).
@@ -27,19 +46,26 @@ online players need 0.10.0: it cannot play against 0.9.x.
 
 ### Changed
 
+- **Faster cold builds and rendering** (#238). Parallel lifting, overlapped
+  extraction and downloads, cached SDL3 reuse, skipping test binaries during
+  player builds, and a DOA3 light/material cache cut build time and draw
+  overhead.
 - **POSIX `mprotect` dirty-page tracking** (#237) replaces full 64 MiB RAM
   comparisons during rollback on macOS and on Linux kernels without async
   `userfaultfd`, with bounce buffers on `ReadFile` and Jukebox `bgm.afs` reads.
+  Windows snapshot init/reset also tracks written pages incrementally (#238).
 - **Auto netplay input delay** (#237) raises the cap from 4 to 8 frames with
   jitter bounded to 2 frames, and skips extra save-frame waits once an incoming
   pad already requires a rewind.
-- **Audio voice reaping and movie conversion** (#235) move XAudio2 voice
-  destruction off the game and audio threads, add DirectSound buffer serials to
-  stop stale audio after rollback, and vectorize Sofdec YUV conversion with
-  SSE2.
+- **Audio voice reaping and movie conversion** (#235, #238) move XAudio2 voice
+  destruction off the game and audio threads, add DirectSound buffer serials
+  and a fast path for stopped/same-millisecond voices, and vectorize Sofdec
+  YUV conversion with SSE2.
 
 ### Fixed
 
+- **Displays below 60 Hz on Direct3D 11** (#234) present without waiting for
+  the display so a 50 Hz screen does not slow the game.
 - **Europe 3.2 unlocks** (#202, #232) now unlock every fighter as USA 3.0 and
   Japan 3.1 do.
 - **Swimsuit fixes** (#226, #230, #236): kept fighters' ears on in swimsuits,
@@ -56,9 +82,10 @@ online players need 0.10.0: it cannot play against 0.9.x.
   Start+Back is held.
 - **Steam overlay errors during disc listing** (#233, #217) no longer break
   ISO builds on Linux/SteamOS.
-- **Rollback state checks** (#237) rewind combo HUD counters (including across
-  hidden rollback frames), compare full CPU/SIMD/flag state in SyncTest, and
-  confirm netplay frames before profile EOF truncation.
+- **Rollback state checks** (#237, #238) rewind combo HUD counters (including
+  across hidden rollback frames), compare full CPU/SIMD/flag state in SyncTest
+  while ignoring popped x87 slots, and confirm netplay frames before profile
+  EOF truncation.
 
 ## 0.9.0 — 2026-12-25
 
