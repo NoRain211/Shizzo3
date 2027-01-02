@@ -112,13 +112,33 @@ $packed = Join-Path $root 'recipes\doaxbv-suits.pack.gz'
 if (-not (Test-Path $packed)) { $packed = Join-Path $root 'private\doaxbv-suits.pack.gz' }
 $pack = Join-Path $root 'private\doaxbv-suits.pack'
 if ($swimsuits -and $env:RECOMP_DOAXBV_DISC -and (Test-Path $packed)) {
-    $packedTime = (Get-Item $packed).LastWriteTimeUtc
-    if (-not (Test-Path $pack) -or [Math]::Abs(((Get-Item $pack).LastWriteTimeUtc - $packedTime).TotalSeconds) -gt 1) {
+    $stampFile = "$pack.stamp"
+    $fs = [IO.File]::OpenRead($packed)
+    try {
+        $size = $fs.Length
+        $tailLen = [int][Math]::Min(8L, $size)
+        $tail = New-Object byte[] $tailLen
+        if ($tailLen -gt 0) {
+            [void]$fs.Seek(-$tailLen, [IO.SeekOrigin]::End)
+            $read = 0
+            while ($read -lt $tailLen) {
+                $n = $fs.Read($tail, $read, $tailLen - $read)
+                if ($n -le 0) { break }
+                $read += $n
+            }
+        }
+        $fingerprint = "$($size):" + ([BitConverter]::ToString($tail) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $fs.Dispose()
+    }
+    $cached = if (Test-Path $stampFile) { ([IO.File]::ReadAllText($stampFile)).Trim() } else { $null }
+    if (-not (Test-Path $pack) -or $cached -ne $fingerprint) {
         $in = [IO.File]::OpenRead($packed); $out = [IO.File]::Create("$pack.tmp")
         $gz = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
         $gz.CopyTo($out); $gz.Dispose(); $out.Dispose(); $in.Dispose()
         Move-Item -Force "$pack.tmp" $pack
-        (Get-Item $pack).LastWriteTimeUtc = $packedTime
+        [IO.File]::WriteAllText("$stampFile.tmp", $fingerprint)
+        Move-Item -Force "$stampFile.tmp" $stampFile
     }
     $env:RECOMP_COSTUME_PACK = $pack
     if ($saved -and $saved.swimsuit_start_favorite) { $env:RECOMP_COSTUME_START_FAVORITE = '1' }

@@ -249,12 +249,16 @@ class SuitPackTests(unittest.TestCase):
                 with patch("gzip.open") as unpack:
                     self.assertEqual(suit_pack(), pack)
                     unpack.assert_not_called()
-                # An update can be packaged before the player unpacked the last one.
-                for text, age in ((b"two", 2), (b"three", -2)):
+                # An update can arrive with any mtime, including identical or 1 s apart.
+                base_mtime = packed.stat().st_mtime
+                for text, age in ((b"two", 0), (b"three", 1), (b"four", -1), (b"five", -10)):
                     packed.write_bytes(gzip.compress(text))
-                    os.utime(packed, (pack.stat().st_mtime + age,) * 2)
+                    os.utime(packed, (base_mtime + age,) * 2)
                     self.assertEqual(suit_pack(), pack)
                     self.assertEqual(pack.read_bytes(), text)
+                with patch("gzip.open") as unpack:
+                    self.assertEqual(suit_pack(), pack)
+                    unpack.assert_not_called()
 
 
 class UpdateRebuildTests(unittest.TestCase):

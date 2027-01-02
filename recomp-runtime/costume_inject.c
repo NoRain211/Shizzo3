@@ -1665,15 +1665,16 @@ static void rest_position(const Part *p, const float bind[16], uint32_t v, float
 }
 
 /* The recipes' softness masks were captured per part, so skin can swing further
-   than the fabric over it and show through. Fabric within 1 cm of the skin
-   takes the skin's softness, fading back to its own at 2 cm. */
+   than the fabric over it and show through. Fabric within 1 cm of skin that
+   shares the same chest spring gain and limit takes the skin's softness, fading
+   back to its own at 2 cm. */
 static void match_chest_softness(Asset *a)
 {
     enum { NEAREST = 6 };
     size_t count = 0;
     for (uint32_t i = 0; i < a->part_count; ++i)
         if (!(a->parts[i].flags & 16u) && soft_chest_bind(&a->parts[i])) count += a->parts[i].vertex_count;
-    float (*flesh)[4] = count ? malloc(count * sizeof *flesh) : NULL;
+    float (*flesh)[6] = count ? malloc(count * sizeof *flesh) : NULL;
     a->chest_matched = flesh || !count; /* out of memory: try again next pose */
     if (!flesh) return;
     count = 0;
@@ -1684,6 +1685,8 @@ static void match_chest_softness(Asset *a)
         for (uint32_t v = 0; v < p->vertex_count; ++v, ++count) {
             rest_position(p, bind, v, flesh[count]);
             flesh[count][3] = p->mask[v];
+            flesh[count][4] = p->soft_params[2];
+            flesh[count][5] = p->soft_params[3];
         }
     }
     for (uint32_t i = 0; i < a->part_count; ++i) {
@@ -1695,6 +1698,8 @@ static void match_chest_softness(Asset *a)
             rest_position(p, bind, v, at);
             for (unsigned k = 0; k < NEAREST; ++k) best[k] = INFINITY;
             for (size_t s = 0; s < count; ++s) {
+                if (fabsf(flesh[s][4] - p->soft_params[2]) > 1e-5f ||
+                    fabsf(flesh[s][5] - p->soft_params[3]) > 1e-5f) continue;
                 const float x = flesh[s][0] - at[0], y = flesh[s][1] - at[1], z = flesh[s][2] - at[2];
                 const float d = x * x + y * y + z * z;
                 if (d >= best[NEAREST - 1]) continue;
@@ -1703,6 +1708,7 @@ static void match_chest_softness(Asset *a)
                 best[k] = d;
                 soft[k] = flesh[s][3];
             }
+            if (!(best[0] < INFINITY)) continue;
             const float share = clamp01((0.02f - sqrtf(best[0])) / 0.01f);
             if (share == 0.0f) continue;
             float sum = 0.0f, total = 0.0f;

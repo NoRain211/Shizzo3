@@ -225,17 +225,40 @@ static class Game
         if (!File.Exists(packed)) packed = Private("doaxbv-suits.pack.gz");
         if (!File.Exists(packed)) return;
         // The runtime reads the suit recipes unpacked, so unpack once into private\.
-        // Stamp the unpacked file with the archive's time so any update replaces it.
+        // Record the archive size + 8-byte gzip trailer (CRC32 + ISIZE) in a sidecar
+        // stamp so any replacement archive refreshes the cache regardless of mtime.
         string pack = Private("doaxbv-suits.pack");
-        DateTime packedTime = File.GetLastWriteTimeUtc(packed);
-        if (!File.Exists(pack) || Math.Abs((File.GetLastWriteTimeUtc(pack) - packedTime).TotalSeconds) > 1.0)
+        string stampFile = pack + ".stamp";
+        string fingerprint;
+        using (var fs = File.OpenRead(packed))
+        {
+            long size = fs.Length;
+            int tailLen = (int)Math.Min(8L, size);
+            byte[] tail = new byte[tailLen];
+            if (tailLen > 0)
+            {
+                fs.Seek(-tailLen, SeekOrigin.End);
+                int read = 0;
+                while (read < tailLen)
+                {
+                    int n = fs.Read(tail, read, tailLen - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+            }
+            fingerprint = size + ":" + BitConverter.ToString(tail).Replace("-", "").ToLowerInvariant();
+        }
+        string cached = File.Exists(stampFile) ? File.ReadAllText(stampFile).Trim() : null;
+        if (!File.Exists(pack) || cached != fingerprint)
         {
             using (var input = new GZipStream(File.OpenRead(packed), CompressionMode.Decompress))
             using (var output = File.Create(pack + ".tmp"))
                 input.CopyTo(output);
             File.Delete(pack);
             File.Move(pack + ".tmp", pack);
-            File.SetLastWriteTimeUtc(pack, packedTime);
+            File.WriteAllText(stampFile + ".tmp", fingerprint);
+            File.Delete(stampFile);
+            File.Move(stampFile + ".tmp", stampFile);
         }
         env["RECOMP_COSTUME_PACK"] = pack;
         if (Bool(settings, "swimsuit_start_favorite", false)) env["RECOMP_COSTUME_START_FAVORITE"] = "1";

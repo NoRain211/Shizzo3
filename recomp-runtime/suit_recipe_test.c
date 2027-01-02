@@ -177,20 +177,22 @@ static void check_soft_capture_residual(const char *disc_path)
     RecompSuitDisc *disc = recomp_suit_disc_open(disc_path);
     CHECK(disc != NULL);
     if (!disc) return;
-    /* Three single-part recipes reading the same type-0 record (v1=(1,0,0)):
+    /* Four single-part recipes reading the same type-0 record (v1=(1,0,0)):
        0: soft part with near-identity residual A -> A ignored, v1 stays (1,0,0).
        1: soft part with large placement A (t=(0,0.07,0.12)) -> A applied.
-       2: rigid part with the same near-identity A -> A applied. */
-    const unsigned flags[3] = {0x16u, 0x16u, 0x12u};
-    const float mats[3][16] = {
+       2: rigid part with the same near-identity A -> A applied.
+       3: soft part with zero translation and scale (1.1,1,1) -> A applied. */
+    const unsigned flags[4] = {0x16u, 0x16u, 0x12u, 0x16u};
+    const float mats[4][16] = {
         {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
         {1,0,0,0,                0,1,0,0,           0,0,1,0,           0,0.07f,0.12f,1},
         {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
+        {1.1f,0,0,0,             0,1,0,0,           0,0,1,0,           0,0,0,1},
     };
-    const float expect_x[3] = {1.0f, 1.0f, 0.995f};
-    const float expect_y[3] = {0.0f, 0.07f, 0.006f};
-    const float expect_z[3] = {0.0f, 0.12f, -0.0105f};
-    for (int k = 0; k < 3; ++k) {
+    const float expect_x[4] = {1.0f, 1.0f, 0.995f, 1.1f};
+    const float expect_y[4] = {0.0f, 0.07f, 0.006f, 0.0f};
+    const float expect_z[4] = {0.0f, 0.12f, -0.0105f, 0.0f};
+    for (int k = 0; k < 4; ++k) {
         Buf rec = {0};
         put(&rec, "DXR1", 4); u32(&rec, 1); u32(&rec, 4); put(&rec, "HEAD", 4); u32(&rec, 0); u32(&rec, 1);
         u32(&rec, 32); u32(&rec, 0x112); u32(&rec, 4); u32(&rec, 2); u32(&rec, (unsigned)-1); u32(&rec, flags[k]); u32(&rec, 1);
