@@ -225,14 +225,33 @@ static class Game
         if (!File.Exists(packed)) packed = Private("doaxbv-suits.pack.gz");
         if (!File.Exists(packed)) return;
         // The runtime reads the suit recipes unpacked, so unpack once into private\.
+        // Record the archive SHA-256 in a sidecar stamp so any replacement archive
+        // refreshes the cache regardless of mtime.
         string pack = Private("doaxbv-suits.pack");
-        if (!File.Exists(pack) || File.GetLastWriteTimeUtc(pack) < File.GetLastWriteTimeUtc(packed))
+        string stampFile = pack + ".stamp";
+        string fingerprint;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        using (var fs = File.OpenRead(packed))
+            fingerprint = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        string cached = null;
+        try { if (File.Exists(stampFile)) cached = File.ReadAllText(stampFile).Trim(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (!File.Exists(pack) || cached != fingerprint)
         {
             using (var input = new GZipStream(File.OpenRead(packed), CompressionMode.Decompress))
             using (var output = File.Create(pack + ".tmp"))
                 input.CopyTo(output);
             File.Delete(pack);
             File.Move(pack + ".tmp", pack);
+            try
+            {
+                File.WriteAllText(stampFile + ".tmp", fingerprint);
+                File.Delete(stampFile);
+                File.Move(stampFile + ".tmp", stampFile);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
         env["RECOMP_COSTUME_PACK"] = pack;
         if (Bool(settings, "swimsuit_start_favorite", false)) env["RECOMP_COSTUME_START_FAVORITE"] = "1";
