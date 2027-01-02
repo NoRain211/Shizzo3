@@ -153,10 +153,15 @@ void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
 {
     static RecompNetplayStatsMeter meter;
     static bool pad_in_use;
+    static uint32_t pad_session;
     /* Sample with the readout off too: a session that ends clears the meter, and
        turning the row on mid-session shows this session's numbers, not the last one's. */
     RecompNetplayStatsSample sample;
     (void)recomp_netplay_session_stats(&sample);
+    if (sample.session != pad_session) {
+        pad_in_use = false;
+        pad_session = sample.session;
+    }
     const bool pad_lost = recomp_netplay_stats_pad_lost(&pad_in_use, &sample);
     const unsigned count = recomp_netplay_stats_frame(&meter, &sample, (double)SDL_GetTicksNS() / 1e6);
     const bool show_stats = enabled && count != 0u;

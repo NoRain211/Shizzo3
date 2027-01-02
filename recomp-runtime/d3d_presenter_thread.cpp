@@ -259,6 +259,7 @@ void run(PresenterThread &thread, RecompD3dPresenterConfig config)
     }
     thread.changed.notify_all();
     if (created != RECOMP_D3D_PRESENTER_OK) return;
+    d3d11_backend_set_external_pump(backend, true);
 
     D3dCapturePacket::Size peak{};
     timer_thread = &thread;

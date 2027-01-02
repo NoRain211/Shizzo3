@@ -15,13 +15,15 @@
 #include <windows.h>
 #endif
 
-/* When the mouse pointer over the game's picture is hidden: always in
-   fullscreen, and in a window once it has rested. ImGui overlays take no mouse
-   input (NoInputs). Times are host milliseconds from any one clock. */
+/* When the mouse pointer over the game's picture is hidden: immediately at
+   startup in fullscreen until moved, and after kRestMs at rest in both
+   windowed and fullscreen modes (so mouse-driven PC Settings remains usable
+   when the player moves the mouse in fullscreen). Times are host milliseconds
+   from any one clock. */
 struct RecompCursorIdle {
     static constexpr uint64_t kRestMs = 2500u;
 
-    uint64_t moved_ms = 0u; // 0 = the rest starts at the first check
+    uint64_t moved_ms = 0u; // 0 = no movement yet (hidden immediately in fullscreen)
     int x = INT_MIN, y = INT_MIN;
     bool hiding = false;    // the last answer applied (Direct3D 11's window)
 
@@ -36,8 +38,13 @@ struct RecompCursorIdle {
 
     bool hidden(bool fullscreen, bool focused, uint64_t now_ms)
     {
-        if (moved_ms == 0u) moved_ms = now_ms;
-        return focused && (fullscreen || now_ms - moved_ms >= kRestMs);
+        if (!focused) return false;
+        if (moved_ms == 0u) {
+            if (fullscreen) return true;
+            moved_ms = now_ms;
+            return false;
+        }
+        return now_ms - moved_ms >= kRestMs;
     }
 
     // Apply a visibility transition only when the pointer is over the client area;

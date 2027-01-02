@@ -490,6 +490,7 @@ struct RecompD3dPresenter {
     unsigned preferred_fullscreen = 1u;
     bool exclusive = false;            // the swap chain is in DXGI exclusive fullscreen
     bool toggle_requested = false;     // F11 or Alt+Enter, applied after the next present
+    bool external_pump = false;        // presenter thread owns PeekMessageW/DispatchMessageW
     RecompCursorIdle cursor;
     unsigned display_mode_applied = 0u;
     bool widescreen = false;
@@ -4096,7 +4097,10 @@ RecompD3dPresenterError submitPresent(
     /* Three distinct conditions used to collapse into one HOST_FAILURE code,
        so a stop here named the symptom and not the cause. Name each one. */
     {
-        const bool pumped = pumpMessages(presenter);
+        const bool pumped = presenter->external_pump ? true : pumpMessages(presenter);
+        if (presenter->external_pump && presenter->window != nullptr) {
+            recompRestCursor(presenter->window, presenter->cursor, presenter->fullscreen);
+        }
         if (pumped && presenter->close_requested) {
             return RECOMP_D3D_PRESENTER_CLOSED;
         }
@@ -4288,7 +4292,7 @@ RecompD3dPresenterError submitPresent(
             std::fprintf(stderr, "recomp d3d presenter: window did not get the focus\n");
         }
         UpdateWindow(presenter->window);
-        if (!pumpMessages(presenter)) {
+        if (!presenter->external_pump && !pumpMessages(presenter)) {
             return RECOMP_D3D_PRESENTER_HOST_FAILURE;
         }
         if (presenter->close_requested) {
@@ -4547,6 +4551,13 @@ RecompD3dPresenterError d3d11_backend_destroy(
 void d3d11_backend_set_immediate_present(bool enabled)
 {
     immediate_present = enabled;
+}
+
+void d3d11_backend_set_external_pump(RecompD3dPresenter *presenter, bool enabled)
+{
+    if (presenter != nullptr) {
+        presenter->external_pump = enabled;
+    }
 }
 
 

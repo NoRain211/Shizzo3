@@ -62,12 +62,6 @@ if(WIN32)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
     endif()
-    # Pre-seed known x86-64 llvm-mingw (Clang + UCRT) compiler/header/libc probes so cold
-    # Windows configures skip ~200 sequential try_compile subprocesses in FetchContent deps.
-    if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SIZEOF_VOID_P EQUAL 8
-            AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|x64)$")
-        include("${CMAKE_CURRENT_SOURCE_DIR}/llvm_mingw_probes.cmake")
-    endif()
     option(RECOMP_USE_CACHED_SDL3 "Use a cached SDL3 package on Windows" OFF)
     include(FetchContent)
     if(RECOMP_USE_CACHED_SDL3)

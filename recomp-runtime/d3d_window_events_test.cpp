@@ -26,9 +26,15 @@ static void testCursor()
     cursor.moved(5, 5, start + 5000u + rest);
     expect("the same point again is not movement", cursor.hidden(false, true, start + 5000u + rest));
     expect("an unfocused window shows it", !cursor.hidden(false, false, start + 5000u + rest));
+    RecompCursorIdle fs_fresh;
+    expect("fullscreen hides pointer before any movement", fs_fresh.hidden(true, true, start));
+    expect("unfocused fullscreen shows fresh pointer", !fs_fresh.hidden(true, false, start));
+    fs_fresh.moved(6, 5, start + 1000u);
+    expect("moving in fullscreen shows pointer for mouse menus", !fs_fresh.hidden(true, true, start + 1000u));
+    expect("fullscreen hides pointer again after rest", fs_fresh.hidden(true, true, start + 1000u + rest));
+    expect("unfocused fullscreen shows rested pointer", !fs_fresh.hidden(true, false, start + 1000u + rest));
     cursor.moved(6, 5, start + 9000u);
-    expect("fullscreen hides a moving pointer", cursor.hidden(true, true, start + 9000u));
-    expect("unfocused fullscreen shows it", !cursor.hidden(true, false, start + 9000u));
+    expect("moving shows pointer in fullscreen", !cursor.hidden(true, true, start + 9000u));
     expect("leaving fullscreen shows a pointer that just moved", !cursor.hidden(false, true, start + 9000u));
 
     // A failed cursor-position query (or pointer outside the client area) must not

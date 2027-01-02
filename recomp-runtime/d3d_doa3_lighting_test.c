@@ -31,6 +31,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
     return false;
 }
 bool recomp_scene_freeze_overlay_hidden(void) { return false; }
+bool recomp_save_pending(void) { return false; }
 const RecompFiberModel *recomp_fiber_adapter_model(void) { return NULL; }
 void recomp_kernel_wait_for_vblank(uint64_t deadline_ns) { (void)deadline_ns; }
 RecompFunction recomp_lookup_manual(uint32_t guest_address) { (void)guest_address; return NULL; }

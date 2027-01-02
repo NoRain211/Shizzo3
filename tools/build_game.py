@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from build_prerequisites import (ensure_windows_sdl3_cache, ffmpeg, find_windows_sdl3_cache,
+from build_prerequisites import (ensure_windows_sdl3_cache, find_windows_sdl3_cache,
                                  prefetch_cmake_downloads)
 from disc_source import Xdvdfs
 from extract_iso import check_path, extract, run_logged, sha256
@@ -140,8 +141,9 @@ def prepare_program_stubs(generated, build_dir, manifest_sha256, forwards_name="
     if not chunks or not dispatch.is_file():
         return
     hand_sources = sorted(
-        path for path in (*runtime_dir.glob("*.c"), *runtime_dir.glob("*.cpp"))
-        if not _STUB_HAND_EXCLUDE_RE.search(path.name)
+        (path for path in (*runtime_dir.glob("*.c"), *runtime_dir.glob("*.cpp"))
+         if not _STUB_HAND_EXCLUDE_RE.search(path.name)),
+        key=lambda path: path.name,
     )
     build_dir = Path(build_dir)
     missing_source = build_dir / "recomp_program_missing.c"
@@ -194,7 +196,7 @@ def stage_xbe_from_iso(iso):
         return None, None, None
     try:
         xdvdfs = Xdvdfs(str(iso))
-    except (OSError, ValueError):
+    except (OSError, ValueError, struct.error):
         return None, None, None
     stage_dir = None
     try:
@@ -216,7 +218,7 @@ def stage_xbe_from_iso(iso):
         staged_xbe = Path(stage_dir.name) / "default.xbe"
         staged_xbe.write_bytes(data)
         return staged_xbe.resolve(), version, stage_dir
-    except (OSError, ValueError):
+    except (OSError, ValueError, struct.error):
         if stage_dir is not None:
             stage_dir.cleanup()
         return None, None, None
@@ -868,7 +870,7 @@ def build(source, movies=True, extractor=None, costumes=True):
     staged_xbe = xbe_stage_dir = None
     defer_iso_import = False
     background_pool = None
-    import_future = prefetch_future = ffmpeg_future = packs_future = None
+    import_future = prefetch_future = packs_future = None
     build_ok = False
     try:
         has_extraction = any((i / "receipt.json").is_file() and extracted_disc(i).is_dir() for i in extractions())
@@ -880,6 +882,8 @@ def build(source, movies=True, extractor=None, costumes=True):
             if shutil.which(str(resolved_extractor)):
                 staged_xbe, version, xbe_stage_dir = stage_xbe_from_iso(source)
                 if staged_xbe is not None:
+                    if version.get("pp") and japan_base_disc() is None:
+                        raise ValueError("DOA3++ needs a Japan 3.1 build first (private/play-disc-jp not found)")
                     xbe = staged_xbe
                     defer_iso_import = True
         if not defer_iso_import:
@@ -898,9 +902,21 @@ def build(source, movies=True, extractor=None, costumes=True):
             print(f"Linking the disc into private/{play}" + ("" if movies else " without movies"), flush=True)
             prepare_play_disc(disc, movies, play, base=base, verify=bool(version.get("pp")))
 
-        # Overlap ISO extraction, CMake archive prefetch, Windows SDL3 cache, ffmpeg,
+        # A build folder cannot change generator; earlier Windows builds used
+        # Visual Studio, then Ninja with w64devkit's GCC. Clear stale/moved
+        # build folders before prefetching downloads into build_dir.
+        generator = ["-G", "MinGW Makefiles" if windows else "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                     "-DRECOMP_BUILD_TESTS=OFF"]
+        cache = build_dir / "CMakeCache.txt"
+        # A move leaves FetchContent's _deps subbuilds stale too, even once the root cache is gone, so the
+        # whole folder goes, downloads included.
+        if build_dir.exists() and (cache_moved(build_dir, ROOT / "recomp-runtime") or cache.exists() and
+                                   f"CMAKE_GENERATOR:INTERNAL={generator[1]}\n" not in cache.read_text(errors="replace")):
+            shutil.rmtree(build_dir)
+
+        # Overlap ISO extraction, CMake archive prefetch, Windows SDL3 cache,
         # and costume pack downloads with lifting and compiling.
-        background_pool = ThreadPoolExecutor(max_workers=4 if windows else 3)
+        background_pool = ThreadPoolExecutor(max_workers=3)
         if defer_iso_import:
             import_future = background_pool.submit(find_disc, source, movies, extractor)
 
@@ -916,14 +932,6 @@ def build(source, movies=True, extractor=None, costumes=True):
             return None
 
         prefetch_future = background_pool.submit(prepare_cmake)
-        if windows:
-            def fetch_ffmpeg():
-                try:
-                    ffmpeg(ROOT)
-                except (OSError, ValueError, http.client.HTTPException) as error:
-                    print(f"{error} DOA4 soundtrack imports need an ffmpeg on PATH until a build fetches one.")
-
-            ffmpeg_future = background_pool.submit(fetch_ffmpeg)
         if costumes and not version["eur"]:
             packs_future = background_pool.submit(_prefetch_costume_packs, play)
 
@@ -951,6 +959,11 @@ def build(source, movies=True, extractor=None, costumes=True):
                         "--gen-dir", generated, "--output-dir", work / "metadata"],
                        work / "lift.log", ROOT)
             use_windows_newlines(generated)
+        # Surface an early background ISO extraction failure before compiling.
+        if import_future is not None and import_future.done():
+            exc = import_future.exception()
+            if exc is not None:
+                raise exc
         # run_logged refuses a log that exists, and a reused program folder still has the old ones.
         for log in ("configure.log", "build.log"):
             (work / log).unlink(missing_ok=True)
@@ -968,16 +981,6 @@ def build(source, movies=True, extractor=None, costumes=True):
             except Exception:
                 cached_sdl3 = None
 
-        # A build folder cannot change generator; earlier Windows builds used
-        # Visual Studio, then Ninja with w64devkit's GCC.
-        generator = ["-G", "MinGW Makefiles" if windows else "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                     "-DRECOMP_BUILD_TESTS=OFF"]
-        cache = build_dir / "CMakeCache.txt"
-        # A move leaves FetchContent's _deps subbuilds stale too, even once the root cache is gone, so the
-        # whole folder goes, downloads included.
-        if build_dir.exists() and (cache_moved(build_dir, ROOT / "recomp-runtime") or cache.exists() and
-                                   f"CMAKE_GENERATOR:INTERNAL={generator[1]}\n" not in cache.read_text(errors="replace")):
-            shutil.rmtree(build_dir)
         if windows:
             generator += ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
             if cached_sdl3 is not None:
@@ -1052,15 +1055,13 @@ def build(source, movies=True, extractor=None, costumes=True):
         if background_pool is not None:
             try:
                 if build_ok:
-                    if ffmpeg_future is not None:
-                        ffmpeg_future.result()
                     if packs_future is not None:
                         try:
                             packs_future.result()
                         except Exception:
                             pass
                 elif any(f is not None and not f.done()
-                         for f in (import_future, prefetch_future, ffmpeg_future, packs_future)):
+                         for f in (import_future, prefetch_future, packs_future)):
                     print("Waiting for background tasks to finish...", flush=True)
             finally:
                 background_pool.shutdown(wait=True, cancel_futures=not build_ok)

@@ -155,8 +155,8 @@ void recomp_overlay_take(RecompOverlayText *text)
 {
     if (text == NULL) return;
     recomp_overlay_clear(text);
-    const double now_ms = recomp_host_monotonic_ms();
     lock();
+    const double now_ms = recomp_host_monotonic_ms();
     for (unsigned i = 0u; i < RECOMP_OVERLAY_SOURCES; ++i) {
         if (recomp_overlay_empty(&published[i])) continue;
         *text = published[i];

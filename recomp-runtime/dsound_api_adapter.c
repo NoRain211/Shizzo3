@@ -1321,7 +1321,9 @@ static void buffer_get_status_fast(void)
     }
     Buffer *buffer = buffer_at(kernel_arg(1u));
     const uint64_t now = now_ms(); /* each read moves the guest clock a tick */
-    if (buffer->model.playing && now > buffer->model.last_ms) {
+    const bool needs_loop_wrap = (buffer->model.play_flags & RECOMP_DSOUND_PLAY_LOOPING) != 0u &&
+        buffer->model.cursor_bytes >= buffer->model.loop_end_bytes;
+    if ((buffer->model.playing && now > buffer->model.last_ms) || needs_loop_wrap) {
         LOCK_AUDIO();
         recomp_dsound_buffer_cursor(&buffer->model, now);
         UNLOCK_AUDIO();

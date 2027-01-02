@@ -4092,6 +4092,7 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(
     }
 
     auto *p = *presenter;
+    if (!SDL_CursorVisible()) (void)SDL_ShowCursor();
     p->precompile_stop = true;
     if (p->precompile_thread.joinable()) {
         p->precompile_thread.join();

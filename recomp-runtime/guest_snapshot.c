@@ -474,8 +474,14 @@ void recomp_guest_ram_set_end(size_t (*end)(void)) { ram_end = end; }
 
 size_t recomp_snapshots_used(const RecompGuestSnapshots *s)
 {
-    const size_t end = ram_end != NULL ? ram_end() : s->size;
-    return end < s->size ? end : s->size;
+    if (ram_end == NULL) return s->size;
+    const size_t end = ram_end();
+    if (end >= s->size) return s->size;
+    /* Round up to a snapshot page so partial trailing pages are never dropped
+       and kernel write-watch APIs (GetWriteWatch / UFFDIO_WRITEPROTECT /
+       PAGEMAP_SCAN) always receive a page-aligned length. */
+    const size_t aligned = end > SIZE_MAX - (PAGE - 1u) ? s->size : (end + (PAGE - 1u)) & ~(PAGE - 1u);
+    return aligned < s->size ? aligned : s->size;
 }
 
 #ifdef _WIN32
@@ -487,9 +493,10 @@ static const RecompGuestSnapshots *watch_owner;
 
 static void reset_tracking(RecompGuestSnapshots *s)
 {
+    const size_t used = recomp_snapshots_used(s);
 #ifdef _WIN32
     if (s->write_watch) {
-        ResetWriteWatch(s->ram, recomp_snapshots_used(s));
+        if (used != 0u) ResetWriteWatch(s->ram, used);
         watch_owner = s;
     }
 #else
@@ -516,8 +523,9 @@ static void reset_tracking(RecompGuestSnapshots *s)
 #ifdef RECOMP_LINUX_WRITE_WATCH
     /* Init only enables write_watch for a block with a slot, and the caller
        owns the block until it frees it. */
-    if (s->write_watch) (void)write_protect(ram_slots[ram_slot(s->ram)].uffd, s->ram, recomp_snapshots_used(s));
+    if (s->write_watch && used != 0u) (void)write_protect(ram_slots[ram_slot(s->ram)].uffd, s->ram, used);
 #else
+    (void)used;
     (void)s;
 #endif
 #endif
@@ -529,6 +537,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
 {
     *watched = false;
     const size_t used = recomp_snapshots_used(s);
+    if (used == 0u) return 0u;
 #ifdef _WIN32
     if (s->write_watch) {
         ULONG_PTR found = used / PAGE;

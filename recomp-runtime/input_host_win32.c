@@ -588,8 +588,10 @@ static void update_pads(void)
         unlock_host();
         if (js != NULL && !SDL_JoystickConnected(js)) {
             lock_host();
-            const PadSlot closed = slots[port];
-            if (closed.joystick != NULL) {
+            PadSlot closed;
+            memset(&closed, 0, sizeof closed);
+            if (slots[port].joystick == js) {
+                closed = slots[port];
                 strcpy(lost_ids[port], closed.id);
                 memset(&slots[port], 0, sizeof slots[port]);
                 memset(&socd_states[port], 0, sizeof socd_states[port]);
@@ -639,9 +641,16 @@ static bool give_port_locked(uint32_t port, uint32_t device)
     if (keyboard_port != keyboard) memset(port_keyboard_used, 0, sizeof port_keyboard_used);
     keyboard_port = keyboard;
     keyboard_port_explicit = true;
-    /* The press that moved a device must not press again on its new port. */
-    for (uint32_t p = 0u; p < RECOMP_INPUT_PORT_COUNT; ++p) port_settling[p] = true;
-    memset(socd_states, 0, sizeof socd_states);
+    /* The press that moved a device must not press again on its new port.
+       Settle only the ports touched by this swap so untouched pads stay responsive. */
+    port_settling[port] = true;
+    port_settling[other] = true;
+    memset(&socd_states[port], 0, sizeof socd_states[port]);
+    memset(&socd_states[other], 0, sizeof socd_states[other]);
+    if (old_keyboard != keyboard && old_keyboard < RECOMP_INPUT_PORT_COUNT) {
+        port_settling[old_keyboard] = true;
+        memset(&socd_states[old_keyboard], 0, sizeof socd_states[old_keyboard]);
+    }
     return true;
 }
 
@@ -980,7 +989,7 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad, uint16_t *stick_c
     }
     lock_host();
     if (port_settling[port]) {
-        port_settling[port] = pad_has_input(gamepad, 8000);
+        port_settling[port] = pad_has_input(gamepad, 16000);
         memset(gamepad, 0, sizeof *gamepad);
     }
     /* Clean after merging keyboard and D-pad, before delivering to guest or rollback. */
@@ -990,6 +999,26 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad, uint16_t *stick_c
     *stick_clicks = gamepad->buttons & (XBOX_LEFT_THUMB | XBOX_RIGHT_THUMB);
     if (combo_hook != NULL) withhold_for_combo(port, gamepad);
     if (port == 0u) trace_sample(gamepad, slot.joystick, keyboard_last_focused);
+    return true;
+}
+
+bool recomp_input_host_sample_keyboard(uint32_t port, RecompInputGamepad *gamepad)
+{
+    if (gamepad == NULL || port >= RECOMP_INPUT_PORT_COUNT) return false;
+    memset(gamepad, 0, sizeof *gamepad);
+    sample_keyboard();
+    if (keyboard_last_focused) {
+        *gamepad = keyboard_buttons;
+    }
+    lock_host();
+    if (port_settling[port]) {
+        port_settling[port] = pad_has_input(gamepad, 16000);
+        memset(gamepad, 0, sizeof *gamepad);
+    }
+    const unsigned mode = socd_mode;
+    gamepad->buttons = recomp_input_bindings_socd(&socd_states[port], mode, gamepad->buttons);
+    unlock_host();
+    if (combo_hook != NULL) withhold_for_combo(port, gamepad);
     return true;
 }
 

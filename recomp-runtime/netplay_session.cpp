@@ -141,13 +141,13 @@ static RecompInputGamepad generatedPad(std::uint32_t frame)
     return pad;
 }
 
-/* One player is here: without a pad on the local port, the keyboard plays from any port. */
+/* One player is here: without a pad on the local port, the keyboard plays
+   without pulling in another controller that may share the keyboard's port. */
 static bool sampleLocalKeyboardFallback(std::uint32_t port, RecompInputGamepad *pad)
 {
     const std::uint32_t keyboard = recomp_input_host_keyboard_port();
     if (keyboard == port || recomp_input_host_pad_connected(port)) return false;
-    (void)recomp_input_host_sample(keyboard, pad);
-    return true;
+    return recomp_input_host_sample_keyboard(port, pad);
 }
 
 static RecompInputGamepad localPad(std::uint32_t frame)

@@ -212,8 +212,7 @@ cut with `...`. PC Settings > Controllers lists ports 1-4 using it.
   connected device, it opens as a plain joystick (excluding wheels, throttles,
   and flight sticks). Its hat (or axes 0/1 when there is no hat) is the D-pad,
   axes 0/1 are the left stick, and buttons map in order A, B, X, Y, LB, RB, LT,
-  RT, Back, Start, LS, RS, Misc, P1-P4. Model-specific bindings can be stored
-  separately from the shared pad bindings. Custom SDL mapping lines placed in
+  RT, Back, Start, LS, RS, Misc, P1-P4. Custom SDL mapping lines placed in
   `private/gamecontrollerdb.txt` are loaded automatically if present.
 - **Port 1-4 swaps:** In PC Settings > Controllers (opened from Options),
   Left/Right on Port 1-4 cycles through connected devices, Keyboard, and None,

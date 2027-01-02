@@ -13,6 +13,10 @@ extern "C" {
 enum { RECOMP_INPUT_PAD_ID_MAX = 40 };
 
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad);
+/* Samples only the host keyboard into `gamepad` (ignoring any controller on
+   another port), applying `port`'s settling and SOCD state. Used as the online
+   match fallback when the local port has no controller. */
+bool recomp_input_host_sample_keyboard(uint32_t port, RecompInputGamepad *gamepad);
 /* True while a host gamepad or unmapped joystick holds the port, as of the last
    sample. Safe from any thread. */
 bool recomp_input_host_pad_connected(uint32_t port);
