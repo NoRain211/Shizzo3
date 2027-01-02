@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netplay_session.h"
 
+#include "combo_hud.h"
 #include "d3d_frame_adapter.h"
 #include "d3d_vblank.h"
 #include "fiber_adapter.h"
@@ -419,6 +420,7 @@ static void finishRollback()
         "(%u frames run again in %.0f ms, %u waited, %u saves in %.0f ms) in %.1f s\n",
         rollback.session.frame, rollback.rollbacks, rollback.loadMs, rollback.replayed, rollback.rerunTotalMs,
         rollback.waited, rollback.saves, rollback.saveMs, seconds);
+    recomp_rollback_ring_end();
     writeDump();
     if (rollback.mode == RollbackMode::Udp) {
         // shortcut: the peer may still need our acknowledgement; repeat it briefly instead of a close handshake.
@@ -528,6 +530,8 @@ static void confirmSaveFrame()
         recomp_netplay_receive(&rollback.net, &s);
         repeatPads(sent);
         stalled(began);
+        // Already proven wrong: a peer that finished sends no more pads to wait for.
+        if (s.rewind_to <= running) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     resumed(began);
@@ -726,6 +730,9 @@ static void onRollbackFrame(std::uint32_t swap)
         std::fprintf(stderr, "recomp rollback: session starts at swap %u as player %u\n",
             swap, rollback.player);
         if (rollback.lobby && rollback.mode == RollbackMode::Udp) startReplay(swap);
+    } else if (rollback.hidden || rollback.landOnVersus) {
+        // Hidden/unseen presents skipped overlay hooks; still advance combo HUD state.
+        recomp_combo_hud_step();
     }
     recordReplay();
     bool saved = true;
@@ -1056,6 +1063,7 @@ static void startRoomSession()
 static void endSession(const char *reason)
 {
     closeReplay();
+    recomp_rollback_ring_end();
     if (!rollback.fromRoom) recomp_stop(4, "%s", reason);
     std::fprintf(stderr, "recomp netplay: session ended (%s); back to the room\n", reason);
     sayGoodbye();

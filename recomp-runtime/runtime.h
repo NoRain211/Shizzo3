@@ -245,8 +245,8 @@ void recomp_fpu_context_restore(const RecompFpuContext *context);
 size_t recomp_runtime_state_size(void);
 void recomp_runtime_state_save(void *state);
 void recomp_runtime_state_restore(const void *state);
-/* At a frame boundary only eax and esp are defined by the adapter; the other
-   registers and the FPU hold caller-saved scratch. */
+/* Compares the full saved CPU, x87, MMX, XMM, flag and dispatch state
+   bit-for-bit across SyncTest passes from a common baseline. */
 bool recomp_runtime_state_equal(const void *left, const void *right, size_t size);
 
 extern uint32_t recomp_last_dispatch_address;

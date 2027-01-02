@@ -263,7 +263,7 @@ at eight, against 3.7 ms in DOA2U, so about two frames of rollback fit beside
 the live frame in a 60 Hz frame. The room suggests the input delay that
 leaves the other side predicting at most those two frames: half the room's
 ping in frames, rounded up, plus the frame a pad waits to be sent, less two,
-at most 4 (`recomp_netplay_input_delay_for`, DOA2U `cd2f85e0`). The room's
+at most 8 (`recomp_netplay_input_delay_for`, DOA2U `cd2f85e0` and #776). The room's
 ping is one sample through the matchmaker, so the suggestion counts no
 jitter. Both sides still run the one delay the room picks.
 

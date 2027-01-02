@@ -1,5 +1,6 @@
 #include "synctest.h"
 
+#include "combo_hud.h"
 #include "cri_service_adapter.h"
 #include "d3d_creation_adapter.h"
 #include "d3d_draw_adapter.h"
@@ -203,6 +204,8 @@ static void with_runtime_modules(void (*use)(const RecompSyncTestModule *table, 
         {"save_storage", sizeof(SaveStorageState), save_storage_save, save_storage_restore,
             NULL, save_storage_restorable, true},
         {"save_adapter", .reset = recomp_save_adapter_reset},
+        {"combo_hud", recomp_combo_hud_state_size(), recomp_combo_hud_state_save,
+            recomp_combo_hud_state_restore},
         {"program_manual", .reset = recomp_program_manual_reset},
     };
     use(table, sizeof table / sizeof table[0]);
