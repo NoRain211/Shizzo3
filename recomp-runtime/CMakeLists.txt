@@ -1064,6 +1064,11 @@ add_test(NAME recomp-runtime-sha COMMAND recomp_sha_test)
 add_executable(recomp_d3d_presenter_capture_test
     d3d_presenter_capture.cpp d3d_presenter_capture_test.cpp)
 
+add_executable(recomp_d3d_window_events_test d3d_window_events_test.cpp)
+if(WIN32)
+    target_link_libraries(recomp_d3d_window_events_test PRIVATE user32)
+endif()
+
 add_executable(recomp_save_transaction_test
     save_transaction.cpp save_transaction_test.cpp)
 
@@ -1137,7 +1142,7 @@ add_executable(recomp_game_decomp_harness_test game_decomp_harness_test.c)
 if(NOT MSVC)
     target_link_libraries(recomp_game_decomp_harness_test PRIVATE m)
 endif()
-add_executable(recomp_screenshot_test screenshot.c screenshot_test.c)
+add_executable(recomp_screenshot_test screenshot.c overlay_text.c screenshot_test.c)
 if(WIN32)
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_screenshot_test PRIVATE shell32 ole32 uuid)
@@ -1242,6 +1247,7 @@ if(TARGET recomp_d3d_presenter_sdl_gpu_test)
 endif()
 add_test(NAME recomp-runtime-save-transaction COMMAND recomp_save_transaction_test)
 add_test(NAME recomp-runtime-d3d-presenter-capture COMMAND recomp_d3d_presenter_capture_test)
+add_test(NAME recomp-runtime-d3d-window-events COMMAND recomp_d3d_window_events_test)
 add_test(NAME recomp-runtime-thread-scheduler COMMAND recomp_runtime_test --thread-scheduler)
 add_test(NAME recomp-runtime-four-cases COMMAND recomp_runtime_test)
 foreach(draw_case IN ITEMS draw up)

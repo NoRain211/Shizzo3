@@ -10,6 +10,7 @@
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_texture_model.h"
 #include "d3d_vertex_program.h"
+#include "d3d_window_events.h"
 #include "water_shader.h"
 #include "widescreen.h"
 
@@ -372,6 +373,7 @@ struct RecompD3dPresenter {
     bool close_requested = false;
     // The display mode shown, F11's fullscreen kind, and the request applied.
     unsigned display_mode = 0u, preferred_fullscreen = 1u, display_mode_applied = 0u;
+    RecompCursorIdle cursor;
     uint32_t present_count = 0u;
     uint32_t draw_count = 0u;
 
@@ -553,6 +555,8 @@ void pumpEvents(RecompD3dPresenter *presenter)
                 recomp_input_keyboard_char(static_cast<unsigned char>(*c));
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             if (event.button.button == SDL_BUTTON_LEFT) recomp_input_keyboard_click(event.button.x, event.button.y);
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            presenter->cursor.moved(static_cast<int>(event.motion.x), static_cast<int>(event.motion.y), SDL_GetTicks());
         } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             recomp_input_keyboard_reset();
         } else if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
@@ -567,6 +571,12 @@ void pumpEvents(RecompD3dPresenter *presenter)
                 presenter->close_requested = true;
             }
         }
+    }
+    if (presenter->window != nullptr) {
+        // SDL hides the pointer over the window's picture only.
+        const bool hide = presenter->cursor.hidden(presenter->display_mode != 0u,
+            (SDL_GetWindowFlags(presenter->window) & SDL_WINDOW_INPUT_FOCUS) != 0, SDL_GetTicks());
+        if (hide == SDL_CursorVisible()) (void)(hide ? SDL_HideCursor() : SDL_ShowCursor());
     }
 }
 
@@ -2970,7 +2980,7 @@ static void saveScreenshot(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
     SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 4u, 0};
     SDL_GPUTransferBuffer *buffer = SDL_CreateGPUTransferBuffer(presenter->device, &info);
     if (buffer == nullptr) {
-        std::fprintf(stderr, "recomp screenshot: %s\n", SDL_GetError());
+        recomp_screenshot_failed(SDL_GetError());
         SDL_SubmitGPUCommandBuffer(cmdbuf);
         return;
     }
@@ -2990,7 +3000,7 @@ static void saveScreenshot(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
             SDL_UnmapGPUTransferBuffer(presenter->device, buffer);
         }
     }
-    if (!saved) std::fprintf(stderr, "recomp screenshot: %s\n", SDL_GetError());
+    if (!saved) recomp_screenshot_failed(SDL_GetError());
     SDL_ReleaseGPUTransferBuffer(presenter->device, buffer);
 }
 

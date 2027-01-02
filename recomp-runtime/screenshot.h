@@ -25,10 +25,13 @@ bool recomp_screenshot_write_png(const char *path, const uint8_t *bgra,
    Pictures folder, creating the folder. False when no folder can be made. */
 bool recomp_screenshot_path(char *path, size_t size);
 
-/* Saves a frame to a new path and reports where; presenters call it after
-   taking a request. */
+/* Saves a frame to a new path and reports where, on stderr and as a toast
+   (overlay_text.h); presenters call it after taking a request. The frame is
+   already captured by then and holds no overlay, so no shot shows a toast. */
 void recomp_screenshot_save(const uint8_t *bgra, uint32_t width,
     uint32_t height, uint32_t pitch);
+/* Reports a shot that could not be taken, the same two ways. */
+void recomp_screenshot_failed(const char *why);
 
 #ifdef __cplusplus
 }

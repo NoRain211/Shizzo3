@@ -1,4 +1,8 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "overlay_text.h"
+#include "host_time.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -61,10 +65,13 @@ bool recomp_overlay_add_control(RecompOverlayText *text, unsigned row,
 bool recomp_overlay_empty(const RecompOverlayText *text)
 {
     return text == NULL ||
-        (text->title[0] == '\0' && text->count == 0u && text->hint[0] == '\0' && !text->camera.active);
+        (text->title[0] == '\0' && text->count == 0u && text->hint[0] == '\0' &&
+         !text->camera.active && !text->toast.visible);
 }
 
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
+static RecompOverlayToast published_toast;
+static double published_toast_ms;
 /* The copy is a few hundred bytes, so a spin lock held only for it is
    enough between the game thread and a render thread. MSVC's C has no
    <stdatomic.h> by default, so Windows uses its interlocked calls. */
@@ -104,15 +111,57 @@ void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText 
     unlock();
 }
 
+static void read_toast_locked(RecompOverlayToast *out, double now_ms)
+{
+    memset(out, 0, sizeof *out);
+    const double age = now_ms - published_toast_ms;
+    if (published_toast.visible && age >= 0.0 &&
+        age < (double)(RECOMP_OVERLAY_TOAST_HOLD_MS + RECOMP_OVERLAY_TOAST_FADE_MS)) {
+        *out = published_toast;
+        out->alpha = age <= (double)RECOMP_OVERLAY_TOAST_HOLD_MS ? 1.0f
+            : 1.0f - (float)((age - (double)RECOMP_OVERLAY_TOAST_HOLD_MS) / (double)RECOMP_OVERLAY_TOAST_FADE_MS);
+    }
+}
+
+void recomp_overlay_show_toast_at(const char *text, double now_ms)
+{
+    RecompOverlayToast toast;
+    memset(&toast, 0, sizeof toast);
+    if (text != NULL && text[0] != '\0') {
+        toast.visible = true;
+        copy_text(toast.text, sizeof toast.text, text);
+    }
+    lock();
+    published_toast = toast;
+    published_toast_ms = now_ms;
+    unlock();
+}
+
+void recomp_overlay_show_toast(const char *text)
+{
+    recomp_overlay_show_toast_at(text, recomp_host_monotonic_ms());
+}
+
+bool recomp_overlay_take_toast_at(RecompOverlayToast *out, double now_ms)
+{
+    if (out == NULL) return false;
+    lock();
+    read_toast_locked(out, now_ms);
+    unlock();
+    return out->visible;
+}
+
 void recomp_overlay_take(RecompOverlayText *text)
 {
     if (text == NULL) return;
     recomp_overlay_clear(text);
+    const double now_ms = recomp_host_monotonic_ms();
     lock();
     for (unsigned i = 0u; i < RECOMP_OVERLAY_SOURCES; ++i) {
         if (recomp_overlay_empty(&published[i])) continue;
         *text = published[i];
         break;
     }
+    read_toast_locked(&text->toast, now_ms);
     unlock();
 }
