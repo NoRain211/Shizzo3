@@ -216,6 +216,9 @@ static void test_music_slots(const char *root, int *passed)
     for (unsigned i = 0u; i < 2u; ++i) *passed &= expect("remove music archive", DeleteFileA(copies[i]) != 0);
 }
 
+static uint32_t eof_hook_calls;
+static void eof_mutation_hook(void) { ++eof_hook_calls; }
+
 int recomp_kernel_file_save_test(void)
 {
     static uint8_t memory[TEST_SIZE];
@@ -1317,9 +1320,13 @@ int recomp_kernel_file_save_test(void)
         passed &= expect("open profile for EOF mutation check", status == 0u && handle != 0u);
         if (handle != 0u) {
             const uint32_t before = recomp_kernel_profile_mutations();
+            void (*const old_hook)(void) = recomp_kernel_profile_mutation_hook;
+            eof_hook_calls = 0u;
+            recomp_kernel_profile_mutation_hook = eof_mutation_hook;
             (void)set_information(handle, 20u, 2u, 8u, &passed);
-            passed &= expect("EOF truncation counts as profile mutation",
-                recomp_kernel_profile_mutations() == before + 1u);
+            recomp_kernel_profile_mutation_hook = old_hook;
+            passed &= expect("EOF truncation counts as profile mutation and calls hook",
+                recomp_kernel_profile_mutations() == before + 1u && eof_hook_calls == 1u);
             passed &= close_file(handle, &passed);
         }
         char slashed_root[MAX_PATH + 8], storage_path[MAX_PATH + 64], expected[MAX_PATH + 64];

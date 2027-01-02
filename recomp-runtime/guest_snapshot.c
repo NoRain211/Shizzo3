@@ -271,14 +271,25 @@ static void drain_handlers(RamSlot *slot, _Atomic uintptr_t *base)
     while (atomic_load_explicit(&slot->in_handler, memory_order_seq_cst) != 0u) {}
 }
 
-/* Caller holds slot_lock. */
-static void disarm_mprotect_slot(RamSlot *slot)
+/* Caller holds slot_lock. Returns true only when the whole tracked range is
+   writable again; otherwise keeps fault handling active so writes can still
+   recover instead of tripping STUCK_FAULTS on an unarmed slot. */
+static bool disarm_mprotect_slot(RamSlot *slot)
 {
-    if (atomic_load_explicit(&slot->active_base, memory_order_acquire) == 0u) return;
+    if (atomic_load_explicit(&slot->active_base, memory_order_acquire) == 0u) return true;
     const size_t tsize = atomic_load_explicit(&slot->tracked_size, memory_order_relaxed);
-    /* Unprotect before clearing active_base so any concurrent fault finishes cleanly. */
-    (void)mprotect(slot->base, tsize, PROT_READ | PROT_WRITE);
+    bool unprotected = mprotect(slot->base, tsize, PROT_READ | PROT_WRITE) == 0;
+    if (!unprotected && slot->host_page != 0u) {
+        unprotected = true;
+        for (size_t off = 0u; off < tsize; off += slot->host_page) {
+            if (mprotect(slot->base + off, slot->host_page, PROT_READ | PROT_WRITE) != 0) {
+                unprotected = false;
+            }
+        }
+    }
+    if (!unprotected) return false;
     drain_handlers(slot, &slot->active_base);
+    return true;
 }
 
 /* Caller holds slot_lock and the slot is disarmed, so no handler uses its page state or list. */
@@ -293,7 +304,7 @@ static bool arm_mprotect_slot(RamSlot *slot)
     }
     atomic_store_explicit(&slot->active_base, (uintptr_t)slot->base, memory_order_release);
     if (mprotect(slot->base, tsize, PROT_READ) != 0) {
-        disarm_mprotect_slot(slot);
+        (void)disarm_mprotect_slot(slot);
         return false;
     }
     return true;
@@ -389,11 +400,13 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         bool mprotect_ok = false;
         if (uffd < 0 && host_page >= PAGE && host_page % PAGE == 0u && size % host_page == 0u) {
             /* Probe mprotect once so platforms that deny it report write_watch=false early. */
-            if (mprotect(block, host_page, PROT_READ) == 0 &&
-                mprotect(block, host_page, PROT_READ | PROT_WRITE) == 0) {
+            if (mprotect(block, host_page, PROT_READ) == 0) {
+                if (mprotect(block, host_page, PROT_READ | PROT_WRITE) != 0) {
+                    munmap(block, size);
+                    unlock_slots();
+                    return NULL;
+                }
                 mprotect_ok = true;
-            } else {
-                (void)mprotect(block, host_page, PROT_READ | PROT_WRITE);
             }
         }
         ram_slots[slot].base = block;
@@ -462,8 +475,9 @@ static void reset_tracking(RecompGuestSnapshots *s)
         const int slot = ram_slot(s->ram);
         if (slot >= 0 && ram_slots[slot].page_state != NULL) {
             /* A fault still in flight would list its page in the new epoch, so disarm first. */
-            disarm_mprotect_slot(&ram_slots[slot]);
-            if (arm_mprotect_slot(&ram_slots[slot])) {
+            if (!disarm_mprotect_slot(&ram_slots[slot])) {
+                atomic_store_explicit(&ram_slots[slot].overflow, 1, memory_order_release);
+            } else if (arm_mprotect_slot(&ram_slots[slot])) {
                 s->mprotect_armed = true;
             } else if (s->mprotect_armed) {
                 /* Compare every page; the next save tries to arm again. */
@@ -898,8 +912,9 @@ void recomp_snapshots_pause(RecompGuestSnapshots *s)
     if (s == NULL || !s->mprotect_watch || !s->mprotect_armed) return;
     lock_slots();
     const int slot = ram_slot(s->ram);
-    if (slot >= 0) disarm_mprotect_slot(&ram_slots[slot]);
-    s->mprotect_armed = false;
+    if (slot < 0 || disarm_mprotect_slot(&ram_slots[slot])) {
+        s->mprotect_armed = false;
+    }
     unlock_slots();
 #else
     (void)s;
@@ -916,7 +931,7 @@ void recomp_snapshots_free(RecompGuestSnapshots *s)
         }
     }
 #ifndef _WIN32
-    if (s->mprotect_watch) {
+    if (s->mprotect_watch && !s->mprotect_armed) {
         lock_slots();
         const int slot = ram_slot(s->ram);
         if (slot >= 0) {
@@ -932,7 +947,7 @@ void recomp_snapshots_free(RecompGuestSnapshots *s)
         unlock_slots();
     }
 #ifdef RECOMP_LINUX_WRITE_WATCH
-    if (s->pagemap_fd >= 0) close(s->pagemap_fd);
+    if (s->write_watch && !s->mprotect_watch && s->pagemap_fd >= 0) close(s->pagemap_fd);
 #endif
 #endif
     free(s->records);

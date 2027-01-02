@@ -481,6 +481,7 @@ BOOL ReadFile(
         ssize_t ret = read(h->fd, bounce, step);
         if (ret < 0 && errno == EINTR) continue;
         if (ret < 0) {
+            if (total != 0u) break;
             set_last_error_from_errno();
             return FALSE;
         }

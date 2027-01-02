@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netplay_session.h"
 
+#include "combo_hud.h"
 #include "d3d_frame_adapter.h"
 #include "d3d_vblank.h"
 #include "fiber_adapter.h"
@@ -729,6 +730,9 @@ static void onRollbackFrame(std::uint32_t swap)
         std::fprintf(stderr, "recomp rollback: session starts at swap %u as player %u\n",
             swap, rollback.player);
         if (rollback.lobby && rollback.mode == RollbackMode::Udp) startReplay(swap);
+    } else if (rollback.hidden || rollback.landOnVersus) {
+        // Hidden/unseen presents skipped overlay hooks; still advance combo HUD state.
+        recomp_combo_hud_step();
     }
     recordReplay();
     bool saved = true;

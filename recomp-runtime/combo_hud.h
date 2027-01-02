@@ -22,6 +22,8 @@ extern "C" {
 void recomp_combo_hud_install(bool online);
 /* The runner's overlay hook: draws the combo damage over a shown frame. */
 void recomp_combo_hud_overlay(const RecompD3dPresenterTarget *target);
+/* Advances combo HUD state on a hidden rollback frame without drawing. */
+void recomp_combo_hud_step(void);
 RecompFunction recomp_combo_hud_lookup_manual(uint32_t guest_address);
 /* The forwards files wrap the combo damage pass (USA 0x000B91E0, Japan
    0x000BEDE0, Europe 0x000BF020) to see each frame's damage for the lone-hit

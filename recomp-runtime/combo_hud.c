@@ -234,7 +234,7 @@ static void draw_damage(unsigned side, unsigned damage, unsigned hits)
     recomp_overlay_text(x, y, scale, 0xffffffffu, text);
 }
 
-void recomp_combo_hud_overlay(const RecompD3dPresenterTarget *target)
+static void update_hud(const RecompD3dPresenterTarget *target)
 {
     if (!hud.damage_shown) return;
     /* A HUD that stops being drawn keeps its counter's timer: show only
@@ -254,13 +254,18 @@ void recomp_combo_hud_overlay(const RecompD3dPresenterTarget *target)
             hud.single_attack[side], shown, !drawn || fighter_free(1u - side));
         hud.single_added[side] = 0u;
         hud.single_attack[side] = false;
+        if (target == NULL) continue;
         if (damage != 0u) draw_damage(side, damage, hits);
         else if (single != 0u) draw_damage(side, single, 1u);
         else continue;
         any = true;
     }
-    if (any) recomp_overlay_submit(target, recomp_overlay_display_aspect());
+    if (target != NULL && any) recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }
+
+void recomp_combo_hud_step(void) { update_hud(NULL); }
+
+void recomp_combo_hud_overlay(const RecompD3dPresenterTarget *target) { update_hud(target); }
 
 /* ---- Life bars --------------------------------------------------------- */
 

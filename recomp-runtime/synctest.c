@@ -163,14 +163,25 @@ static void *allocate(size_t size)
     return block;
 }
 
+static size_t ring_fail_alloc_countdown;
+
+/* Test hook: fails the Nth snapshot-slot allocation (1-based; 0 disables) so
+   OOM cleanup tests run deterministically under AddressSanitizer. */
+void recomp_rollback_ring_test_fail_alloc(size_t nth)
+{
+    ring_fail_alloc_countdown = nth;
+}
+
 static bool try_allocate_snapshot(Snapshot *snapshot)
 {
     memset(snapshot, 0, sizeof *snapshot);
     for (size_t i = 0u; i < module_count; ++i) {
+        if (ring_fail_alloc_countdown != 0u && --ring_fail_alloc_countdown == 0u) return false;
         snapshot->block[i] = calloc(1u, modules[i].size == 0u ? 1u : modules[i].size);
         if (snapshot->block[i] == NULL) return false;
     }
     if (extra_size != 0u) {
+        if (ring_fail_alloc_countdown != 0u && --ring_fail_alloc_countdown == 0u) return false;
         snapshot->extra = calloc(1u, extra_size);
         if (snapshot->extra == NULL) return false;
     }

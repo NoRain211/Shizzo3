@@ -217,6 +217,8 @@ static int run(uint8_t *ram, bool write_watch, const char *mode)
 typedef struct StressArgs {
     uint8_t *ram;
     _Atomic int ready;
+    _Atomic int park;
+    _Atomic int parked;
     _Atomic int stop;
 } StressArgs;
 
@@ -226,13 +228,23 @@ static void *stress_writer(void *arg)
     atomic_store_explicit(&a->ready, 1, memory_order_release);
     uint8_t v = 1u;
     while (atomic_load_explicit(&a->stop, memory_order_acquire) == 0) {
+        if (atomic_load_explicit(&a->park, memory_order_acquire) != 0) {
+            atomic_store_explicit(&a->parked, 1, memory_order_release);
+            while (atomic_load_explicit(&a->park, memory_order_acquire) != 0 &&
+                   atomic_load_explicit(&a->stop, memory_order_acquire) == 0) {
+                sched_yield();
+            }
+            atomic_store_explicit(&a->parked, 0, memory_order_release);
+            continue;
+        }
         for (size_t p = 0u; p < 32u; ++p) a->ram[p * PAGE] = v++;
     }
     return NULL;
 }
 
 /* Force the POSIX mprotect path even on Linux 6.7+, verify pause/reset, and
-   stress-test concurrent faults racing with pause/reset/free. */
+   stress-test concurrent faults racing with pause while parking the writer
+   before reset copies the shadow. */
 static int test_mprotect_fallback(void)
 {
     recomp_guest_ram_force_mprotect_for_test(true);
@@ -261,8 +273,8 @@ static int test_mprotect_fallback(void)
                 if (!recomp_snapshots_load(&s, 0u) || ram[5 * PAGE] != 0x88u) {
                     result = fail("mprotect", "load after pause and reset");
                 }
-                /* Concurrent writer faulting while the owner pauses and resets. */
-                StressArgs args = {ram, 0, 0};
+                /* Concurrent writer faulting while the owner pauses; parked before reset copies shadow. */
+                StressArgs args = {ram, 0, 0, 0, 0};
                 pthread_t thread;
                 if (pthread_create(&thread, NULL, stress_writer, &args) == 0) {
                     for (int spin = 0; spin < 100000 && atomic_load_explicit(&args.ready, memory_order_acquire) == 0; ++spin) {
@@ -270,7 +282,11 @@ static int test_mprotect_fallback(void)
                     }
                     for (int i = 0; i < 100; ++i) {
                         recomp_snapshots_pause(&s);
+                        atomic_store_explicit(&args.park, 1, memory_order_release);
+                        while (atomic_load_explicit(&args.parked, memory_order_acquire) == 0) sched_yield();
                         recomp_snapshots_reset(&s);
+                        atomic_store_explicit(&args.park, 0, memory_order_release);
+                        while (atomic_load_explicit(&args.parked, memory_order_acquire) != 0) sched_yield();
                     }
                     atomic_store_explicit(&args.stop, 1, memory_order_release);
                     pthread_join(thread, NULL);
