@@ -50,7 +50,7 @@ std::atomic<SDL_AudioDeviceID> audio_device{0};
 float master_gain = 1.0f;
 SdlVoice voices[kVoiceCount];
 bool reported_nonzero[kVoiceCount];
-bool attempted, summary_printed;
+bool attempted, summary_printed, sdl_audio_quit_pending;
 /* usable: a device is open, or lost and retried until shutdown. */
 std::atomic<bool> muted{false}, usable{false};
 /* SDL moves a default device to its successor by itself; a stream call that
@@ -312,9 +312,18 @@ void closeOutput(bool quit_subsystem = true)
     if (dev != 0) {
         SDL_CloseAudioDevice(dev);
         drainAndDestroyDumpConverter();
-        if (quit_subsystem) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        if (quit_subsystem) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            sdl_audio_quit_pending = false;
+        } else {
+            sdl_audio_quit_pending = true;
+        }
     } else {
         drainAndDestroyDumpConverter();
+        if (quit_subsystem && sdl_audio_quit_pending) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            sdl_audio_quit_pending = false;
+        }
     }
     dump_postmix_detached = false;
     device_error.clear();
@@ -324,6 +333,10 @@ void closeOutput(bool quit_subsystem = true)
 bool openMainDevice()
 {
     const bool reopening = outage_reported;
+    if (sdl_audio_quit_pending) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        sdl_audio_quit_pending = false;
+    }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         reportOutage("SDL audio init failed");
         return false;
@@ -357,36 +370,46 @@ bool openMainDevice()
     if (dump_file) {
         attachDumpCallback(dev, spec); /* a reopened device goes on with the recording */
     } else if (dump_path && *dump_path) {
-        /* Allocate before opening so allocation failure never truncates or
-           removes a pre-existing legacy RECOMP_AUDIO_DUMP path. */
-        const size_t cap_samples = static_cast<size_t>(kMaxCaptureSeconds) *
-            static_cast<size_t>(spec.freq) * static_cast<size_t>(spec.channels);
-        bool allocated = false;
-        try {
-            dump_samples.resize(cap_samples);
-            allocated = true;
-        } catch (const std::bad_alloc &) {
-            std::fprintf(stderr, "[audio-output] capture disabled: allocation failed\n");
+        /* Skip the capture buffer allocation when an exclusive capture path
+           already exists; wbx remains the final no-overwrite check. Allocate
+           before opening so OOM never truncates a legacy RECOMP_AUDIO_DUMP. */
+        bool skip_capture = false;
+        if (capture_path) {
+            if (FILE *existing = std::fopen(dump_path, "rb")) {
+                std::fclose(existing);
+                skip_capture = true;
+            }
         }
-        if (allocated) {
-            dump_file = std::fopen(dump_path, capture_path ? "wbx" : "wb");
-            if (dump_file) {
-                dump_channels = spec.channels;
-                dump_rate = spec.freq;
-                dump_written.store(0, std::memory_order_relaxed);
-                writeWavHeader(dump_file, 0, dump_channels, dump_rate);
-                if (!SDL_SetAudioPostmixCallback(dev, dumpPostmix, nullptr)) {
-                    std::fprintf(stderr, "[audio-output] capture disabled: postmix callback failed: %s\n",
-                        SDL_GetError());
-                    std::fclose(dump_file);
-                    dump_file = nullptr;
-                    if (capture_path) std::remove(dump_path);
+        if (!skip_capture) {
+            const size_t cap_samples = static_cast<size_t>(kMaxCaptureSeconds) *
+                static_cast<size_t>(spec.freq) * static_cast<size_t>(spec.channels);
+            bool allocated = false;
+            try {
+                dump_samples.resize(cap_samples);
+                allocated = true;
+            } catch (const std::bad_alloc &) {
+                std::fprintf(stderr, "[audio-output] capture disabled: allocation failed\n");
+            }
+            if (allocated) {
+                dump_file = std::fopen(dump_path, capture_path ? "wbx" : "wb");
+                if (dump_file) {
+                    dump_channels = spec.channels;
+                    dump_rate = spec.freq;
+                    dump_written.store(0, std::memory_order_relaxed);
+                    writeWavHeader(dump_file, 0, dump_channels, dump_rate);
+                    if (!SDL_SetAudioPostmixCallback(dev, dumpPostmix, nullptr)) {
+                        std::fprintf(stderr,
+                            "[audio-output] capture disabled: postmix callback failed (%s); "
+                            "incomplete file retained\n", SDL_GetError());
+                        std::fclose(dump_file);
+                        dump_file = nullptr;
+                        dump_samples.clear();
+                        dump_samples.shrink_to_fit();
+                    }
+                } else {
                     dump_samples.clear();
                     dump_samples.shrink_to_fit();
                 }
-            } else {
-                dump_samples.clear();
-                dump_samples.shrink_to_fit();
             }
         }
     }
@@ -492,6 +515,10 @@ extern "C" void recomp_audio_output_initialize(void)
 extern "C" void recomp_audio_output_shutdown(void)
 {
     std::lock_guard<std::mutex> lock(audio_mutex);
+    if (onOwnerThread() && sdl_audio_quit_pending) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        sdl_audio_quit_pending = false;
+    }
     if (summary_printed) return;
     /* Watchdog atexit can run off the owner thread: always close the device to
        stop postmix callbacks and flush capture before static destruction,
@@ -528,6 +555,10 @@ extern "C" void recomp_audio_output_shutdown(void)
 extern "C" void recomp_audio_output_test_reset(void)
 {
     std::lock_guard<std::mutex> lock(audio_mutex);
+    if (onOwnerThread() && sdl_audio_quit_pending) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        sdl_audio_quit_pending = false;
+    }
     attempted = false;
     summary_printed = false;
     usable.store(false, std::memory_order_relaxed);
