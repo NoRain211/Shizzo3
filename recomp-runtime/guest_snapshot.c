@@ -304,7 +304,10 @@ static bool arm_mprotect_slot(RamSlot *slot)
     }
     atomic_store_explicit(&slot->active_base, (uintptr_t)slot->base, memory_order_release);
     if (mprotect(slot->base, tsize, PROT_READ) != 0) {
-        (void)disarm_mprotect_slot(slot);
+        if (!disarm_mprotect_slot(slot)) {
+            atomic_store_explicit(&slot->overflow, 1, memory_order_release);
+            return true;
+        }
         return false;
     }
     return true;
