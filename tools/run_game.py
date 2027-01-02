@@ -141,28 +141,32 @@ def doaxbv_disc():
 
 
 def _suit_pack_fingerprint(packed):
-    """Archive size + 8-byte gzip trailer (CRC32 + ISIZE) shared across launchers."""
-    size = packed.stat().st_size
+    """SHA-256 digest of the compressed archive, shared across launchers."""
+    import hashlib
+    digest = hashlib.sha256()
     with packed.open("rb") as fh:
-        if size >= 8:
-            fh.seek(-8, os.SEEK_END)
-        trailer = fh.read(8)
-    return f"{size}:{trailer.hex()}"
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def suit_pack():
     """The suit recipes ship as recipes/doaxbv-suits.pack.gz (a copy in
     private/ is used only when that is missing); the runtime reads them
-    unpacked, so unpack once into private/. A sidecar fingerprint records the
-    archive's size and gzip trailer (CRC32 + ISIZE), so any replacement pack
-    invalidates the cache regardless of timestamp rounding."""
+    unpacked, so unpack once into private/. A sidecar SHA-256 fingerprint
+    invalidates the cache on any replacement pack regardless of mtime."""
     pack = ROOT / "private" / "doaxbv-suits.pack"
     stamp_file = pack.with_name(pack.name + ".stamp")
     packed = next((p for p in (ROOT / "recipes" / "doaxbv-suits.pack.gz",
                                ROOT / "private" / "doaxbv-suits.pack.gz") if p.is_file()),
                   ROOT / "recipes" / "doaxbv-suits.pack.gz")
     fingerprint = _suit_pack_fingerprint(packed) if packed.is_file() else None
-    cached = stamp_file.read_text(encoding="ascii").strip() if stamp_file.is_file() else None
+    cached = None
+    if fingerprint is not None:
+        try:
+            cached = stamp_file.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            pass
     if fingerprint is not None and (not pack.is_file() or cached != fingerprint):
         import gzip
         pack.parent.mkdir(parents=True, exist_ok=True)

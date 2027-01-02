@@ -259,6 +259,21 @@ class SuitPackTests(unittest.TestCase):
                 with patch("gzip.open") as unpack:
                     self.assertEqual(suit_pack(), pack)
                     unpack.assert_not_called()
+                # Multi-member gzip changes in an earlier member also invalidate the cache.
+                packed.write_bytes(gzip.compress(b"one") + gzip.compress(b"end"))
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"oneend")
+                packed.write_bytes(gzip.compress(b"two") + gzip.compress(b"end"))
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"twoend")
+                # A malformed stamp triggers a refresh, and is ignored when no archive exists.
+                stamp = pack.with_name(pack.name + ".stamp")
+                stamp.write_bytes(b"\xff\xfe")
+                self.assertEqual(suit_pack(), pack)
+                self.assertEqual(pack.read_bytes(), b"twoend")
+                packed.unlink()
+                stamp.write_bytes(b"\xff\xfe")
+                self.assertEqual(suit_pack(), pack)
 
 
 class UpdateRebuildTests(unittest.TestCase):

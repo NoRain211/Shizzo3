@@ -225,30 +225,17 @@ static class Game
         if (!File.Exists(packed)) packed = Private("doaxbv-suits.pack.gz");
         if (!File.Exists(packed)) return;
         // The runtime reads the suit recipes unpacked, so unpack once into private\.
-        // Record the archive size + 8-byte gzip trailer (CRC32 + ISIZE) in a sidecar
-        // stamp so any replacement archive refreshes the cache regardless of mtime.
+        // Record the archive SHA-256 in a sidecar stamp so any replacement archive
+        // refreshes the cache regardless of mtime.
         string pack = Private("doaxbv-suits.pack");
         string stampFile = pack + ".stamp";
         string fingerprint;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
         using (var fs = File.OpenRead(packed))
-        {
-            long size = fs.Length;
-            int tailLen = (int)Math.Min(8L, size);
-            byte[] tail = new byte[tailLen];
-            if (tailLen > 0)
-            {
-                fs.Seek(-tailLen, SeekOrigin.End);
-                int read = 0;
-                while (read < tailLen)
-                {
-                    int n = fs.Read(tail, read, tailLen - read);
-                    if (n <= 0) break;
-                    read += n;
-                }
-            }
-            fingerprint = size + ":" + BitConverter.ToString(tail).Replace("-", "").ToLowerInvariant();
-        }
-        string cached = File.Exists(stampFile) ? File.ReadAllText(stampFile).Trim() : null;
+            fingerprint = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        string cached = null;
+        try { if (File.Exists(stampFile)) cached = File.ReadAllText(stampFile).Trim(); }
+        catch (IOException) { }
         if (!File.Exists(pack) || cached != fingerprint)
         {
             using (var input = new GZipStream(File.OpenRead(packed), CompressionMode.Decompress))
