@@ -7,6 +7,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -375,10 +377,8 @@ bool openMainDevice()
            before opening so OOM never truncates a legacy RECOMP_AUDIO_DUMP. */
         bool skip_capture = false;
         if (capture_path) {
-            if (FILE *existing = std::fopen(dump_path, "rb")) {
-                std::fclose(existing);
-                skip_capture = true;
-            }
+            struct stat st;
+            if (lstat(dump_path, &st) == 0) skip_capture = true;
         }
         if (!skip_capture) {
             const size_t cap_samples = static_cast<size_t>(kMaxCaptureSeconds) *

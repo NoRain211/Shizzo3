@@ -203,10 +203,11 @@ void disableOutput(const char *operation, HRESULT error)
         critical_error.compare_exchange_strong(none, error);
         return;
     }
-    if (fatal || !outage_reported) {
+    const bool disabled = fatal || !usable.load(std::memory_order_relaxed);
+    if (disabled || !outage_reported) {
         std::fprintf(stderr,
             "[audio-output] %s operation=%s error=0x%08lx\n",
-            fatal ? "disabled" : "device lost, retrying", operation,
+            disabled ? "disabled" : "device lost, retrying", operation,
             static_cast<unsigned long>(error));
     }
     outage_reported = true;
