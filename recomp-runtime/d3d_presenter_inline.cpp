@@ -216,6 +216,7 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
         active->packet.dropTextures(base, size);
         if (!active->capturing_frame) {
+            if (active->packet.count() == 0u) active->packet.clear(); // no draw names the dropped copies
             return d3d_backend_release_memory(active->backend, base, size);
         }
         active->in_frame = true;

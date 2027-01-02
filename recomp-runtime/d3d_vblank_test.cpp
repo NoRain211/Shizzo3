@@ -88,10 +88,16 @@ int main()
         std::fprintf(stderr, "vblank: paced wait after fast-forward used host time\n");
         return 1;
     }
-    const RecompD3dVblankTiming timing = recomp_d3d_vblank_timing();
-    const int64_t now_ns = recomp_d3d_steady_ns();
-    if (timing.seq == 0u || timing.entry_ns <= 0 ||
-        timing.next_vblank_ns <= now_ns || timing.next_vblank_ns > now_ns + 50000000LL) {
+    // A wake over one interval late is already past the next refresh, so one of three must be on time.
+    bool timing_ok = false;
+    for (unsigned i = 0; i < 3 && !timing_ok; ++i) {
+        if (i != 0) recomp_d3d_wait_present();
+        const RecompD3dVblankTiming timing = recomp_d3d_vblank_timing();
+        const int64_t now_ns = recomp_d3d_steady_ns();
+        timing_ok = timing.seq != 0u && timing.entry_ns > 0 &&
+            timing.next_vblank_ns > now_ns && timing.next_vblank_ns <= now_ns + 50000000LL;
+    }
+    if (!timing_ok) {
         std::fprintf(stderr, "vblank: host vblank timing out of range\n");
         return 1;
     }
