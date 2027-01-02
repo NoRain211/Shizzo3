@@ -208,7 +208,7 @@
   "binary_files": [
     {
       "path": "recipes/doaxbv-suits.pack.gz",
-      "sha256": "5d17ae9b4bbed3fadb07a1bbb2c98fd0161d06b268006dc1e2cdee87b965adca",
+      "sha256": "3ff412fac900e260ca7ea45680d8db3b1c7acd2ef51ad37076cd9185de573736",
       "reason": "DOAXBV swimsuit recipes (gzip): disc offsets, assembly steps, bone, weld and material numbers and suit names, replayed against the player's own DOAXBV disc. No game asset bytes. Update the hash with the file."
     },
     {

@@ -112,11 +112,13 @@ $packed = Join-Path $root 'recipes\doaxbv-suits.pack.gz'
 if (-not (Test-Path $packed)) { $packed = Join-Path $root 'private\doaxbv-suits.pack.gz' }
 $pack = Join-Path $root 'private\doaxbv-suits.pack'
 if ($swimsuits -and $env:RECOMP_DOAXBV_DISC -and (Test-Path $packed)) {
-    if (-not (Test-Path $pack) -or (Get-Item $pack).LastWriteTime -lt (Get-Item $packed).LastWriteTime) {
+    $packedTime = (Get-Item $packed).LastWriteTimeUtc
+    if (-not (Test-Path $pack) -or [Math]::Abs(((Get-Item $pack).LastWriteTimeUtc - $packedTime).TotalSeconds) -gt 1) {
         $in = [IO.File]::OpenRead($packed); $out = [IO.File]::Create("$pack.tmp")
         $gz = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
         $gz.CopyTo($out); $gz.Dispose(); $out.Dispose(); $in.Dispose()
         Move-Item -Force "$pack.tmp" $pack
+        (Get-Item $pack).LastWriteTimeUtc = $packedTime
     }
     $env:RECOMP_COSTUME_PACK = $pack
     if ($saved -and $saved.swimsuit_start_favorite) { $env:RECOMP_COSTUME_START_FAVORITE = '1' }

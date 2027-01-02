@@ -225,14 +225,17 @@ static class Game
         if (!File.Exists(packed)) packed = Private("doaxbv-suits.pack.gz");
         if (!File.Exists(packed)) return;
         // The runtime reads the suit recipes unpacked, so unpack once into private\.
+        // Stamp the unpacked file with the archive's time so any update replaces it.
         string pack = Private("doaxbv-suits.pack");
-        if (!File.Exists(pack) || File.GetLastWriteTimeUtc(pack) < File.GetLastWriteTimeUtc(packed))
+        DateTime packedTime = File.GetLastWriteTimeUtc(packed);
+        if (!File.Exists(pack) || Math.Abs((File.GetLastWriteTimeUtc(pack) - packedTime).TotalSeconds) > 1.0)
         {
             using (var input = new GZipStream(File.OpenRead(packed), CompressionMode.Decompress))
             using (var output = File.Create(pack + ".tmp"))
                 input.CopyTo(output);
             File.Delete(pack);
             File.Move(pack + ".tmp", pack);
+            File.SetLastWriteTimeUtc(pack, packedTime);
         }
         env["RECOMP_COSTUME_PACK"] = pack;
         if (Bool(settings, "swimsuit_start_favorite", false)) env["RECOMP_COSTUME_START_FAVORITE"] = "1";

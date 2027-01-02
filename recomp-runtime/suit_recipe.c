@@ -246,7 +246,26 @@ static void xform(const float v[3], const float m[16], float out[3], bool point)
    their FVF. */
 typedef struct Rows { uint8_t *data; uint32_t n, stride, fvf; } Rows;
 
-static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth);
+static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth, bool is_soft);
+
+/* Recipes fit each CPUSKIN record's A matrix against a captured DOAXBV frame.
+   On soft (breast-physics) parts, a small idle-frame droop/squash bakes a
+   1-3 mm mismatch against rest-pose skin (e.g. Tina has hasA=0 on chest skin
+   and hasA=1 on chest cloth; Helena has hasA=0 on 244/307 suits). Skip
+   near-identity residual fits on soft parts while keeping real placement
+   transforms (e.g. cross-girl fits or mounted accessories). */
+static bool is_soft_capture_residual(const float A[16])
+{
+    float frob2 = 0.0f;
+    for (unsigned r = 0; r < 3u; ++r) {
+        for (unsigned c = 0; c < 3u; ++c) {
+            const float d = A[r * 4u + c] - (r == c ? 1.0f : 0.0f);
+            frob2 += d * d;
+        }
+    }
+    const float t2 = A[12] * A[12] + A[13] * A[13] + A[14] * A[14];
+    return frob2 < 0.05f * 0.05f && t2 < 0.005f * 0.005f;
+}
 
 static bool trim_own(Cursor *c, Rows *r, uint32_t **own_out, uint32_t *own_count)
 {
@@ -277,7 +296,7 @@ static uint32_t *g_own; static uint32_t g_own_count;
 static struct { bool valid; uint32_t arc, entry, vbo, nv, stride; } g_record;
 static bool g_mirrored; static float g_mirror[16];
 
-static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
+static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth, bool is_soft)
 {
     uint8_t kind[4] = {0};
     take(c, kind, 4);
@@ -306,7 +325,7 @@ static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
         r->n = nv;
         r->data = calloc((size_t)nv, r->stride);
         if (!file || !r->data || !disc_read(d, l.arc, l.entry, l.offset, file, (size_t)nv * fst)) { free(file); return false; }
-        if (!has_a) { memset(A, 0, sizeof A); A[0] = A[5] = A[10] = A[15] = 1.0f; }
+        if (!has_a || (is_soft && is_soft_capture_residual(A))) { memset(A, 0, sizeof A); A[0] = A[5] = A[10] = A[15] = 1.0f; }
         for (uint32_t i = 0; i < nv; ++i) {
             const uint8_t *s = file + (size_t)i * fst;
             uint8_t *o = r->data + (size_t)i * r->stride;
@@ -344,7 +363,7 @@ static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
     }
     if (kind[0] == 3) {                                   /* mirror of another piece */
         float M[16]; take(c, M, sizeof M);
-        if (depth >= 8u || !provenance(c, d, r, depth + 1u)) return false;
+        if (depth >= 8u || !provenance(c, d, r, depth + 1u, is_soft)) return false;
         g_mirrored = true; memcpy(g_mirror, M, sizeof M);
         const Layout lay = layout(r->fvf, r->stride);
         for (uint32_t i = 0; i < r->n; ++i) {
@@ -360,7 +379,7 @@ static bool provenance(Cursor *c, RecompSuitDisc *d, Rows *r, unsigned depth)
         float M[4][16];
         for (uint32_t i = 0; i < mats; ++i) take(c, M[i], sizeof M[i]);
         Rows s = {0};
-        if (depth >= 8u || !provenance(c, d, &s, depth + 1u) || 12u + 4u * nw > s.stride) { free(s.data); return false; }
+        if (depth >= 8u || !provenance(c, d, &s, depth + 1u, is_soft) || 12u + 4u * nw > s.stride) { free(s.data); return false; }
         (void)src_fvf; (void)src_stride;
         const Layout lay = layout(s.fvf, s.stride);
         const uint32_t rest = lay.normal >= 0 ? (uint32_t)lay.normal + 12u : 12u + 4u * lay.weights;
@@ -828,7 +847,7 @@ bool recomp_suit_recipe_build(const uint8_t *recipe, size_t recipe_size, RecompS
         const uint32_t weight_count = u32(&c); const size_t weights_at = c.at; take(&c, NULL, (size_t)weight_count * 4);
         Loc il = loc(&c); const uint32_t idx_len = u32(&c);
         Rows r = {0};
-        if (!c.ok || !provenance(&c, d, &r, 0u)) { free(r.data); c.ok = false; break; }
+        if (!c.ok || !provenance(&c, d, &r, 0u, (h[5] & 4u) != 0u)) { free(r.data); c.ok = false; break; }
         /* A cloth piece straight from a file record: a skirt record may move it. */
         if ((h[5] & 16u) && g_record.valid && !g_mirrored && skirt_src) {
             SkirtSource *s = &skirt_src[skirt_src_count];

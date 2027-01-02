@@ -143,17 +143,22 @@ def doaxbv_disc():
 def suit_pack():
     """The suit recipes ship as recipes/doaxbv-suits.pack.gz (a copy in
     private/ is used only when that is missing); the runtime reads them
-    unpacked, so unpack once into private/."""
+    unpacked, so unpack once into private/. The unpacked copy takes the archive's
+    time, so an update always replaces it, even one packaged before it was unpacked."""
     pack = ROOT / "private" / "doaxbv-suits.pack"
     packed = next((p for p in (ROOT / "recipes" / "doaxbv-suits.pack.gz",
                                ROOT / "private" / "doaxbv-suits.pack.gz") if p.is_file()),
                   ROOT / "recipes" / "doaxbv-suits.pack.gz")
-    if packed.is_file() and (not pack.is_file() or pack.stat().st_mtime < packed.stat().st_mtime):
+    # Read before unpacking, so an archive replaced meanwhile is unpacked next time.
+    stamp = packed.stat().st_mtime if packed.is_file() else None
+    # Copying a time can round it off slightly.
+    if stamp is not None and (not pack.is_file() or abs(pack.stat().st_mtime - stamp) > 1):
         import gzip
         pack.parent.mkdir(parents=True, exist_ok=True)
         staging = pack.with_name(pack.name + ".tmp")
         with gzip.open(packed, "rb") as source, staging.open("wb") as target:
             shutil.copyfileobj(source, target)
+        os.utime(staging, (stamp, stamp))
         staging.replace(pack)
     return pack if pack.is_file() else None
 

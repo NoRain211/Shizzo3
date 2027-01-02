@@ -172,6 +172,56 @@ static void check_rejected(const char *disc_path)
     recomp_suit_disc_close(disc);
 }
 
+static void check_soft_capture_residual(const char *disc_path)
+{
+    RecompSuitDisc *disc = recomp_suit_disc_open(disc_path);
+    CHECK(disc != NULL);
+    if (!disc) return;
+    /* Three single-part recipes reading the same type-0 record (v1=(1,0,0)):
+       0: soft part with near-identity residual A -> A ignored, v1 stays (1,0,0).
+       1: soft part with large placement A (t=(0,0.07,0.12)) -> A applied.
+       2: rigid part with the same near-identity A -> A applied. */
+    const unsigned flags[3] = {0x16u, 0x16u, 0x12u};
+    const float mats[3][16] = {
+        {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
+        {1,0,0,0,                0,1,0,0,           0,0,1,0,           0,0.07f,0.12f,1},
+        {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
+    };
+    const float expect_x[3] = {1.0f, 1.0f, 0.995f};
+    const float expect_y[3] = {0.0f, 0.07f, 0.006f};
+    const float expect_z[3] = {0.0f, 0.12f, -0.0105f};
+    for (int k = 0; k < 3; ++k) {
+        Buf rec = {0};
+        put(&rec, "DXR1", 4); u32(&rec, 1); u32(&rec, 4); put(&rec, "HEAD", 4); u32(&rec, 0); u32(&rec, 1);
+        u32(&rec, 32); u32(&rec, 0x112); u32(&rec, 4); u32(&rec, 2); u32(&rec, (unsigned)-1); u32(&rec, flags[k]); u32(&rec, 1);
+        u32(&rec, 0); identity(&rec);
+        u32(&rec, 0); for (int i = 0; i < 17; ++i) f32(&rec, 0); u32(&rec, 0); u32(&rec, 0); u32(&rec, 0);
+        if (flags[k] & 4u) {
+            for (int i = 0; i < 16; ++i) f32(&rec, 0.0f);
+            for (int i = 0; i < 2; ++i) f32(&rec, 0.5f);
+        }
+        u32(&rec, 0);
+        loc(&rec, 1, 0, 96); u32(&rec, 6);
+        unsigned char k2[4] = {2}; put(&rec, k2, 4); loc(&rec, 1, 0, 0); u32(&rec, 0); u32(&rec, 3); u32(&rec, 1);
+        put(&rec, mats[k], sizeof mats[k]);
+        u32(&rec, 32); u32(&rec, 0x112); u32(&rec, 0);
+        u32(&rec, 2); u32(&rec, 0); u32(&rec, 1);
+        unsigned char *img = NULL; size_t n = 0;
+        CHECK(recomp_suit_recipe_build(rec.p, rec.n, disc, &img, &n));
+        if (img) {
+            const size_t soft_bytes = (flags[k] & 4u) ? (64u + 2u * 4u) : 0u;
+            const size_t at = 4 + 32 + 68 + 72 + 12 + soft_bytes + 32;
+            float v1[8]; memcpy(v1, img + at, sizeof v1);
+            CHECK(fabsf(v1[0] - expect_x[k]) < 1e-5f);
+            CHECK(fabsf(v1[1] - expect_y[k]) < 1e-5f);
+            CHECK(fabsf(v1[2] - expect_z[k]) < 1e-5f);
+            free(img);
+        }
+        free(rec.p);
+    }
+    recomp_suit_disc_close(disc);
+}
+
 int main(void)
 {
     const char *dir = "suit_recipe_test_disc";
@@ -181,6 +231,7 @@ int main(void)
     write_file("suit_recipe_test_disc/datadvd.afs", &dvd);
     build_and_check(dir, &r);
     check_rejected(dir);
+    check_soft_capture_residual(dir);
     check_hand_shift();
 
     /* The same archives in a minimal XDVDFS image: root directory at sector 33. */
