@@ -53,9 +53,10 @@ static void expect(const char *what, int ok)
 static void set_option(const char *value)
 {
 #ifdef _WIN32
-    _putenv_s("RECOMP_UNLOCK_ALL", value);
+    _putenv_s("RECOMP_UNLOCK_ALL", value); /* "" unsets it */
 #else
-    setenv("RECOMP_UNLOCK_ALL", value, 1);
+    if (value[0] == '\0') unsetenv("RECOMP_UNLOCK_ALL");
+    else setenv("RECOMP_UNLOCK_ALL", value, 1);
 #endif
 }
 
@@ -79,6 +80,7 @@ int main(void)
         ram[SLOT_CHARACTER + slot] = (uint8_t)(slot < 19u ? slot : 0u);
         ram[TIER_COUNT + slot] = (uint8_t)(slot < 19u ? 3u + slot % 3u : 1u);
     }
+    set_option("");
     frame("default", false, true);
     set_option("0");
     frame("earn", false, false);
