@@ -14,6 +14,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -64,6 +65,7 @@ static std::vector<FakeSource *> fake_sources;
 static FakeSource *current_source;
 static std::map<void *, FakeSource *> allocations;
 static unsigned com_balance, create_calls, release_calls;
+static DWORD com_thread;
 static bool create_unavailable, master_unavailable;
 static const char *fake_gain;
 static unsigned gain_reads;
@@ -145,11 +147,16 @@ static HRESULT fakeCreate(FakeEngine **out, UINT32 flags, XAUDIO2_PROCESSOR cpu)
 static HRESULT fakeComInitialize(void *, DWORD flags)
 {
     check(flags == COINIT_MULTITHREADED);
+    com_thread = GetCurrentThreadId();
     ++com_balance;
     return S_OK;
 }
 
-static void fakeComUninitialize() { check(com_balance == 1); --com_balance; }
+static void fakeComUninitialize()
+{
+    check(com_balance == 1 && com_thread == GetCurrentThreadId());
+    --com_balance;
+}
 
 /* Track frees separately from XAudio2 so a premature release fails even when
    the allocator leaves the old PCM bytes intact. */
@@ -222,9 +229,10 @@ void free(void *data)
 
 static void waitDestroyed(const FakeSource *source)
 {
-    for (int i = 0; i < 2000 && !source->destroyed.load(std::memory_order_acquire); ++i)
+    for (int i = 0; i < 2000 && source->destroyed_thread.load(std::memory_order_acquire) == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    check(source->destroyed.load(std::memory_order_acquire));
+    check(source->destroyed.load(std::memory_order_acquire) &&
+        source->destroyed_thread.load(std::memory_order_acquire) != 0);
 }
 
 static bool allocationsEmpty()
@@ -469,6 +477,19 @@ int main()
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
     check(release_calls == releases_before + 2 && com_balance == 0);
+
+    /* Off-owner shutdown (watchdog exit) releases engine and reaper without
+       calling CoUninitialize on the wrong thread. */
+    resetLifecycle();
+    fake_gain = "1";
+    recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
+    check(engine && com_balance == 1);
+    std::thread([] { recomp_audio_output_shutdown(); }).join();
+    check(!engine && !recomp_audio_output_enabled() && com_balance == 1 && com_initialized);
+    /* Clean up the test's COM balance on the owner thread. */
+    fakeComUninitialize();
+    com_initialized = false;
+
     for (auto *voice : fake_sources) delete voice;
     std::puts("PASS audio output ownership, FIFO, overflow, volume, recovery, reaper, failures");
     return 0;

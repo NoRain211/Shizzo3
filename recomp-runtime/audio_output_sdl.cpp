@@ -305,14 +305,14 @@ bool putData(SdlVoice &voice, uint32_t slot, const void *data, uint32_t bytes)
     return true;
 }
 
-void closeOutput()
+void closeOutput(bool quit_subsystem = true)
 {
     for (auto &voice : voices) destroyVoice(voice);
     const SDL_AudioDeviceID dev = audio_device.exchange(0, std::memory_order_acq_rel);
     if (dev != 0) {
         SDL_CloseAudioDevice(dev);
         drainAndDestroyDumpConverter();
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        if (quit_subsystem) SDL_QuitSubSystem(SDL_INIT_AUDIO);
     } else {
         drainAndDestroyDumpConverter();
     }
@@ -337,38 +337,67 @@ bool openMainDevice()
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return false;
     }
-    audio_device.store(dev, std::memory_order_release);
-    SDL_SetAudioDeviceGain(dev, master_gain);
-
     SDL_AudioSpec spec{};
     int frames = 0;
-    SDL_GetAudioDeviceFormat(dev, &spec, &frames);
+    if (!SDL_SetAudioDeviceGain(dev, master_gain)) {
+        reportOutage("SDL set audio device gain failed");
+        SDL_CloseAudioDevice(dev);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return false;
+    }
+    if (!SDL_GetAudioDeviceFormat(dev, &spec, &frames) || spec.freq <= 0 || spec.channels <= 0) {
+        reportOutage("SDL get audio device format failed");
+        SDL_CloseAudioDevice(dev);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return false;
+    }
+
     const char *capture_path = std::getenv("RECOMP_AUDIO_CAPTURE");
     const char *dump_path = capture_path ? capture_path : std::getenv("RECOMP_AUDIO_DUMP");
     if (dump_file) {
         attachDumpCallback(dev, spec); /* a reopened device goes on with the recording */
     } else if (dump_path && *dump_path) {
-        dump_file = std::fopen(dump_path, capture_path ? "wbx" : "wb");
-        if (dump_file) {
-            dump_channels = spec.channels;
-            dump_rate = spec.freq;
-            dump_written.store(0, std::memory_order_relaxed);
-            const size_t cap_samples = static_cast<size_t>(kMaxCaptureSeconds) *
-                static_cast<size_t>(dump_rate > 0 ? dump_rate : kOutputRate) *
-                static_cast<size_t>(dump_channels > 0 ? dump_channels : 2);
-            try {
-                dump_samples.resize(cap_samples);
+        /* Allocate before opening so allocation failure never truncates or
+           removes a pre-existing legacy RECOMP_AUDIO_DUMP path. */
+        const size_t cap_samples = static_cast<size_t>(kMaxCaptureSeconds) *
+            static_cast<size_t>(spec.freq) * static_cast<size_t>(spec.channels);
+        bool allocated = false;
+        try {
+            dump_samples.resize(cap_samples);
+            allocated = true;
+        } catch (const std::bad_alloc &) {
+            std::fprintf(stderr, "[audio-output] capture disabled: allocation failed\n");
+        }
+        if (allocated) {
+            dump_file = std::fopen(dump_path, capture_path ? "wbx" : "wb");
+            if (dump_file) {
+                dump_channels = spec.channels;
+                dump_rate = spec.freq;
+                dump_written.store(0, std::memory_order_relaxed);
                 writeWavHeader(dump_file, 0, dump_channels, dump_rate);
-                SDL_SetAudioPostmixCallback(dev, dumpPostmix, nullptr);
-            } catch (const std::bad_alloc &) {
-                std::fprintf(stderr, "[audio-output] capture disabled: allocation failed\n");
-                std::fclose(dump_file);
-                std::remove(dump_path);
-                dump_file = nullptr;
+                if (!SDL_SetAudioPostmixCallback(dev, dumpPostmix, nullptr)) {
+                    std::fprintf(stderr, "[audio-output] capture disabled: postmix callback failed: %s\n",
+                        SDL_GetError());
+                    std::fclose(dump_file);
+                    dump_file = nullptr;
+                    if (capture_path) std::remove(dump_path);
+                    dump_samples.clear();
+                    dump_samples.shrink_to_fit();
+                }
+            } else {
+                dump_samples.clear();
+                dump_samples.shrink_to_fit();
             }
         }
     }
-    SDL_ResumeAudioDevice(dev);
+    if (!SDL_ResumeAudioDevice(dev)) {
+        reportOutage("SDL resume audio device failed");
+        SDL_CloseAudioDevice(dev);
+        drainAndDestroyDumpConverter();
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return false;
+    }
+    audio_device.store(dev, std::memory_order_release);
     std::fprintf(stderr,
         "[audio-output] %s backend=sdl3 master_gain=%.6f driver=%s "
         "freq=%d channels=%d format=0x%04x frames=%d\n",
@@ -462,13 +491,12 @@ extern "C" void recomp_audio_output_initialize(void)
 
 extern "C" void recomp_audio_output_shutdown(void)
 {
-    if (!onOwnerThread()) {
-        std::fprintf(stderr, "[audio-output] shutdown deferred to owner thread\n");
-        return;
-    }
     std::lock_guard<std::mutex> lock(audio_mutex);
     if (summary_printed) return;
-    closeOutput();
+    /* Watchdog atexit can run off the owner thread: always close the device to
+       stop postmix callbacks and flush capture before static destruction,
+       leaving SDL_QuitSubSystem on the owner thread. */
+    closeOutput(onOwnerThread());
     usable.store(false, std::memory_order_relaxed);
     muted.store(false, std::memory_order_relaxed);
     outage_reported = false;

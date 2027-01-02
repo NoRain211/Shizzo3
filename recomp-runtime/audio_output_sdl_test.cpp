@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 extern "C" void recomp_audio_output_test_reset(void);
@@ -28,6 +29,8 @@ int main()
 {
     // The dummy driver needs no audio device, so initialization must succeed.
     setenv("SDL_AUDIO_DRIVER", "dummy", 1);
+    unsetenv("RECOMP_AUDIO_CAPTURE");
+    unsetenv("RECOMP_AUDIO_DUMP");
 
     // Initially disabled before init
     CHECK(recomp_audio_output_enabled() == 0);
@@ -104,11 +107,12 @@ int main()
     CHECK(recomp_audio_output_enabled() == 0);
     CHECK(recomp_audio_output_set_gain(0.5f) == 0);
 
-    // Capture format switch: converter flushes before direct copy and handles read failures.
+    // Capture format switch + off-owner (watchdog) shutdown flush inside a private temp dir.
     recomp_audio_output_test_reset();
-    const std::string dump_path = "/tmp/doa3_audio_sdl_test_capture.wav";
-    std::remove(dump_path.c_str());
-    setenv("RECOMP_AUDIO_DUMP", dump_path.c_str(), 1);
+    char temp_dir[] = "/tmp/doa3-audio-sdl-XXXXXX";
+    CHECK(mkdtemp(temp_dir) != nullptr);
+    const std::string dump_path = std::string(temp_dir) + "/capture.wav";
+    setenv("RECOMP_AUDIO_CAPTURE", dump_path.c_str(), 1);
     setenv("RECOMP_AUDIO_GAIN", "1", 1);
     recomp_audio_output_initialize();
     CHECK(recomp_audio_output_enabled() != 0);
@@ -123,14 +127,17 @@ int main()
     recomp_audio_output_test_dump_postmix(1, 24000, mono_24k.data(),
         static_cast<int>(mono_24k.size() * sizeof(float)));
     recomp_audio_output_initialize();
-    recomp_audio_output_shutdown();
-    unsetenv("RECOMP_AUDIO_DUMP");
+    // Shut down from a worker thread (as watchdog atexit does): device closes and WAV flushes.
+    std::thread([] { recomp_audio_output_shutdown(); }).join();
+    CHECK(recomp_audio_output_enabled() == 0);
+    unsetenv("RECOMP_AUDIO_CAPTURE");
     FILE *wav = std::fopen(dump_path.c_str(), "rb");
     CHECK(wav != nullptr);
     std::fseek(wav, 0, SEEK_END);
     const long wav_size = std::ftell(wav);
     std::fclose(wav);
     std::remove(dump_path.c_str());
+    rmdir(temp_dir);
     CHECK(wav_size > 44);
 
     // Reset attempted flag for muted lifecycle test

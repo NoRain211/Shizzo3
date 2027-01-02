@@ -181,8 +181,10 @@ void releaseOutput()
     }
     engine = nullptr;
     callback_registered = false;
-    if (com_initialized) CoUninitialize();
-    com_initialized = false;
+    if (com_initialized && onOwnerThread()) {
+        CoUninitialize();
+        com_initialized = false;
+    }
     critical_error.store(S_OK, std::memory_order_relaxed);
 }
 
@@ -228,14 +230,16 @@ void tryOpenDevice()
 {
     const bool reopening = outage_reported;
     opening = true;
-    HRESULT error = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(error)) {
-        disableOutput("CoInitializeEx", error);
-        opening = false;
-        return;
+    if (!com_initialized) {
+        HRESULT error = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(error)) {
+            disableOutput("CoInitializeEx", error);
+            opening = false;
+            return;
+        }
+        com_initialized = true;
     }
-    com_initialized = true;
-    error = XAudio2Create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR);
+    HRESULT error = XAudio2Create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR);
     if (FAILED(error)) {
         disableOutput("XAudio2Create", error);
         opening = false;
