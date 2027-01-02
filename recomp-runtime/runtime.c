@@ -1364,6 +1364,7 @@ size_t recomp_runtime_state_size(void)
 void recomp_runtime_state_save(void *state)
 {
     RuntimeState *out = state;
+    memset(out, 0, sizeof *out);
     out->registers = recomp_runtime.registers;
     memcpy(out->xmm, recomp_runtime.xmm, sizeof out->xmm);
     memcpy(out->mmx, recomp_runtime.mmx, sizeof out->mmx);
@@ -1397,6 +1398,15 @@ bool recomp_runtime_state_equal(const void *left, const void *right, size_t size
 {
     if (size != sizeof(RuntimeState)) return false;
     const RuntimeState *a = left, *b = right;
-    return a->registers.eax == b->registers.eax &&
-        a->registers.esp == b->registers.esp;
+    return memcmp(&a->registers, &b->registers, sizeof a->registers) == 0 &&
+        memcmp(a->xmm, b->xmm, sizeof a->xmm) == 0 &&
+        memcmp(a->mmx, b->mmx, sizeof a->mmx) == 0 &&
+        memcmp(a->fpu_stack, b->fpu_stack, sizeof a->fpu_stack) == 0 &&
+        a->fpu_top == b->fpu_top &&
+        a->fpu_control_word == b->fpu_control_word &&
+        a->fpu_compare == b->fpu_compare &&
+        a->fpu_status_cc == b->fpu_status_cc &&
+        a->direction_flag == b->direction_flag &&
+        a->arithmetic_flags == b->arithmetic_flags &&
+        a->last_dispatch_address == b->last_dispatch_address;
 }

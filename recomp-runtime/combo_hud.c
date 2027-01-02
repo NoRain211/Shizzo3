@@ -141,6 +141,40 @@ void recomp_combo_hud_install(bool online)
     hud.stale = 0u;
 }
 
+typedef struct ComboHudState {
+    RecompComboLatch latch[2];
+    RecompComboSingle single[2];
+    unsigned single_added[2];
+    bool single_attack[2];
+    uint32_t hud_frames;
+    unsigned stale;
+} ComboHudState;
+
+size_t recomp_combo_hud_state_size(void) { return sizeof(ComboHudState); }
+
+void recomp_combo_hud_state_save(void *saved)
+{
+    ComboHudState *out = saved;
+    memset(out, 0, sizeof *out);
+    memcpy(out->latch, hud.latch, sizeof hud.latch);
+    memcpy(out->single, hud.single, sizeof hud.single);
+    memcpy(out->single_added, hud.single_added, sizeof hud.single_added);
+    memcpy(out->single_attack, hud.single_attack, sizeof hud.single_attack);
+    out->hud_frames = hud.hud_frames;
+    out->stale = hud.stale;
+}
+
+void recomp_combo_hud_state_restore(const void *saved)
+{
+    const ComboHudState *in = saved;
+    memcpy(hud.latch, in->latch, sizeof hud.latch);
+    memcpy(hud.single, in->single, sizeof hud.single);
+    memcpy(hud.single_added, in->single_added, sizeof hud.single_added);
+    memcpy(hud.single_attack, in->single_attack, sizeof hud.single_attack);
+    hud.hud_frames = in->hud_frames;
+    hud.stale = in->stale;
+}
+
 /* ---- Combo damage ------------------------------------------------------ */
 
 static bool fight_hud(void)

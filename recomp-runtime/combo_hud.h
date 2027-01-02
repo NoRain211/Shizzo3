@@ -27,6 +27,10 @@ RecompFunction recomp_combo_hud_lookup_manual(uint32_t guest_address);
    0x000BEDE0, Europe 0x000BF020) to see each frame's damage for the lone-hit
    readout. */
 void recomp_combo_hud_damage_pass(RecompFunction original);
+/* Rollback / SyncTest state for combo damage counters. */
+size_t recomp_combo_hud_state_size(void);
+void recomp_combo_hud_state_save(void *saved);
+void recomp_combo_hud_state_restore(const void *saved);
 
 #ifdef __cplusplus
 }

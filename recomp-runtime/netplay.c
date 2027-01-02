@@ -775,11 +775,11 @@ uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uin
 {
     /* The other side should predict at most hidden_frames: half the effective
        round trip in frames, rounded up, plus the frame a pad waits to be sent.
-       Jitter counts twice so the delay covers a slow pad, not only the average. */
-    enum { MOST = 4u };
-    if (rtt_ms >= 1000u || jitter_ms >= 500u) return MOST;
-    const uint32_t effective = rtt_ms + 2u * jitter_ms;
-    if (effective >= 1000u) return MOST;
+       Jitter counts twice so the delay covers a slow pad, not only the average,
+       but adds at most 66 ms (2 frames): one spike must not slow a whole round. */
+    enum { MOST = RECOMP_ROLLBACK_WINDOW };
+    if (rtt_ms >= 1000u) return MOST;
+    const uint32_t effective = rtt_ms + 2u * (jitter_ms > 33u ? 33u : jitter_ms);
     const uint32_t predicted = (effective * 60u + 1999u) / 2000u + 1u;
     if (predicted <= hidden_frames) return 0u;
     return predicted - hidden_frames > MOST ? MOST : predicted - hidden_frames;
