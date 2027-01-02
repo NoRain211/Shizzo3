@@ -10,8 +10,17 @@
 
 /* Navigation input for PC Settings (pc_settings_menu.cpp). Each source
    (pad buttons, pad stick, host keyboard) tracks its own held/active bits so
-   a direction held before the page opened — or a drifting/stuck analog stick —
+   a direction held before the page opened, or a drifting/stuck analog stick,
    never fires, never repeats, and never blocks or keeps alive another source. */
+
+/* Whether PC Settings' Port 1-4 rows accept swaps in the current view.
+   Quick Settings (Pause/Sparring), frozen-scene overlays and online sessions
+   keep them read-only so a swap cannot steal the paused player's pad. */
+inline bool recomp_pc_ports_editable(bool online, bool fromOptions, bool paused, bool froze)
+{
+    return !online && (fromOptions || (!paused && !froze));
+}
+
 struct RecompPcInput {
     enum Key : std::uint16_t {
         Up = 1u, Down = 2u, Left = 4u, Right = 8u,

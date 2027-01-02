@@ -196,5 +196,32 @@ the free camera's controls dock uses.
 `recomp_input_host_pad_name(port)` gives the host name of the pad on a port,
 cleaned by `controller_names.c` so the game's font can draw it: whitespace
 collapses, characters past ASCII become `?`, and a name past 26 characters is
-cut with `...`. DOA3 has no on-screen use for it yet; DOA2U's PC SETTINGS
-menu lists controllers by it.
+cut with `...`. PC Settings > Controllers lists ports 1-4 using it.
+
+## Fighting-game input fundamentals
+
+- **SOCD Cleaning** (`socd` in `private/launcher.json`, `RECOMP_SOCD`): runs on
+  the host after merging keyboard and pad input on each port, before delivering
+  to the guest or rollback local pad. Modes: `neutral` (default, neither), `up`
+  (Up over Down; Left+Right neutral), `last` (last input wins, restoring the
+  older one on release), and `off` (both pass through).
+- **Stick Deadzone** (`stickDeadzone`, `RECOMP_STICK_DEADZONE`): radial deadzone
+  applied to both analog sticks (`0`, `10`, `15`, `20`, `25`, `30` percent).
+  Movement past the edge rescales smoothly from zero to full deflection.
+- **Fight sticks and unmapped joysticks:** If SDL3 has no gamepad mapping for a
+  connected device, it opens as a plain joystick (excluding wheels, throttles,
+  and flight sticks). Its hat (or axes 0/1 when there is no hat) is the D-pad,
+  axes 0/1 are the left stick, and buttons map in order A, B, X, Y, LB, RB, LT,
+  RT, Back, Start, LS, RS, Misc, P1-P4. Model-specific bindings can be stored
+  separately from the shared pad bindings. Custom SDL mapping lines placed in
+  `private/gamecontrollerdb.txt` are loaded automatically if present.
+- **Port 1-4 swaps:** In PC Settings > Controllers (opened from Options),
+  Left/Right on Port 1-4 cycles through connected devices, Keyboard, and None,
+  swapping ports cleanly and silencing moved ports until held input is released.
+  Quick Settings (Pause/Sparring), frozen-scene overlays, and online sessions
+  keep the port rows read-only. Disconnected pads reclaim their previous port on
+  reconnect.
+- **Online disconnect fallback:** During a live online match, if the local port
+  loses its controller, the runner reads the keyboard's port and shows the
+  host-only notice `Controller disconnected - reconnect pad or use keyboard`
+  until the pad reconnects or the match ends.

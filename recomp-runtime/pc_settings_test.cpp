@@ -163,6 +163,31 @@ int main()
     expect("launchers' own, unknown and missing ones stay", env("RECOMP_D3D_SCALE") == "(unset)" &&
         env("RECOMP_REMEMBER_PICKS") == "(unset)" && env("RECOMP_KEYBOARD_PORT") == "(unset)");
 
+    // Defaults include SOCD Neutral (0) and Stick Deadzone Off (0).
+    expect("socd and deadzone defaults", at(before, "socd") == 0 && at(before, "stickDeadzone") == 0);
+
+    // Invalid SOCD and deadzone values read back as -1 (unrecognized), keeping raw text.
+    write(path, "{\"socd\":\"bogus\",\"stickDeadzone\":12}");
+    expect("unknown socd and deadzone", recomp_pc_settings_load(path, &before) &&
+        at(before, "socd") == -1 && before[row("socd")].other == "bogus" &&
+        at(before, "stickDeadzone") == -1 && before[row("stickDeadzone")].other == "12");
+
+    // SOCD and Stick Deadzone export to RECOMP_SOCD and RECOMP_STICK_DEADZONE when unset.
+    write(path, "{\"socd\":\"last\",\"stickDeadzone\":20}");
+    unset("RECOMP_SOCD");
+    unset("RECOMP_STICK_DEADZONE");
+    recomp_pc_settings_export(path);
+    expect("socd and deadzone export", env("RECOMP_SOCD") == "last" && env("RECOMP_STICK_DEADZONE") == "20");
+
+    // Port rows are editable in Options PC SETTINGS and offline non-paused menus,
+    // and read-only in Quick Settings (Pause/Sparring), frozen-scene overlays, and online.
+    expect("options pc settings allows port swaps", recomp_pc_ports_editable(false, true, true, false));
+    expect("offline non-paused menu allows port swaps", recomp_pc_ports_editable(false, false, false, false));
+    expect("quick settings keeps ports read-only", !recomp_pc_ports_editable(false, false, true, false));
+    expect("frozen-scene overlay keeps ports read-only", !recomp_pc_ports_editable(false, false, false, true));
+    expect("online session keeps ports read-only", !recomp_pc_ports_editable(true, true, false, false));
+    expect("online overlay keeps ports read-only", !recomp_pc_ports_editable(true, false, false, false));
+
     std::filesystem::remove_all(folder);
 
     // PC Settings navigation input: held/stuck sticks never fire or repeat on open.
