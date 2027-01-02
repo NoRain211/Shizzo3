@@ -221,6 +221,7 @@ directory off the include path, so generated code includes the runtime's header.
   each byte to its slots' largest count from the game's own table, and sets
   the extra-characters flag at `0x00488837` to 1, on every Present, so new
   and loaded saves both show every tier, and the next auto-save stores them.
+  `RECOMP_UNLOCK_ALL=0` (**Unlocks: Earn** in PC Settings) turns this off offline.
 - `KeQueryPerformanceCounter` (126) and `KeQueryPerformanceFrequency` (127) are
   served from the existing XAPI time model. DOA3 imports them; DOAXBV did not.
   `KeQueryInterruptTime` (125) is derived from the same counter, and
