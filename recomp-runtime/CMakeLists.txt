@@ -793,6 +793,10 @@ if(RECOMP_PROGRAM_DIR)
         d3d_vblank.cpp
         overlay_imgui_panel.cpp
         d3d_presenter_capture.cpp
+        d3d_interp.cpp
+        d3d_interp_math.cpp
+        d3d_interp_pacing.cpp
+        d3d_interp_runner.cpp
         d3d_vertex_program.cpp
         d3d_render_state_model.c
         d3d_render_state_adapter.c
@@ -964,13 +968,14 @@ if(RECOMP_PROGRAM_DIR)
         recomp_add_program_runner(recomp_program_runner
             d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp overlay_d3d11.cpp)
         target_link_libraries(recomp_program_runner PRIVATE d3d11 d3dcompiler dxgi)
-        # The launcher's Renderer setting starts this one instead.
+        # The launcher's Renderer setting starts this one instead. SDL video,
+        # events and gamepad polling (input_host_win32.c) stay on one thread.
         recomp_add_program_runner(recomp_program_runner_vulkan
-            d3d_presenter_sdl_gpu.cpp overlay_sdl_gpu.cpp)
+            d3d_presenter_sdl_gpu.cpp d3d_presenter_inline.cpp overlay_sdl_gpu.cpp)
         recomp_use_shaderc(recomp_program_runner_vulkan)
     else()
         recomp_add_program_runner(recomp_program_runner
-            d3d_presenter_sdl_gpu.cpp overlay_sdl_gpu.cpp)
+            d3d_presenter_sdl_gpu.cpp d3d_presenter_inline.cpp overlay_sdl_gpu.cpp)
     endif()
 endif()
 
@@ -994,6 +999,9 @@ if(WIN32)
         d3d_presenter_d3d11_test.cpp
         input_keyboard_win32.c
         d3d_vblank.cpp
+        d3d_presenter_capture.cpp
+        d3d_interp.cpp
+        d3d_interp_math.cpp
         xapi_clock.cpp
         d3d_vertex_program.cpp
         d3d_draw_model.c
@@ -1008,6 +1016,10 @@ if(WIN32)
         d3d_presenter_thread_test.cpp
         d3d_presenter_thread.cpp
         d3d_presenter_capture.cpp
+        d3d_interp.cpp
+        d3d_interp_math.cpp
+        d3d_interp_pacing.cpp
+        d3d_interp_runner.cpp
         d3d_presenter_d3d11.cpp
         input_keyboard_win32.c
         d3d_vblank.cpp
@@ -1030,6 +1042,14 @@ if(WIN32)
 endif()
 add_executable(recomp_d3d_presenter_sdl_gpu_test
     d3d_presenter_sdl_gpu.cpp
+    d3d_presenter_inline.cpp
+    d3d_presenter_capture.cpp
+    d3d_interp.cpp
+    d3d_interp_math.cpp
+    d3d_interp_pacing.cpp
+    d3d_interp_runner.cpp
+    d3d_vblank.cpp
+    xapi_clock.cpp
     d3d_presenter_sdl_gpu_test.cpp
     input_keyboard_win32.c
     d3d_vertex_program.cpp
@@ -1045,6 +1065,20 @@ if(WIN32)
     recomp_use_shaderc(recomp_d3d_presenter_sdl_gpu_test)
     target_link_libraries(recomp_d3d_presenter_sdl_gpu_test PRIVATE shell32 ole32 uuid)
 endif()
+add_executable(recomp_d3d_interp_test
+    d3d_interp_test.cpp
+    d3d_interp.cpp
+    d3d_interp_math.cpp
+    d3d_presenter_capture.cpp
+    d3d_draw_model.c)
+add_executable(recomp_d3d_interp_pacing_test
+    d3d_interp_pacing_test.cpp
+    d3d_interp.cpp
+    d3d_interp_math.cpp
+    d3d_interp_pacing.cpp
+    d3d_interp_runner.cpp
+    d3d_presenter_capture.cpp
+    d3d_draw_model.c)
 if(NOT WIN32)
     add_executable(recomp_audio_output_sdl_test audio_output_sdl.cpp audio_output_sdl_test.cpp)
     recomp_use_sdl3(recomp_audio_output_sdl_test)
@@ -1234,6 +1268,8 @@ if(TARGET recomp_d3d_presenter_sdl_gpu_test)
 endif()
 add_test(NAME recomp-runtime-save-transaction COMMAND recomp_save_transaction_test)
 add_test(NAME recomp-runtime-d3d-presenter-capture COMMAND recomp_d3d_presenter_capture_test)
+add_test(NAME recomp-runtime-d3d-interp COMMAND recomp_d3d_interp_test)
+add_test(NAME recomp-runtime-d3d-interp-pacing COMMAND recomp_d3d_interp_pacing_test)
 add_test(NAME recomp-runtime-thread-scheduler COMMAND recomp_runtime_test --thread-scheduler)
 add_test(NAME recomp-runtime-four-cases COMMAND recomp_runtime_test)
 foreach(draw_case IN ITEMS draw up)

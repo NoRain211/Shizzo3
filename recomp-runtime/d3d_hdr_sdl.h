@@ -30,13 +30,6 @@ void main() {
 }
 )";
 
-SDL_GPUPresentMode presentMode(const RecompD3dPresenter *presenter)
-{
-    return preferMailbox(immediate_present_setting) &&
-        SDL_WindowSupportsGPUPresentMode(presenter->device, presenter->window, SDL_GPU_PRESENTMODE_MAILBOX)
-        ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
-}
-
 bool createHdrPipeline(RecompD3dPresenter *presenter)
 {
     if (!presenter->use_spirv) return false;
@@ -93,8 +86,11 @@ void updateHdr(RecompD3dPresenter *presenter)
     const SDL_GPUSwapchainComposition composition = wanted ? SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR
         : SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
     if (composition == presenter->hdr.composition) return;
-    if (SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, composition, presentMode(presenter))) {
+    const bool immediate = immediate_present_setting.load(std::memory_order_relaxed);
+    const SDL_GPUPresentMode desired_mode = presentMode(presenter, immediate);
+    if (SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, composition, desired_mode)) {
         presenter->hdr.composition = composition;
+        presenter->applied_present_mode = desired_mode;
         std::fprintf(stderr, "recomp d3d presenter: %s present, SDR white %.2f\n",
             wanted ? "scRGB" : "SDR", presenter->hdr.white);
     } else {

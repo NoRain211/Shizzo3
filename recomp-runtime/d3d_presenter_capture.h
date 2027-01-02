@@ -20,15 +20,19 @@ public:
     D3dCapturePacket(D3dCapturePacket &&other) noexcept
         : entries_(std::move(other.entries_)), commands_(std::move(other.commands_)),
           payload_(std::move(other.payload_)), spans_(std::move(other.spans_)),
-          span_count_(std::exchange(other.span_count_, 0u)), sealed_(other.sealed_) {}
+          span_count_(std::exchange(other.span_count_, 0u)),
+          span_generation_(std::exchange(other.span_generation_, 1u)),
+          sealed_(std::exchange(other.sealed_, false)) {}
     D3dCapturePacket &operator=(D3dCapturePacket &&other) noexcept
     {
+        if (this == &other) return *this;
         entries_ = std::move(other.entries_);
         commands_ = std::move(other.commands_);
         payload_ = std::move(other.payload_);
         spans_ = std::move(other.spans_);
         span_count_ = std::exchange(other.span_count_, 0u);
-        sealed_ = other.sealed_;
+        span_generation_ = std::exchange(other.span_generation_, 1u);
+        sealed_ = std::exchange(other.sealed_, false);
         return *this;
     }
 
@@ -75,13 +79,13 @@ private:
         alignas(8) RecompD3dPresenterCommand value;
         size_t offsets[7];
     };
-    // offset == SIZE_MAX marks an empty slot.
-    struct Span { const void *source; size_t size; size_t offset; };
+    // generation != span_generation_ marks an empty slot.
+    struct Span { uint64_t key; size_t size; size_t offset; uint32_t generation; };
 
     RecompD3dPresenterError addRecord(Kind kind, uint32_t base, uint32_t size);
     // Grows the span table to hold span_count at most half full.
     void reserveSpans(size_t span_count);
-    void insertSpan(const void *source, size_t size, size_t offset);
+    void insertSpan(uint64_t key, size_t size, size_t offset);
     void clearSpans();
 
     std::vector<Entry> entries_;
@@ -89,11 +93,20 @@ private:
     // Word storage keeps indices and vertex data aligned after relocation.
     // resize() appends uninitialized words; add() overwrites the used bytes.
     std::vector<uint64_t, NoInitAllocator<uint64_t>> payload_;
-    // Open-addressing table keyed by source address; memcmp still confirms each
-    // reuse. Slots persist across clear(), so a frame allocates nothing.
+    // Open-addressing table keyed by source address, size and sampled bytes;
+    // memcmp still confirms each reuse. Slots persist across clear(), so a
+    // frame allocates nothing.
     std::vector<Span> spans_;
     size_t span_count_ = 0u;
+    uint32_t span_generation_ = 1u;
     bool sealed_ = false;
 };
+
+/* Copies active slices of a draw command without projection, interp_view and
+   interp_world (which no backend submit reads) and without the 5 KiB
+   vertex-program arrays when program_count == 0 (d3d_interp.h). */
+void recompD3dCopyDrawCommandForSubmit(
+    RecompD3dPresenterDrawCommand &out,
+    const RecompD3dPresenterDrawCommand &draw);
 
 #endif

@@ -2148,6 +2148,13 @@ static void submit_fighter(unsigned fighter, Asset *a, const float *template_mat
         d->index_bytes = p->indices;
         memcpy(d->transform, view_projection, sizeof view_projection);
         d->has_transform = true;
+        d->has_interp_transforms = true;
+        d->interp_source.vertex_address = 0x80000000u | ((uint32_t)fighter << 16u) | (uint32_t)i;
+        d->interp_source.index_address = 0u;
+        d->interp_source.vertex_set = 0u;
+        memcpy(d->projection, projection, sizeof d->projection);
+        memcpy(d->interp_view, view, sizeof d->interp_view);
+        memcpy(d->interp_world[0], identity, sizeof identity);
         d->blend_weight_count = 0;
         d->cull_mode = RECOMP_D3D_CULL_NONE;
         if (d->directional.enabled) {
@@ -2505,6 +2512,7 @@ bool recomp_costume_inject_draw(uint32_t present, uint32_t vertex_data, const fl
             command.data.draw = *original;
             multiply(shift, original->transform, command.data.draw.transform);
             if (command.data.draw.directional.enabled) multiply(shift, world, command.data.draw.directional.world_transforms[0]);
+            if (command.data.draw.has_interp_transforms) multiply(shift, world, command.data.draw.interp_world[0]);
             recomp_d3d_frame_adapter_submit(&command);
         }
         return true;

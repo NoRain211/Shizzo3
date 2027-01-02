@@ -269,7 +269,9 @@ void bootGuest()
     recomp_input_adapter_set_source(sampleSessionInput);
     recomp_input_adapter_set_feedback_sink(bootConfig.scriptedInput
         ? recomp_input_host_set_vibration : recomp_netplay_session_set_vibration);
-    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = [](const RecompD3dPresenterTarget *target) {
+        recomp_perf_overlay(target, recomp_d3d_presenter_output_fps());
+    };
     recomp_netplay_session_install(recomp_synctest_enabled());
     recomp_d3d_present_hook = onPresent;
     /* PC Settings and the free camera freeze a fight's scene, never online. */

@@ -18,6 +18,7 @@ let settingsURL = root.appendingPathComponent("private/launcher.json")
 let heights = [480, 720, 1080, 1440, 2160]
 let samples = [1, 2, 4, 8]
 let screens = ["4:3", "16:9", "16:10", "Ultrawide"]
+let frameRates = [60, 120, 180, 240]
 let volumes = [0, 25, 50, 75, 100]
 // The swimsuit switch builds DOAXBV swimsuits from the player's own DOAXBV
 // disc: an .iso image or the extracted folder, remembered in
@@ -197,6 +198,11 @@ final class LauncherView: NSView {
                           "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
                           ["Auto", "Windowed", "Borderless", "Fullscreen"],
                           LauncherView.displayModes.firstIndex(of: settings["display_mode"] as? String ?? "auto") ?? 0)
+    let frameRate = Row("Frame Rate", "Interpolates display frames past 60 Hz while game logic stays at 60 Hz",
+                        frameRates.map { "\($0) fps" },
+                        frameRates.firstIndex(of: intSetting("fps", 60)) ?? 0)
+    let vrr = Row("Variable Refresh", "For G-SYNC and FreeSync displays",
+                  ["Off", "On"], boolSetting("vrr") ? 1 : 0, isToggle: true)
     let screen = Row("Screen", "Wider 3D view. The HUD row shapes the HUD and menus", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3)
     let hud = Row("HUD", "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox",
@@ -227,8 +233,8 @@ final class LauncherView: NSView {
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own DOA3 disc",
              rows: [playRow, versionRow, chooseGame, movies, buildRow], hasDefaults: false),
-        Page(name: "Video", info: "Sets resolution, anti-aliasing, screen shape and display mode",
-             rows: [resolution, displayMode, screen, hud, msaa, water], hasDefaults: true),
+        Page(name: "Video", info: "Sets resolution, display mode, frame rate, anti-aliasing and screen shape",
+             rows: [resolution, displayMode, frameRate, vrr, screen, hud, msaa, water], hasDefaults: true),
         Page(name: "Audio", info: "Sets the master volume", rows: [volume], hasDefaults: true),
         Page(name: "Gameplay", info: "In game, F4 (pad: hold Back, press Start) opens PC Settings",
              rows: [freeCamera, swimsuits, startFavorite, disc], hasDefaults: true),
@@ -575,6 +581,8 @@ final class LauncherView: NSView {
             "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
             "stretch_hud": hud.index == 1,
             "display_mode": LauncherView.displayModes[displayMode.index],
+            "fps": frameRates[frameRate.index],
+            "vrr": vrr.index == 1,
             "enhanced_water": water.index == 1,
             "free_camera": freeCamera.index == 1,
             "check_updates": checkAtStart.index == 1,

@@ -56,11 +56,12 @@ const int kHeights[] = {480, 720, 1080, 1440, 2160};
 const int kSamples[] = {1, 2, 4, 8};
 const char *const kScreens[] = {"4:3", "16:9", "16:10", "Ultrawide"};
 const char *const kDisplayModes[] = {"Auto", "Windowed", "Borderless", "Fullscreen"};
+const int kFrameRates[] = {60, 120, 180, 240};
 const int kVolumes[] = {0, 25, 50, 75, 100};
 
 // Every item before CHOOSE_DISC is a setting; the rest are action buttons.
 enum Item {
-    RESOLUTION, MSAA, VOLUME, WIDESCREEN, HUD, DISPLAY_MODE, WATER,
+    RESOLUTION, MSAA, VOLUME, WIDESCREEN, HUD, DISPLAY_MODE, FPS, VRR, WATER,
     FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHECK_UPDATES, MOVIES, VERSION,
     CHOOSE_DISC, CHOOSE_DOAXBV, BUILD, UPDATE, PLAY,
     ITEM_COUNT
@@ -87,6 +88,10 @@ const RowDef kRows[] = {
      "On a wide screen, the HUD and menus keep 4:3 or stretch as on the Xbox"},
     {"Display Mode", static_cast<int>(std::size(kDisplayModes)), false, nullptr,
      "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule"},
+    {"Frame Rate", static_cast<int>(std::size(kFrameRates)), false, nullptr,
+     "Interpolates display frames past 60 Hz while game logic stays at 60 Hz"},
+    {"Variable Refresh", 2, true, nullptr,
+     "For G-SYNC and FreeSync displays"},
     {"Water", 2, false, nullptr,
      "The beach, the forest stream and wet floors. Original is the Xbox look"},
     {"Free Camera", 2, true, "Camera",
@@ -120,8 +125,8 @@ struct PageDef {
 
 const PageDef kPages[] = {
     {"Game", "", false, {PLAY, VERSION, CHOOSE_DISC, MOVIES, BUILD}},
-    {"Video", "Resolution, display mode, screen shape and anti-aliasing", true,
-     {RESOLUTION, DISPLAY_MODE, WIDESCREEN, HUD, MSAA, WATER}},
+    {"Video", "Resolution, display mode, frame rate, screen shape and anti-aliasing", true,
+     {RESOLUTION, DISPLAY_MODE, FPS, VRR, WIDESCREEN, HUD, MSAA, WATER}},
     {"Audio", "The master volume", true, {VOLUME}},
     {"Gameplay", "In game, F4 (pad: hold Back, press Start) opens PC Settings", true,
      {FREE_CAMERA, SWIMSUITS, START_FAVORITE, CHOOSE_DOAXBV}},
@@ -143,6 +148,8 @@ struct Settings {
     std::string screen = "4:3";
     bool stretch_hud = false;
     std::string display_mode = "auto";
+    int fps = 60;
+    bool vrr = false;
     bool enhanced_water = true;
     bool free_camera = false;
     bool swimsuits = true;
@@ -329,6 +336,8 @@ Settings loadSettings(const std::string &path)
     if (settings.display_mode != "windowed" && settings.display_mode != "borderless" &&
         settings.display_mode != "fullscreen") settings.display_mode = "auto";
     if (jsonValue(text, "stretch_hud", value)) settings.stretch_hud = value == "true";
+    if (jsonValue(text, "fps", value)) settings.fps = std::atoi(value.c_str());
+    if (jsonValue(text, "vrr", value)) settings.vrr = value == "true";
     if (jsonValue(text, "enhanced_water", value)) settings.enhanced_water = value != "false";
     if (jsonValue(text, "free_camera", value)) settings.free_camera = value == "true";
     if (jsonValue(text, "swimsuits", value)) settings.swimsuits = value != "false";
@@ -352,6 +361,8 @@ RecompSettingsEntries entriesOf(const Settings &settings)
     quoted("screen", settings.screen);
     flag("stretch_hud", settings.stretch_hud);
     quoted("display_mode", settings.display_mode);
+    put("fps", std::to_string(settings.fps));
+    flag("vrr", settings.vrr);
     flag("enhanced_water", settings.enhanced_water);
     flag("free_camera", settings.free_camera);
     flag("swimsuits", settings.swimsuits);
@@ -977,6 +988,7 @@ struct Launcher {
         case WIDESCREEN: return kScreens[value];
         case HUD: return value ? "Stretched" : "4:3";
         case DISPLAY_MODE: return kDisplayModes[value];
+        case FPS: return std::to_string(kFrameRates[value]) + " fps";
         case WATER: return value ? "Enhanced" : "Original";
         case VERSION: return versions.empty() ? "None" : versions[value].name;
         default: return value ? "On" : "Off";
@@ -2040,6 +2052,8 @@ int main(int argc, char **argv)
         if (settings.display_mode == lower(kDisplayModes[i])) launcher.choice[DISPLAY_MODE] = i;
     }
     launcher.choice[HUD] = settings.stretch_hud ? 1 : 0;
+    launcher.choice[FPS] = indexOf(kFrameRates, settings.fps, 0);
+    launcher.choice[VRR] = settings.vrr ? 1 : 0;
     launcher.choice[WATER] = settings.enhanced_water ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
     launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
@@ -2063,6 +2077,8 @@ int main(int argc, char **argv)
                 : "64:27";
         }
         s.stretch_hud = launcher.choice[HUD] != 0;
+        s.fps = kFrameRates[launcher.choice[FPS]];
+        s.vrr = launcher.choice[VRR] != 0;
         s.enhanced_water = launcher.choice[WATER] != 0;
         s.free_camera = launcher.choice[FREE_CAMERA] != 0;
         s.swimsuits = launcher.choice[SWIMSUITS] != 0;

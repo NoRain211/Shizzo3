@@ -26,10 +26,22 @@ constexpr size_t borrowed_offset = SIZE_MAX - 1u;
    linear BGRA (0x12) is re-uploaded on every hit and is copied.
    ponytail: a miss after the guest frees and refills an address within the
    queued ticks reads the newer bytes; copy on first use per key if that shows. */
-// Fold the multiply's high bits down; aligned addresses share their low bits.
-size_t spanSlot(const void *source, size_t mask)
+// One pointer reused for hundreds of small draws made a pointer-only key quadratic.
+uint64_t spanKey(const void *source, size_t size)
 {
-    const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(source)) * 0x9e3779b97f4a7c15ull;
+    uint64_t key = (reinterpret_cast<uintptr_t>(source) * 0x9e3779b97f4a7c15ull) ^ size;
+    const auto *bytes = static_cast<const unsigned char *>(source);
+    for (size_t i = 0u; size != 0u && i < 8u; ++i) {
+        uint64_t word = 0u;
+        std::memcpy(&word, bytes + (size <= 8u ? 0u : (size - 8u) * i / 7u), size < 8u ? size : 8u);
+        key = (key ^ word) * 0x100000001b3ull;
+    }
+    return key;
+}
+
+// spanKey's multiplies only mix upward; fold the high bits into the slot index.
+size_t spanSlot(uint64_t key, size_t mask)
+{
     return static_cast<size_t>(key ^ (key >> 32)) & mask;
 }
 
@@ -40,28 +52,79 @@ bool borrowed(const Draw &draw, size_t field)
     return desc != nullptr && desc->format_byte != 0x12u;
 }
 
+void copyDrawSlices(Draw &to, const Draw &from, bool copy_interp)
+{
+    constexpr size_t prog_head = offsetof(Draw, program);
+    constexpr size_t prog_tail = offsetof(Draw, program_alpha_mask);
+    constexpr size_t interp_head = offsetof(Draw, projection);
+    static_assert(prog_head < prog_tail && prog_tail <= interp_head,
+        "RecompD3dPresenterDrawCommand slices must stay ordered");
+    static_assert(offsetof(Draw, projection) + sizeof(Draw::projection) == offsetof(Draw, interp_view) &&
+        offsetof(Draw, interp_view) + sizeof(Draw::interp_view) == offsetof(Draw, interp_world) &&
+        sizeof(Draw) - (offsetof(Draw, interp_world) + sizeof(Draw::interp_world)) < alignof(Draw),
+        "interpolation transforms must stay packed at the tail of RecompD3dPresenterDrawCommand");
+
+    const char *src = reinterpret_cast<const char *>(&from);
+    char *dst = reinterpret_cast<char *>(&to);
+    if (from.program_count != 0u) {
+        std::memcpy(dst, src, interp_head);
+    } else {
+        // Fixed-function draws never read the 5 KiB program arrays.
+        std::memcpy(dst, src, prog_head);
+        std::memcpy(dst + prog_tail, src + prog_tail, interp_head - prog_tail);
+    }
+    if (copy_interp && from.has_interp_transforms) {
+        std::memcpy(to.projection, from.projection, sizeof to.projection);
+        std::memcpy(to.interp_view, from.interp_view, sizeof to.interp_view);
+        const uint32_t worlds = (std::min)(from.blend_weight_count, 3u) + 1u;
+        std::memcpy(to.interp_world, from.interp_world, worlds * sizeof to.interp_world[0]);
+    }
+}
+
 void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand &from)
 {
-    if (from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW || from.data.draw.program_count != 0u) {
+    to.type = from.type;
+    switch (from.type) {
+    case RECOMP_D3D_PRESENTER_COMMAND_DRAW:
+        copyDrawSlices(to.data.draw, from.data.draw, true);
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_CLEAR:
+        to.data.clear = from.data.clear;
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
+        to.data.present = from.data.present;
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_GAMMA:
+        std::memcpy(to.data.gamma, from.data.gamma, sizeof to.data.gamma);
+        return;
+    case RECOMP_D3D_PRESENTER_COMMAND_SHAPE:
+        to.data.shape = from.data.shape;
+        return;
+    default:
         to = from;
         return;
     }
-    // Fixed-function draws never read the 5 KiB program arrays.
-    constexpr size_t head = offsetof(Draw, program);
-    constexpr size_t tail = offsetof(Draw, program_alpha_mask);
-    to.type = from.type;
-    std::memcpy(&to.data.draw, &from.data.draw, head);
-    std::memcpy(reinterpret_cast<char *>(&to.data.draw) + tail,
-        reinterpret_cast<const char *>(&from.data.draw) + tail, sizeof(Draw) - tail);
 }
 
 } // namespace
+
+void recompD3dCopyDrawCommandForSubmit(
+    RecompD3dPresenterDrawCommand &out,
+    const RecompD3dPresenterDrawCommand &draw)
+{
+    copyDrawSlices(out, draw, false);
+}
 
 RecompD3dPresenterError D3dCapturePacket::add(
     const RecompD3dPresenterCommand &command)
 {
     if (sealed_ || static_cast<unsigned>(command.type) >
         RECOMP_D3D_PRESENTER_COMMAND_SHAPE) {
+        return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
+    }
+    if (command.type == RECOMP_D3D_PRESENTER_COMMAND_SHAPE &&
+        command.data.shape.widescreen &&
+        (command.data.shape.aspect_w == 0u || command.data.shape.aspect_h == 0u)) {
         return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     }
 
@@ -97,11 +160,13 @@ RecompD3dPresenterError D3dCapturePacket::add(
                 if (source == nullptr) continue;
 
                 const size_t size = static_cast<size_t>(sizes[i]);
+                const uint64_t key = spanKey(source, size);
                 if (!spans_.empty()) {
                     const size_t mask = spans_.size() - 1u;
-                    for (size_t slot = spanSlot(source, mask); spans_[slot].offset != null_offset; slot = (slot + 1u) & mask) {
+                    for (size_t slot = spanSlot(key, mask); spans_[slot].generation == span_generation_;
+                         slot = (slot + 1u) & mask) {
                         const Span &span = spans_[slot];
-                        if (span.source == source && span.size == size && (size == 0u ||
+                        if (span.key == key && span.size == size && (size == 0u ||
                             std::memcmp(source, payload_.data() + span.offset, size) == 0)) {
                             captured.offsets[i] = span.offset;
                             break;
@@ -118,7 +183,7 @@ RecompD3dPresenterError D3dCapturePacket::add(
                 // The allocator leaves new words uninitialized; define the tail before it can be relocated.
                 payload_[offset + words - 1u] = 0u;
                 if (size != 0u) std::memcpy(payload_.data() + offset, source, size);
-                insertSpan(source, size, offset);
+                insertSpan(key, size, offset);
                 captured.offsets[i] = offset;
             }
         }
@@ -141,32 +206,35 @@ void D3dCapturePacket::reserveSpans(size_t span_count)
     size_t slots = spans_.empty() ? 1024u : spans_.size();
     while (span_count * 2u > slots) slots *= 2u;
     if (slots == spans_.size()) return;
-    std::vector<Span> grown(slots, Span{nullptr, 0u, null_offset});
+    std::vector<Span> grown(slots, Span{0u, 0u, null_offset, 0u});
     const size_t mask = slots - 1u;
     for (const Span &span : spans_) {
-        if (span.offset == null_offset) continue;
-        size_t slot = spanSlot(span.source, mask);
-        while (grown[slot].offset != null_offset) slot = (slot + 1u) & mask;
+        if (span.generation != span_generation_) continue;
+        size_t slot = spanSlot(span.key, mask);
+        while (grown[slot].generation == span_generation_) slot = (slot + 1u) & mask;
         grown[slot] = span;
     }
     spans_.swap(grown);
 }
 
-void D3dCapturePacket::insertSpan(const void *source, size_t size, size_t offset)
+void D3dCapturePacket::insertSpan(uint64_t key, size_t size, size_t offset)
 {
     reserveSpans(span_count_ + 1u);
     const size_t mask = spans_.size() - 1u;
-    size_t slot = spanSlot(source, mask);
-    while (spans_[slot].offset != null_offset) slot = (slot + 1u) & mask;
-    spans_[slot] = Span{source, size, offset};
+    size_t slot = spanSlot(key, mask);
+    while (spans_[slot].generation == span_generation_) slot = (slot + 1u) & mask;
+    spans_[slot] = Span{key, size, offset, span_generation_};
     ++span_count_;
 }
 
 void D3dCapturePacket::clearSpans()
 {
     if (span_count_ == 0u) return;
-    std::fill(spans_.begin(), spans_.end(), Span{nullptr, 0u, null_offset});
     span_count_ = 0u;
+    if (++span_generation_ == 0u) {
+        std::fill(spans_.begin(), spans_.end(), Span{0u, 0u, null_offset, 0u});
+        span_generation_ = 1u;
+    }
 }
 
 RecompD3dPresenterError D3dCapturePacket::addRecord(

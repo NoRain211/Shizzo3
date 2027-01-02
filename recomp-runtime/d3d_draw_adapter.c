@@ -293,7 +293,9 @@ static bool transform_is_usable(const float matrix[16])
     return false;
 }
 
-static bool compose_world_view_projection(uint32_t device, float result[16])
+static bool compose_world_view_projection_parts(
+    uint32_t device, float result[16],
+    float out_world[16], float out_view[16], float out_projection[16])
 {
     float world[16];
     float view[16];
@@ -381,7 +383,15 @@ slot_trace_done:
     }
     multiply_transform(world, view, world_view);
     multiply_transform(world_view, projection, result);
+    if (out_world != NULL) memcpy(out_world, world, sizeof world);
+    if (out_view != NULL) memcpy(out_view, view, sizeof view);
+    if (out_projection != NULL) memcpy(out_projection, projection, sizeof projection);
     return true;
+}
+
+static bool compose_world_view_projection(uint32_t device, float result[16])
+{
+    return compose_world_view_projection_parts(device, result, NULL, NULL, NULL);
 }
 
 /* Xbox blend modes 1/3/5 consume 1/2/3 explicit weights and the
@@ -403,6 +413,7 @@ static bool compose_blend_transforms(uint32_t device, RecompD3dPresenterDrawComm
     for (uint32_t i = 0u; i < layout.blend_weight_count; ++i) {
         float world[16];
         if (!read_transform(device, D3D_TRANSFORM_WORLD + i + 1u, world)) return false;
+        memcpy(draw->interp_world[i + 1u], world, sizeof world);
         multiply_transform(world, view_projection, draw->blend_transforms[i]);
     }
     return true;
@@ -2782,6 +2793,9 @@ static bool expand_doa3_points(uint32_t device, uint32_t stage, uint32_t stride,
     draw->index_count = 6u * count;
     draw->triangle_count = 2u * count;
     draw->cull_mode = RECOMP_D3D_CULL_NONE;
+    /* Expanded point quads are already in view space with draw->transform = projection,
+       so interpolation must not re-compose interp_world * interp_view * projection. */
+    draw->has_interp_transforms = false;
     const uint32_t stage_state = DOA3_TEXTURE_STAGE + stage * 0x80u;
     const float *material = (const float *)(const void *)guest_span(device + DOA3_DEVICE_MATERIAL, 16u);
     if (*recomp_memory_u32(DOA3_LIGHTING) && layout->diffuse_offset == RECOMP_D3D_FVF_ABSENT &&
@@ -2821,7 +2835,7 @@ static bool doa3_street_light_draw(void)
 }
 
 static void submit_doa3_draw(uint32_t primitive, uint32_t count,
-    uint32_t vertices, uint32_t stride, const uint16_t *indices)
+    uint32_t vertices, uint32_t stride, uint32_t index_data, const uint16_t *indices)
 {
     /* A hidden frame drops every draw and saves none of their state, so it
        need not build one. Counted as submitted, as the frame adapter would. */
@@ -2872,14 +2886,38 @@ static void submit_doa3_draw(uint32_t primitive, uint32_t count,
     draw->vertex_stride = stride;
     draw->fvf = fvf;
     draw->index_bytes = indices;
+    draw->interp_source.vertex_address = vertices + draw->first_vertex * stride;
+    draw->interp_source.index_address = index_data;
+    draw->interp_source.vertex_set = draw->first_vertex;
     if (!layout.pretransformed && !draw->program_count) {
-        if (!compose_world_view_projection(device, draw->transform) ||
+        if (!compose_world_view_projection_parts(device, draw->transform,
+                draw->interp_world[0], draw->interp_view, draw->projection) ||
             !compose_blend_transforms(device, draw)) {
             decline = "doa3-transform";
             goto finished;
         }
         draw->has_transform = true;
-        /* 3925 SetViewport (0x001B199D): X, Y, Width, Height at +0xB00, MinZ/MaxZ at +0xB10. */
+        draw->has_interp_transforms = true;
+    } else if (draw->program_count != 0u) {
+        float view[16], projection[16], world[16];
+        if (read_transform(device, D3D_TRANSFORM_VIEW, view) &&
+            read_transform(device, D3D_TRANSFORM_PROJECTION, projection) &&
+            transform_is_usable(view) && transform_is_usable(projection)) {
+            memcpy(draw->interp_view, view, sizeof view);
+            memcpy(draw->projection, projection, sizeof projection);
+            if (read_transform(device, D3D_TRANSFORM_WORLD, world) && transform_is_usable(world)) {
+                memcpy(draw->interp_world[0], world, sizeof world);
+            } else {
+                static const float identity[16] = {
+                    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+                memcpy(draw->interp_world[0], identity, sizeof identity);
+            }
+            draw->has_interp_transforms = true;
+        }
+    }
+    if (!layout.pretransformed) {
+        /* 3925 SetViewport (0x001B199D): X, Y, Width, Height at +0xB00, MinZ/MaxZ at +0xB10.
+           Populated for vertex-program draws too so interpolation shares the main camera key. */
         uint32_t rect[4];
         float range[2];
         memcpy(rect, recomp_memory_u32(device + DOA3_DEVICE_VIEWPORT), sizeof rect);
@@ -2992,7 +3030,7 @@ static void doa3_draw_indexed_vertices(void)
         if (count != 0u && recomp_costume_check_enabled() && read_transform(device, D3D_TRANSFORM_WORLD, world))
             recomp_costume_check_draw(recomp_d3d_frame_adapter_swap_counter(), count, data,
                 vertices, stride, (const uint16_t *)indices, world);
-        submit_doa3_draw(stack_argument(esp, 0u), count, vertices, stride, (const uint16_t *)indices);
+        submit_doa3_draw(stack_argument(esp, 0u), count, vertices, stride, data, (const uint16_t *)indices);
     }
     else report_decline("doa3-indices");
     recomp_runtime.registers.esp = esp + 16u;
@@ -3003,7 +3041,7 @@ static void doa3_draw_vertices(void)
     uint32_t esp = recomp_runtime.registers.esp;
     uint32_t stride = *recomp_memory_u32(D3D_STREAM0_STRIDE);
     submit_doa3_draw(stack_argument(esp, 0u), stack_argument(esp, 2u),
-        stream_vertices(stack_argument(esp, 1u), stride), stride, NULL);
+        stream_vertices(stack_argument(esp, 1u), stride), stride, 0u, NULL);
     recomp_runtime.registers.esp = esp + 16u;
 }
 
@@ -3011,7 +3049,7 @@ static void doa3_draw_vertices_up(void)
 {
     uint32_t esp = recomp_runtime.registers.esp;
     submit_doa3_draw(stack_argument(esp, 0u), stack_argument(esp, 1u),
-        stack_argument(esp, 2u), stack_argument(esp, 3u), NULL);
+        stack_argument(esp, 2u), stack_argument(esp, 3u), 0u, NULL);
     recomp_runtime.registers.esp = esp + 20u;
 }
 #endif

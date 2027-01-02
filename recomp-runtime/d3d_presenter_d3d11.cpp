@@ -1,6 +1,8 @@
-#include "d3d_presenter_d3d11_backend.h"
+#include "d3d_presenter_backend.h"
 #include "d3d_cas.h"
 #include "d3d_draw_model.h"
+#include "d3d_env.h"
+#include "d3d_interp.h"
 #include "d3d_vblank.h"
 #include "d3d_vertex_program.h"
 #include "input_keyboard_win32.h"
@@ -31,6 +33,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <string>
 
@@ -46,13 +49,6 @@ namespace {
 
 constexpr wchar_t kWindowClassName[] = L"DOAXBVRecompPresenterWindow";
 constexpr wchar_t kWindowTitle[] = L"DOA3 Recomp";
-
-// RECOMP_UNPACED=1 skips host waits, so the game runs faster than 60 Hz.
-bool unpacedRun()
-{
-    const char *value = std::getenv("RECOMP_UNPACED");
-    return value != nullptr && std::strcmp(value, "1") == 0;
-}
 
 struct FrameRateCounter {
     ULONGLONG start_ms = 0;
@@ -547,6 +543,19 @@ struct RecompD3dPresenter {
     UINT draw_index_capacity = 0u;
     UINT draw_vertex_used = 0u;
     UINT draw_index_used = 0u;
+    struct ReplayDraw {
+        uint64_t serial = 0u;
+        uint32_t vertex_epoch = 0u;
+        uint32_t index_epoch = 0u;
+        UINT vertex_offset = 0u;
+        UINT index_offset = 0u;
+    };
+    uint64_t replay_serial = 0u;
+    uint32_t replay_index = UINT32_MAX;
+    bool replay_geometry = false;
+    uint32_t vertex_epoch = 0u;
+    uint32_t index_epoch = 0u;
+    std::vector<ReplayDraw> replay_draws;
     /* One pipeline per FVF. A failure is recorded against its own FVF so a
        stream this seam cannot build never disables the ones it can. */
     DrawPipeline draw_pipelines[kDrawPipelineSlots]{};
@@ -591,8 +600,9 @@ struct RecompD3dPresenter {
        in QPC ticks, to line up with a PresentMon --qpc_time capture. */
     FILE *present_log = nullptr;
     UINT sync_interval = 1u;
-    std::chrono::steady_clock::time_point next_refresh_check{};
-    bool vrr = false;           // RECOMP_D3D_VRR=1: the game's 60 Hz timer paces a VRR display
+    uint32_t target_fps = 60u;
+    RecompD3dRefreshCache refresh{};
+    bool vrr = false;           // RECOMP_D3D_VRR=1: host grid paces a VRR display
     long long vrr_slot_ns = 0;  // steady_clock time of the last VRR present slot
     bool first_present_reported = false;
     unsigned frame_dump_count = 0u;
@@ -631,7 +641,7 @@ unsigned readDisplayModeSetting()
     return 1u;
 }
 
-static bool immediate_present;
+static std::atomic<bool> immediate_present{false};
 
 /* kernel_config.c reports the Xbox widescreen video flag only when
    RECOMP_D3D_WIDESCREEN is set, so the game renders 4:3 (or anamorphic
@@ -968,6 +978,11 @@ LRESULT CALLBACK presenterWindowProc(
             presenter->display_mode = 1u;
         }
     }
+    if (message == WM_DISPLAYCHANGE) {
+        auto *presenter = reinterpret_cast<RecompD3dPresenter *>(
+            GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (presenter != nullptr) presenter->refresh.next_check_ns = 0;
+    }
     if (message == WM_CLOSE) {
         auto *presenter = reinterpret_cast<RecompD3dPresenter *>(
             GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -1024,6 +1039,9 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     presenter->draw_constants_valid = false;
     releaseCom(presenter->draw_index_buffer);
     releaseCom(presenter->draw_vertex_buffer);
+    presenter->vertex_epoch = presenter->index_epoch = 0u;
+    presenter->replay_draws.clear();
+    presenter->replay_index = UINT32_MAX;
     for (uint32_t i = 0u; i < presenter->draw_pipeline_count; ++i) {
         DrawPipeline &pipeline = presenter->draw_pipelines[i];
 
@@ -1171,7 +1189,7 @@ bool createWindow(RecompD3dPresenter *presenter)
     presenter->window = CreateWindowExW(
         0u,
         kWindowClassName,
-        unpacedRun() ? L"DOA3 Recomp (unpaced)" : kWindowTitle,
+        recompD3dUnpacedRun() ? L"DOA3 Recomp (unpaced)" : kWindowTitle,
         style,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -2337,6 +2355,7 @@ bool uploadRing(
     ID3D11Buffer **buffer,
     UINT &capacity,
     UINT &used,
+    uint32_t &epoch,
     const void *source,
     UINT size,
     UINT bind_flags,
@@ -2348,7 +2367,10 @@ bool uploadRing(
         return false;
     }
     const bool wrap = *buffer != previous || used + size > capacity;
-    if (wrap) used = 0u;
+    if (wrap) {
+        used = 0u;
+        if (++epoch == 0u) epoch = 1u;
+    }
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(presenter->context->Map(*buffer, 0u,
             wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
@@ -3059,6 +3081,7 @@ RecompD3dPresenterError submitDraw(
     RecompD3dPresenter *presenter,
     const RecompD3dPresenterDrawCommand &draw)
 {
+    const uint32_t replay_idx = std::exchange(presenter->replay_index, UINT32_MAX);
     if (draw.vertex_bytes == nullptr || draw.index_bytes == nullptr ||
         draw.vertex_stride == 0u || draw.vertex_count == 0u ||
         draw.index_count == 0u ||
@@ -3121,12 +3144,35 @@ RecompD3dPresenterError submitDraw(
         }
     }
 
+    RecompD3dPresenter::ReplayDraw *replay_record = nullptr;
+    if (replay_idx != UINT32_MAX && !draw.target.offscreen) {
+        if (replay_idx >= presenter->replay_draws.size()) {
+            presenter->replay_draws.resize(replay_idx + 1u);
+        }
+        replay_record = &presenter->replay_draws[replay_idx];
+        if (replay_record->serial != presenter->replay_serial) {
+            *replay_record = {};
+            replay_record->serial = presenter->replay_serial;
+        }
+    }
+
     const UINT vertex_size = draw.vertex_stride * draw.vertex_count;
     UINT vertex_offset = 0u;
-    if (!uploadRing(presenter, &presenter->draw_vertex_buffer,
-            presenter->draw_vertex_capacity, presenter->draw_vertex_used,
-            draw.vertex_bytes, vertex_size, D3D11_BIND_VERTEX_BUFFER, vertex_offset)) {
-        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    const bool reuse_vertices = replay_record != nullptr && presenter->replay_geometry;
+    if (reuse_vertices && replay_record->vertex_epoch != 0u &&
+        replay_record->vertex_epoch == presenter->vertex_epoch) {
+        vertex_offset = replay_record->vertex_offset;
+    } else {
+        if (!uploadRing(presenter, &presenter->draw_vertex_buffer,
+                presenter->draw_vertex_capacity, presenter->draw_vertex_used,
+                presenter->vertex_epoch, draw.vertex_bytes, vertex_size,
+                D3D11_BIND_VERTEX_BUFFER, vertex_offset)) {
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        }
+        if (reuse_vertices) {
+            replay_record->vertex_offset = vertex_offset;
+            replay_record->vertex_epoch = presenter->vertex_epoch;
+        }
     }
 
     /* Triangle fans are expanded into a triangle list here because D3D11
@@ -3137,18 +3183,23 @@ RecompD3dPresenterError submitDraw(
     UINT draw_index_count = draw.index_count;
     static uint16_t fan_indices[3u * 4096u];
     const void *upload_indices = draw.index_bytes;
+    const bool reuse_indices = replay_record != nullptr &&
+        replay_record->index_epoch != 0u &&
+        replay_record->index_epoch == presenter->index_epoch;
 
     if (draw.primitive_type == 7u) {
         if (draw.triangle_count > 4096u) {
             return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
         }
-        for (uint32_t i = 0u; i < draw.triangle_count; ++i) {
-            fan_indices[i * 3u + 0u] = source_indices[0];
-            fan_indices[i * 3u + 1u] = source_indices[i + 1u];
-            fan_indices[i * 3u + 2u] = source_indices[i + 2u];
-        }
         draw_index_count = draw.triangle_count * 3u;
-        upload_indices = fan_indices;
+        if (!reuse_indices) {
+            for (uint32_t i = 0u; i < draw.triangle_count; ++i) {
+                fan_indices[i * 3u + 0u] = source_indices[0];
+                fan_indices[i * 3u + 1u] = source_indices[i + 1u];
+                fan_indices[i * 3u + 2u] = source_indices[i + 2u];
+            }
+            upload_indices = fan_indices;
+        }
     }
 
     const UINT index_size = draw_index_count * 2u;
@@ -3365,10 +3416,21 @@ RecompD3dPresenterError submitDraw(
     }
 
     UINT index_offset = 0u;
-    if (!uploadRing(presenter, &presenter->draw_index_buffer,
-            presenter->draw_index_capacity, presenter->draw_index_used,
-            upload_indices, index_size, D3D11_BIND_INDEX_BUFFER, index_offset) ||
-        !uploadDrawConstants(presenter, draw_constants)) {
+    if (reuse_indices) {
+        index_offset = replay_record->index_offset;
+    } else {
+        if (!uploadRing(presenter, &presenter->draw_index_buffer,
+                presenter->draw_index_capacity, presenter->draw_index_used,
+                presenter->index_epoch, upload_indices, index_size,
+                D3D11_BIND_INDEX_BUFFER, index_offset)) {
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        }
+        if (replay_record != nullptr) {
+            replay_record->index_offset = index_offset;
+            replay_record->index_epoch = presenter->index_epoch;
+        }
+    }
+    if (!uploadDrawConstants(presenter, draw_constants)) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
 
@@ -4001,34 +4063,38 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
     return true;
 }
 
-/* The guest runs at 60 Hz. On a 120 or 240 Hz display, interval 1 shows its
-   frames for an uneven 1-3 or 3-5 refreshes (judder); hold each for exactly
-   refresh/60. Rechecked each second, as the window can change monitors.
-   ponytail: other rates keep interval 1; only VRR can pace 60 Hz evenly there. */
-UINT fixedRefreshInterval(UINT hz)
+/* On a display running at an exact 2x or 4x multiple of target_fps, interval 1
+   shows frames for uneven refreshes (judder); hold each for refresh/target_fps.
+   Rechecked each second, as the window can change monitors.
+   ponytail: other rates keep interval 1; only VRR can pace evenly there. */
+UINT fixedRefreshInterval(UINT hz, UINT target_fps = 60u)
 {
-    // Rates below the multiple cannot retire sixty frames per second.
-    const UINT k = (hz + 30u) / 60u;
-    return (k == 2u || k == 4u) && hz >= 60u * k && hz <= 60u * k + 1u ? k : 1u;
+    if (target_fps == 0u) target_fps = 60u;
+    // Rates below the multiple cannot retire target_fps frames per second.
+    const UINT k = (hz + target_fps / 2u) / target_fps;
+    return (k == 2u || k == 4u) && hz >= target_fps * k && hz <= target_fps * k + 1u ? k : 1u;
 }
 
-UINT syncInterval(RecompD3dPresenter *presenter)
+float queryRefreshHz(RecompD3dPresenter *presenter)
 {
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= presenter->next_refresh_check) {
-        presenter->next_refresh_check = now + std::chrono::seconds(1);
+    const HMONITOR mon = MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST);
+    if (recomp_d3d_refresh_cache_start(&presenter->refresh, recomp_d3d_steady_ns(),
+            reinterpret_cast<uintptr_t>(mon))) {
         MONITORINFOEXW monitor{};
         monitor.cbSize = sizeof monitor;
         DEVMODEW mode{};
         mode.dmSize = sizeof mode;
-        UINT interval = 1u;
-        if (GetMonitorInfoW(MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST), &monitor) &&
-            EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
-            interval = fixedRefreshInterval(mode.dmDisplayFrequency);
-        }
-        presenter->sync_interval = interval;
+        const bool ok = GetMonitorInfoW(mon, &monitor) &&
+            EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+        presenter->refresh.refresh_hz = ok ? static_cast<float>(mode.dmDisplayFrequency) : 0.0f;
     }
-    return presenter->sync_interval;
+    return presenter->refresh.refresh_hz;
+}
+
+UINT syncInterval(RecompD3dPresenter *presenter)
+{
+    return presenter->sync_interval = fixedRefreshInterval(
+        static_cast<UINT>(queryRefreshHz(presenter)), presenter->target_fps);
 }
 
 void recordFrameStatistics(RecompD3dPresenter *presenter,
@@ -4181,7 +4247,7 @@ RecompD3dPresenterError submitPresent(
     // Capture the rendered buffer before flip presentation releases it.
     dumpBackBufferOnce(presenter, presenter->present_count + 1u);
     /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it. */
-    if (presenter->previous_frame != nullptr) {
+    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
         ID3D11ShaderResourceView *none = nullptr;
         presenter->context->PSSetShaderResources(0u, 1u, &none);
         copyGuestBuffer(presenter, presenter->previous_frame);
@@ -4206,18 +4272,27 @@ RecompD3dPresenterError submitPresent(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     const double present_start_ms = presenter->performance_counter ? clock_ms() : 0.0;
-    const bool immediate = immediatePresent(presenter);
-    const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);
-    const UINT present_flags = immediate ? DXGI_PRESENT_DO_NOT_WAIT
-        : presenter->vrr && !presenter->exclusive && (chain.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u
-            ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-    if (presenter->vrr) {
+    const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
+    presenter->target_fps = desired_fps;
+    const bool unpaced_present = present.pacing.unpaced || immediate_present.load(std::memory_order_relaxed);
+    const bool pace_vrr = presenter->vrr && !unpaced_present;
+    // Keep the paced flip queue above the display ceiling, without opting
+    // into a mid-scan flip. A blocking refresh wait would stall interpolation.
+    const UINT interval = unpaced_present ? 0u : syncInterval(presenter);
+    const UINT sync_interval = (pace_vrr || unpaced_present) ? 0u : interval;
+    const bool allow_tearing = pace_vrr && !presenter->exclusive &&
+        (chain.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u &&
+        recomp_d3d_vrr_in_range(recomp_interp_current().target_fps, presenter->refresh.refresh_hz);
+    const UINT present_flags = unpaced_present ? DXGI_PRESENT_DO_NOT_WAIT
+        : allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+    if (pace_vrr) {
         /* VRR shows a frame the moment it is presented, so render-time jitter
-           became 12-23 ms frames. Present on the guest's exact 1/60 s grid; a
-           late frame presents now and moves the grid, as the guest timer does. */
-        const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        presenter->vrr_slot_ns = (std::max)(presenter->vrr_slot_ns + 1000000000 / 60, now);
+           became 12-23 ms frames. Present on the target_fps grid; a late frame
+           presents now and moves the grid, as the guest timer does. */
+        const long long now = recomp_d3d_steady_ns();
+        presenter->vrr_slot_ns = present.pacing.pace_deadline_ns > 0
+            ? (std::max)(static_cast<long long>(present.pacing.pace_deadline_ns), now)
+            : recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps);
         // Submit the frame's last commands now, so the GPU finishes them before the flip.
         presenter->context->Flush();
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
@@ -4277,7 +4352,7 @@ RecompD3dPresenterError submitPresent(
         if (sampleFrameRate(presenter->frame_rate, now, fps, frame_ms)) {
             char title[96];
             std::snprintf(title, sizeof title, "DOA3 Recomp%s | %.1f FPS | %.1f ms/frame",
-                unpacedRun() ? " (unpaced)" : "", fps, frame_ms);
+                recompD3dUnpacedRun() ? " (unpaced)" : "", fps, frame_ms);
             SetWindowTextA(presenter->window, title);
             // A late frame took over 1.5x this second's average: visible judder.
             double max_ms = 0.0;
@@ -4342,13 +4417,13 @@ RecompD3dPresenterError submitPresent(
             static_cast<unsigned>(presenter->present_count));
         presenter->first_present_reported = true;
     }
-    applyDisplayMode(presenter);
+    if (!present.pacing.intermediate) applyDisplayMode(presenter);
     return RECOMP_D3D_PRESENTER_OK;
 }
 
 } // namespace
 
-void d3d11_backend_set_display_mode(unsigned mode)
+void d3d_backend_set_display_mode(unsigned mode)
 {
     if (mode > 2u) mode = 1u; // out of range: borderless
     std::lock_guard<std::mutex> lock(display_mode_lock);
@@ -4357,7 +4432,7 @@ void d3d11_backend_set_display_mode(unsigned mode)
     std::fprintf(stderr, "recomp d3d presenter: display mode %u requested\n", mode);
 }
 
-RecompD3dPresenterError d3d11_backend_create(
+RecompD3dPresenterError d3d_backend_create(
     const RecompD3dPresenterConfig *config,
     RecompD3dPresenter **presenter)
 {
@@ -4399,10 +4474,9 @@ RecompD3dPresenterError d3d11_backend_create(
     const char *smaa = std::getenv("RECOMP_D3D_SMAA");
     created->smaa = smaa != nullptr && std::strcmp(smaa, "0") != 0;
     created->sharpen = recomp_cas_env_sharpness();
-    /* VRR shows each frame when it is presented, so any VRR display paces 60 Hz
+    /* VRR shows each frame when it is presented, so any VRR display paces
        evenly. DXGI cannot tell whether VRR is active; without it this tears. */
-    const char *vrr = std::getenv("RECOMP_D3D_VRR");
-    if (vrr != nullptr && std::strcmp(vrr, "1") == 0) {
+    if (recompD3dEnvFlag("RECOMP_D3D_VRR", false)) {
         IDXGIFactory5 *factory = nullptr;
         BOOL tearing = FALSE;
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
@@ -4446,7 +4520,7 @@ RecompD3dPresenterError d3d11_backend_create(
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-RecompD3dPresenterError d3d11_backend_submit(
+RecompD3dPresenterError d3d_backend_submit(
     RecompD3dPresenter *presenter,
     const RecompD3dPresenterCommand *command)
 {
@@ -4476,7 +4550,7 @@ RecompD3dPresenterError d3d11_backend_submit(
     }
 }
 
-RecompD3dPresenterError d3d11_backend_release_memory(
+RecompD3dPresenterError d3d_backend_release_memory(
     RecompD3dPresenter *presenter, uint32_t base, uint32_t size)
 {
     if (presenter == nullptr || presenter != active_presenter) {
@@ -4540,7 +4614,7 @@ RecompD3dPresenterError d3d11_backend_release_memory(
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-RecompD3dPresenterError d3d11_backend_destroy(
+RecompD3dPresenterError d3d_backend_destroy(
     RecompD3dPresenter **presenter)
 {
     if (presenter == nullptr) {
@@ -4566,13 +4640,51 @@ RecompD3dPresenterError d3d11_backend_destroy(
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-void d3d11_backend_set_immediate_present(bool enabled)
+void d3d_backend_set_immediate_present(bool enabled)
 {
     immediate_present = enabled;
 }
 
+uint32_t d3d_backend_max_subframes(RecompD3dPresenter *presenter)
+{
+    if (presenter == nullptr || presenter->vrr || immediate_present.load(std::memory_order_relaxed)) {
+        return 0u;
+    }
+    const float hz = queryRefreshHz(presenter);
+    if (!(hz > 1.0f)) return 0u;
+    return (std::max)(1u, static_cast<uint32_t>(std::floor(hz / 60.0f + 0.05f)));
+}
 
-void d3d11_backend_report_draw_textures(void)
+void d3d_backend_replay_draw(
+    RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry)
+{
+    if (presenter == nullptr) return;
+    presenter->replay_serial = serial;
+    presenter->replay_index = serial != 0u ? index : UINT32_MAX;
+    presenter->replay_geometry = packet_geometry;
+}
+
+RecompD3dPresenterError d3d_backend_pump(RecompD3dPresenter *presenter)
+{
+    if (presenter == nullptr || presenter != active_presenter) {
+        return RECOMP_D3D_PRESENTER_NOT_INITIALIZED;
+    }
+    if (GetCurrentThreadId() != presenter->owner_thread) {
+        return RECOMP_D3D_PRESENTER_WRONG_THREAD;
+    }
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE)) {
+        if (message.message == WM_QUIT) {
+            std::fprintf(stderr, "recomp d3d presenter: WM_QUIT\n");
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        }
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return presenter->close_requested ? RECOMP_D3D_PRESENTER_CLOSED : RECOMP_D3D_PRESENTER_OK;
+}
+
+void d3d_backend_report_draw_textures(void)
 {
     for (uint32_t format = 0u; format < 256u; ++format) {
         const uint32_t sampled = draw_texture_tally.textured[format];

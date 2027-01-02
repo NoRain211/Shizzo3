@@ -163,7 +163,7 @@ the launcher asks for BUILD instead).
 ## Differences from the Windows build
 
 - SMAA needs the Direct3D 11 presenter. The launchers offer MSAA only.
-- `RECOMP_D3D_VRR` and `RECOMP_D3D_PRESENT_LOG` are Direct3D 11 features.
+- `RECOMP_D3D_PRESENT_LOG` is a Direct3D 11 feature. `RECOMP_D3D_VRR` and `RECOMP_D3D_FPS` work on both Direct3D 11 and SDL_GPU.
 - `RECOMP_AUDIO_CAPTURE` records SDL's final mix as a float WAV and does not
   stop after 60 seconds.
 - `RECOMP_HEADLESS=1` hides the window, for scripted runs.

@@ -262,6 +262,10 @@ static class Game
         string displayMode = Str(settings, "display_mode", "auto");
         if (displayMode == "auto") env.Remove("RECOMP_D3D_DISPLAY_MODE");
         else env["RECOMP_D3D_DISPLAY_MODE"] = displayMode;
+        int fps = Int(settings, "fps", 60);
+        if (fps != 60 && fps != 120 && fps != 180 && fps != 240) fps = 60;
+        env["RECOMP_D3D_FPS"] = fps.ToString(CultureInfo.InvariantCulture);
+        env["RECOMP_D3D_VRR"] = Bool(settings, "vrr", false) ? "1" : "0";
         env["RECOMP_D3D_WATER"] = Bool(settings, "enhanced_water", true) ? "1" : "0";
         env["RECOMP_FREE_CAMERA"] = Bool(settings, "free_camera", false) ? "1" : "0";
         env["RECOMP_AUDIO_GAIN"] = (Int(settings, "volume", 100) / 100.0).ToString(CultureInfo.InvariantCulture);
@@ -505,6 +509,7 @@ partial class LauncherForm : Form
     static readonly int[] Samples = { 1, 2, 4, 8 };
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "Ultrawide" };
     static readonly string[] DisplayModes = { "auto", "windowed", "borderless", "fullscreen" };
+    static readonly int[] FrameRates = { 60, 120, 180, 240 };
     static readonly int[] Volumes = { 0, 25, 50, 75, 100 };
     // Game's rows: Start Game, Version, DOA3 Disc, Movies, Build.
     const int GamePage = 0, UpdatePage = 4, GameDiscRow = 2, GameBuildRow = 4;
@@ -527,7 +532,7 @@ partial class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, msaa, smaa, screen, hud, displayModeRow, water, renderer, volume, freeCamera, swimsuits, startFavorite, chooseDisc, chooseGame, movies, chooseVersion, updateRow, checkAtStart;
+    readonly Row resolution, msaa, smaa, screen, hud, displayModeRow, frameRate, vrrRow, water, renderer, volume, freeCamera, swimsuits, startFavorite, chooseDisc, chooseGame, movies, chooseVersion, updateRow, checkAtStart;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the rail when not inPage.
     int menu, row;
@@ -626,6 +631,10 @@ partial class LauncherForm : Form
         displayModeRow = new Row { Label = "Display Mode", Info = "A window, borderless, or exclusive fullscreen. Auto keeps the window's own rule",
             Names = new[] { "Auto", "Windowed", "Borderless", "Fullscreen" },
             Index = Math.Max(0, Array.IndexOf(DisplayModes, Game.Str(settings, "display_mode", "auto"))) };
+        frameRate = new Row { Label = "Frame Rate", Info = "Interpolates display frames past 60 Hz while game logic stays at 60 Hz",
+            Names = FrameRates.Select(f => f + " fps").ToArray(),
+            Index = Math.Max(0, Array.IndexOf(FrameRates, Game.Int(settings, "fps", 60))) };
+        vrrRow = Toggle("Variable Refresh", "For G-SYNC and FreeSync displays", Game.Bool(settings, "vrr", false), 0);
         water = new Row { Label = "Water", Info = "The beach, the forest stream and wet floors. Original is the Xbox look",
             Names = new[] { "Original", "Enhanced" }, Index = Game.Bool(settings, "enhanced_water", true) ? 1 : 0, Default = 1 };
         renderer = new Row { Label = "Renderer", Info = "Vulkan may stutter less on some GPUs. SMAA needs Direct3D 11",
@@ -654,8 +663,8 @@ partial class LauncherForm : Form
         pages = new[] {
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = PlayInfo(), Action = "play" }, chooseVersion, chooseGame, movies, buildRow } },
-            new Page { Name = "Video", HasDefaults = true, Info = "Resolution, display mode, screen shape, renderer and anti-aliasing",
-                Rows = new[] { resolution, displayModeRow, screen, hud, renderer, msaa, smaa, water } },
+            new Page { Name = "Video", HasDefaults = true, Info = "Resolution, display mode, frame rate, screen shape, renderer and anti-aliasing",
+                Rows = new[] { resolution, displayModeRow, frameRate, vrrRow, screen, hud, renderer, msaa, smaa, water } },
             new Page { Name = "Audio", HasDefaults = true, Info = "The master volume", Rows = new[] { volume } },
             new Page { Name = "Gameplay", HasDefaults = true, Info = "In game, F4 (pad: hold Back, press Start) opens PC Settings",
                 Rows = new[] { freeCamera, swimsuits, startFavorite, chooseDisc } },
@@ -789,6 +798,8 @@ partial class LauncherForm : Form
             { "screen", screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index] },
             { "stretch_hud", hud.Index == 1 },
             { "display_mode", DisplayModes[displayModeRow.Index] },
+            { "fps", FrameRates[frameRate.Index] },
+            { "vrr", vrrRow.Index == 1 },
             { "enhanced_water", water.Index == 1 },
             { "vulkan", renderer.Index == 1 },
             { "volume", Volumes[volume.Index] },

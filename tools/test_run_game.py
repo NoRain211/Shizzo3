@@ -95,7 +95,7 @@ Press Escape; Press Down
             self.assertEqual(result.returncode, 0, result.stderr)
             # E opened Video, Right stepped 1080p to 1440p, Down and Up moved and wrapped to the last row.
             # Reset Defaults waits for a second press. Escape reached the rail, where Down turned to Audio.
-            self.assertEqual(result.stdout.split(), ["3", "1", "7", "3", "0", "False", "2"])
+            self.assertEqual(result.stdout.split(), ["3", "1", "9", "3", "0", "False", "2"])
 
 class LauncherSettingsTests(unittest.TestCase):
     def test_water_is_enhanced_until_the_launcher_picks_original(self):
@@ -113,6 +113,30 @@ class LauncherSettingsTests(unittest.TestCase):
             for text, expected in (("{}", "0"), ('{"stretch_hud": false}', "0"), ('{"stretch_hud": true}', "1")):
                 saved.write_text(text, encoding="utf-8")
                 self.assertEqual(launcher_settings()["RECOMP_D3D_HUD_STRETCH"], expected)
+
+    def test_fps_and_vrr_pass_through(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            saved = Path(folder) / "private" / "launcher.json"
+            saved.parent.mkdir()
+            saved.write_text("{}", encoding="utf-8")
+            env = launcher_settings()
+            self.assertEqual(env["RECOMP_D3D_FPS"], "60")
+            self.assertNotIn("RECOMP_D3D_VRR", env)
+            saved.write_text('{"fps": 120, "vrr": true}', encoding="utf-8")
+            env = launcher_settings()
+            self.assertEqual(env["RECOMP_D3D_FPS"], "120")
+            self.assertEqual(env["RECOMP_D3D_VRR"], "1")
+            saved.write_text('{"fps": 240, "vrr": false}', encoding="utf-8")
+            env = launcher_settings()
+            self.assertEqual(env["RECOMP_D3D_FPS"], "240")
+            self.assertEqual(env["RECOMP_D3D_VRR"], "0")
+            # Malformed or fractional fps must not drop unrelated settings.
+            for bad in ('null', '"junk"', '"\\u00b2"', '"' + '9' * 5000 + '"', '120.5', 'true'):
+                saved.write_text(f'{{"height": 1080, "fps": {bad}, "vrr": true}}', encoding="utf-8")
+                env = launcher_settings()
+                self.assertEqual(env["RECOMP_D3D_SCALE"], "2.2500")
+                self.assertEqual(env["RECOMP_D3D_VRR"], "1")
+                self.assertNotIn("RECOMP_D3D_FPS", env)
 
 
 class InstalledVersionTests(unittest.TestCase):

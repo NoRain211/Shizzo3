@@ -12,6 +12,7 @@
 #endif
 #include "stop_report.h"
 #include "save_transaction.h"
+#include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
 
 #include <stdio.h>
@@ -609,6 +610,10 @@ static void present_frame(uint32_t entry_esp, RecompD3dFrameResult result)
         }
     }
     recomp_d3d_wait_present();
+    /* Read on the guest thread before submission because the fast-forward hook
+       inspects guest memory; deterministic rollback/netplay never sets it. */
+    result.command.data.present.pacing.unpaced =
+        recomp_xapi_fast_forward != NULL && recomp_xapi_fast_forward();
     presenter_error = recomp_d3d_frame_adapter_submit(&result.command);
     if (!present_suppressed) {
         last_present = result.command;

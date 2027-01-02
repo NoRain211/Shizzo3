@@ -6,6 +6,9 @@
 
 #include <SDL3/SDL.h>
 
+// d3d_vblank.cpp's guest pacing reaches the kernel; these tests use only host sleep.
+extern "C" void recomp_kernel_wait_for_vblank(uint64_t) {}
+
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -1293,6 +1296,116 @@ static bool testBootProgramShaders()
     return passed;
 }
 
+// 120 FPS interpolation renders an intermediate midpoint sub-frame and switches
+// cleanly back to 60 FPS live; RECOMP_D3D_VRR=1 initializes and presents cleanly.
+static bool testInterpolationAndVrr()
+{
+    recomp_d3d_presenter_set_fps(120u);
+    recomp_d3d_presenter_set_immediate_present(true);
+    RecompD3dPresenter *presenter = nullptr;
+    if (!expect("create interp", recomp_d3d_presenter_create(&kTestConfig, &presenter))) {
+        recomp_d3d_presenter_set_fps(0u);
+        recomp_d3d_presenter_set_immediate_present(false);
+        return false;
+    }
+
+    struct Vertex3D { float x, y, z; uint32_t diffuse; };
+    const Vertex3D quad[4] = {
+        {-0.2f, -0.2f, 0.5f, 0xff00ff00u},
+        { 0.2f, -0.2f, 0.5f, 0xff00ff00u},
+        {-0.2f,  0.2f, 0.5f, 0xff00ff00u},
+        { 0.2f,  0.2f, 0.5f, 0xff00ff00u},
+    };
+    const uint16_t indices[4] = {0, 1, 2, 3};
+    const auto submitQuad = [&](float tx, uint32_t swap) {
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff000000u;
+        if (!expect("interp clear", recomp_d3d_presenter_submit(presenter, &clear))) return false;
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &d = cmd.data.draw;
+        d.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+        d.index_count = d.vertex_count = 4u;
+        d.triangle_count = 2u;
+        d.vertex_stride = sizeof(Vertex3D);
+        d.fvf = 0x042u;
+        d.vertex_bytes = quad;
+        d.index_bytes = indices;
+        d.has_transform = true;
+        d.has_interp_transforms = true;
+        d.interp_source = {0x00400000u, 0x00410000u, 0u};
+        d.projection[0] = d.projection[5] = d.projection[10] = d.projection[15] = 1.0f;
+        d.interp_view[0] = d.interp_view[5] = d.interp_view[10] = d.interp_view[15] = 1.0f;
+        d.interp_world[0][0] = d.interp_world[0][5] = d.interp_world[0][10] = d.interp_world[0][15] = 1.0f;
+        d.interp_world[0][12] = tx;
+        std::memcpy(d.transform, d.interp_world[0], sizeof d.transform);
+        d.blend.color_write_mask = 15u;
+        if (!expect("interp draw", recomp_d3d_presenter_submit(presenter, &cmd))) return false;
+        RecompD3dPresenterCommand present{};
+        present.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+        present.data.present = {5u, swap};
+        return expect("interp present", recomp_d3d_presenter_submit(presenter, &present));
+    };
+
+    // Frame 0 places the green quad at x = -0.6 (left of center); center stays black.
+    bool passed = submitQuad(-0.6f, 1u);
+
+    // Frame 1 moves the green quad to x = +0.6 (right of center). Present #2 is the
+    // interpolated alpha=0.5 sub-frame, which must put the green quad squarely at x = 0 (center).
+    const std::string dump_path = (std::filesystem::temp_directory_path() / ("recomp_interp_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
+    setenv("RECOMP_D3D_FRAME_DUMP", dump_path.c_str(), 1);
+    setenv("RECOMP_D3D_FRAME_DUMP_AT", "2", 1);
+    unsetenv("RECOMP_D3D_FRAME_DUMP_COUNT");
+    unsetenv("RECOMP_D3D_FRAME_DUMP_INTERVAL_MS");
+    passed &= submitQuad(0.6f, 2u);
+    unsetenv("RECOMP_D3D_FRAME_DUMP");
+    unsetenv("RECOMP_D3D_FRAME_DUMP_AT");
+
+    // Live switch back to 60 FPS and run one more tick.
+    recomp_d3d_presenter_set_fps(60u);
+    passed &= submitQuad(0.6f, 3u);
+    passed &= expect("destroy interp", recomp_d3d_presenter_destroy(&presenter));
+    recomp_d3d_presenter_set_fps(0u);
+    recomp_d3d_presenter_set_immediate_present(false);
+
+    uint8_t header[54]{};
+    FILE *file = std::fopen(dump_path.c_str(), "rb");
+    bool center_green = false;
+    if (file != nullptr && std::fread(header, 1, sizeof header, file) == sizeof header) {
+        int32_t width = 0, height = 0;
+        uint32_t offset = 0u;
+        std::memcpy(&offset, header + 10, 4);
+        std::memcpy(&width, header + 18, 4);
+        std::memcpy(&height, header + 22, 4);
+        const long row = static_cast<long>((width * 3 + 3) & ~3);
+        unsigned char pixel[3]{};
+        if (std::fseek(file, static_cast<long>(offset) + row * (height / 2) + (width / 2) * 3, SEEK_SET) == 0 &&
+            std::fread(pixel, 1, 3, file) == 3) {
+            center_green = pixel[0] == 0u && pixel[1] >= 250u && pixel[2] == 0u;
+            if (!center_green) {
+                std::fprintf(stderr, "FAIL interp midpoint pixel BGR=%u,%u,%u\n", pixel[0], pixel[1], pixel[2]);
+            }
+        }
+    }
+    if (file != nullptr) std::fclose(file);
+    std::remove(dump_path.c_str());
+    passed &= center_green;
+
+    // VRR init and teardown with RECOMP_D3D_VRR=1.
+    setenv("RECOMP_D3D_VRR", "1", 1);
+    presenter = nullptr;
+    passed &= expect("create vrr", recomp_d3d_presenter_create(&kTestConfig, &presenter));
+    for (uint32_t i = 1u; passed && i <= 2u; ++i) {
+        passed &= expect("vrr tick", tick(presenter, i));
+    }
+    passed &= expect("destroy vrr", recomp_d3d_presenter_destroy(&presenter));
+    unsetenv("RECOMP_D3D_VRR");
+
+    if (passed) std::puts("PASS testInterpolationAndVrr");
+    return passed;
+}
+
 int main()
 {
     // Run tests headless so no windows pop up during CI / test runs
@@ -1317,7 +1430,8 @@ int main()
         !testReleaseTargets() || !testReplaceQueuedTexture() || !testGamma() ||
         !testSharpen(false) || !testSharpen(true) || !testShapeChange("2") ||
         !testShapeChange("1") || !testPresentDownscale() ||
-        !testBudgetDeclinesDraw() || !testSampleActiveTargetDeclines() || !testHdrSetting()) {
+        !testBudgetDeclinesDraw() || !testSampleActiveTargetDeclines() || !testHdrSetting() ||
+        !testInterpolationAndVrr()) {
         std::fprintf(stderr, "SDL_GPU presenter tests failed!\n");
         return 1;
     }

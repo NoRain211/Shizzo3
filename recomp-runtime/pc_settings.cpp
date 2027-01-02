@@ -17,6 +17,7 @@ constexpr RecompPcChoice Screens[] = {{"4:3", "4:3"}, {"16:9", "16:9"}, {"16:10"
 constexpr RecompPcChoice HudShapes[] = {{"4:3", "false", "0"}, {"Stretched", "true", "1"}};
 constexpr RecompPcChoice Waters[] = {{"Original", "false", "0"}, {"Enhanced", "true", "1"}};
 constexpr RecompPcChoice DisplayModes[] = {{"Auto", "auto"}, {"Windowed", "windowed"}, {"Borderless", "borderless"}, {"Fullscreen", "fullscreen"}};
+constexpr RecompPcChoice FrameRates[] = {{"60 fps", "60", "60"}, {"120 fps", "120", "120"}, {"180 fps", "180", "180"}, {"240 fps", "240", "240"}};
 #ifdef _WIN32
 constexpr RecompPcChoice Renderers[] = {{"Direct3D 11", "false"}, {"Vulkan", "true"}};
 #endif
@@ -49,11 +50,13 @@ const RecompPcSetting recomp_pc_settings[] = {
         CHOICES(HudShapes), 0, false, true, false, Apply::NextStart},
     {Page::Display, "Display Mode", "F11 switches a window and fullscreen any time.", "display_mode", "RECOMP_D3D_DISPLAY_MODE",
         CHOICES(DisplayModes), 0, true, true, false, Apply::DisplayMode},
+    {Page::Display, "Frame Rate", "Interpolates display frames past 60 Hz.", "fps", "RECOMP_D3D_FPS",
+        CHOICES(FrameRates), 0, false, false, false, Apply::Fps},
+    {Page::Display, "Variable Refresh", "For G-SYNC and FreeSync displays.", "vrr", "RECOMP_D3D_VRR",
+        CHOICES(OffOn), 0, false, false, false, Apply::NextStart},
 #ifdef _WIN32
     {Page::Display, "Renderer", "Vulkan may stutter less on some GPUs.", "vulkan", nullptr,
         CHOICES(Renderers), 0, false, true, false, Apply::NextStart},
-    {Page::Display, "Variable Refresh", "For VRR displays. Direct3D 11 only.", "vrr", "RECOMP_D3D_VRR",
-        CHOICES(OffOn), 0, false, false, false, Apply::NextStart},
 #endif
     {Page::Graphics, "MSAA", "Smooths polygon edges.", "msaa", "RECOMP_D3D_MSAA",
         CHOICES(Samples), 0, false, true, false, Apply::NextStart},

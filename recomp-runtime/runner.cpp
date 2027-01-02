@@ -9,6 +9,7 @@
 #include "jukebox.h"
 #include "custom_music.h"
 #include "soundtrack_adapter.h"
+#include "d3d_env.h"
 #include "d3d_presenter.h"
 #include "d3d_frame_adapter.h"
 #include "input_adapter.h"
@@ -1109,9 +1110,10 @@ std::vector<AnalogPulse> inputAnalogPulses;
     });
     std::atexit(recomp_input_host_stop_vibration);
     std::atexit(recomp_netplay_session_exit);
-    /* The guest Swap seam paces updates independently of the host
-       monitor. --vsync additionally synchronizes presentation to scanout. */
-    recomp_d3d_presenter_set_immediate_present(!vsyncPresent);
+    /* Flip presentation is the default so VRR, high-FPS interpolation and
+       fixed-refresh pacing work cleanly. Immediate presenting is reserved for
+       RECOMP_UNPACED=1 runs (unless --vsync overrides it). */
+    recomp_d3d_presenter_set_immediate_present(!vsyncPresent && recompD3dUnpacedRun());
     if (keyboardPortArg >= 0) {
         recomp_input_host_set_keyboard_port(static_cast<std::uint32_t>(keyboardPortArg));
     }
