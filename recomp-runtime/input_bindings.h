@@ -42,6 +42,20 @@ typedef struct RecompInputBindingEntry {
    the host pad (pad true), loading the files and RECOMP_KEYMAP on first use. */
 void recomp_input_bindings_snapshot(bool pad, RecompInputBindingEntry entries[RECOMP_INPUT_BIND_COUNT]);
 
+/* Like recomp_input_bindings_snapshot(true, entries), using the model-specific
+   binding set for `id` when one has been created via recomp_input_host_pad_bind(). */
+void recomp_input_bindings_snapshot_pad(const char *id, RecompInputBindingEntry entries[RECOMP_INPUT_BIND_COUNT]);
+
+/* One port's directions as last held, for RECOMP_INPUT_SOCD_LAST. */
+typedef struct RecompInputSocdState {
+    uint16_t held;
+    uint16_t latest; /* each axis's direction pressed last; neither when both came together */
+} RecompInputSocdState;
+
+/* buttons with opposite D-pad directions resolved as mode (RecompInputSocd)
+   says. Call once per sample: the state follows the order of presses. */
+uint16_t recomp_input_bindings_socd(RecompInputSocdState *state, unsigned mode, uint16_t buttons);
+
 /* A pad source's name as the family's own pad prints it (PlayStation names its
    face, shoulder, trigger, stick and start/back buttons); a key's name when
    pad is false. NULL when the source cannot be bound. */

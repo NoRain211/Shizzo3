@@ -10,10 +10,23 @@
 extern "C" {
 #endif
 
+enum { RECOMP_INPUT_PAD_ID_MAX = 40 };
+
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad);
-/* True while a host gamepad holds the port, as of the last sample. Safe from
-   any thread. */
+/* Samples only the host keyboard into `gamepad` (ignoring any controller on
+   another port), applying `port`'s settling and SOCD state. Used as the online
+   match fallback when the local port has no controller. */
+bool recomp_input_host_sample_keyboard(uint32_t port, RecompInputGamepad *gamepad);
+/* True while a host gamepad or unmapped joystick holds the port, as of the last
+   sample. Safe from any thread. */
 bool recomp_input_host_pad_connected(uint32_t port);
+/* True while a host device on `port` is connected and supplying that port's
+   input (false when no pad is connected on `port`, or when the keyboard shares
+   `port` and was pressed more recently than that pad). Safe from any thread. */
+bool recomp_input_host_pad_in_use(uint32_t port);
+/* Copies the stable model identifier ("vendor:product" or "guid:...") for the
+   device on `port` into `id`. False, leaving `id` empty, when no device is there. */
+bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX]);
 /* The host name of the pad on a port, as the game's font can draw it
    (controller_names.h); false, leaving name empty, when no pad is there or its
    name has nothing to show. Safe from any thread. */
@@ -51,6 +64,36 @@ void recomp_input_host_typing_buttons(RecompInputGamepad *pressed_buttons);
 /* The player port (0..3, default 0) that the keyboard drives. */
 void recomp_input_host_set_keyboard_port(uint32_t port);
 uint32_t recomp_input_host_keyboard_port(void);
+/* Gives a port the next (or previous) device: each connected pad, the keyboard
+   alone, then nothing. What the port had goes where that device was, so none is
+   lost or on two ports. What is held then stays silent until released. Returns
+   the keyboard's port, which a move can change. Safe from any thread. */
+uint32_t recomp_input_host_step_port(uint32_t port, bool forward);
+
+/* What opposite directions held together on one port's keyboard keys and D-pad
+   send (private/launcher.json's "socd": neutral, up, last, off). */
+typedef enum RecompInputSocd {
+    RECOMP_INPUT_SOCD_NEUTRAL, /* neither */
+    RECOMP_INPUT_SOCD_UP,      /* Up over Down; Left and Right send neither */
+    RECOMP_INPUT_SOCD_LAST,    /* the one pressed last, the other again once it is released */
+    RECOMP_INPUT_SOCD_OFF,     /* both */
+    RECOMP_INPUT_SOCD_MODES
+} RecompInputSocd;
+void recomp_input_host_set_socd(unsigned mode);
+unsigned recomp_input_host_socd(void);
+/* Both sticks' radial deadzone, in percent of full deflection; 0 (the default) is off. */
+void recomp_input_host_set_stick_deadzone(unsigned percent);
+unsigned recomp_input_host_stick_deadzone(void);
+/* The deadzone itself: 0 inside it, then from 0 at its edge to full at full deflection. */
+void recomp_input_host_apply_deadzone(unsigned percent, int16_t *x, int16_t *y);
+/* An SDL mapping file (gamecontrollerdb.txt) to read when pads start (or on
+   the next sample), if it exists. */
+void recomp_input_host_set_mapping_file(const char *path);
+
+/* Per-model controller bindings (falling back to the shared pad bindings). */
+int recomp_input_host_pad_bound(unsigned binding, const char *id);
+bool recomp_input_host_pad_bind(unsigned binding, const char *id, int source);
+void recomp_input_host_pad_reset(const char *id);
 
 /* The pad buttons the keyboard and host pads press. private/keyboard.json
    (RECOMP_KEYBOARD_SETTINGS) or RECOMP_KEYMAP replaces the keyboard defaults. */
@@ -97,6 +140,8 @@ RecompInputPromptMode recomp_input_host_prompt_mode(void);
 #ifdef RECOMP_INPUT_TEST
 /* Stands in for a key in the test executable, which has no window. */
 void recomp_input_host_test_key(uint32_t virtual_key, uint32_t scancode, bool down);
+/* Overrides window focus in the test executable (-1 restores RECOMP_TEST_FOCUSED). */
+void recomp_input_host_test_set_focused(int focused_state);
 #endif
 
 /* Keys the runtime reads for itself. */

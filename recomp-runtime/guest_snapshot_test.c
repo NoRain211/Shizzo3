@@ -331,8 +331,63 @@ static int allocated(void)
     return 0;
 }
 
+static size_t used_end;
+static size_t test_ram_end(void) { return used_end; }
+
+/* The shadow must equal RAM after every init and reset, though write watch lets
+   them copy only listed pages, and RAM past the end in use joins when it grows. */
+static int tracked_reset(void)
+{
+    bool write_watch = false;
+    uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
+    RecompGuestSnapshots s, other;
+    int result = 0;
+    if (ram == NULL) return fail("tracked reset", "allocate");
+    fill(ram, 1u, 1u);
+    used_end = RAM_SIZE / 2u;
+    recomp_guest_ram_set_end(test_ram_end);
+    if (!recomp_snapshots_init(&s, ram, RAM_SIZE, write_watch, 2u)) {
+        recomp_guest_ram_set_end(NULL);
+        recomp_guest_ram_free(ram);
+        return fail("tracked reset", "init");
+    }
+    if (memcmp(s.shadow, ram, RAM_SIZE) != 0) result = fail("tracked reset", "shadow after init");
+    fill(ram, 2u, 2u);
+    if (!recomp_snapshots_save(&s)) result = fail("tracked reset", "save");
+    recomp_snapshots_pause(&s);
+    fill(ram, 2u, 3u); /* listed already */
+    fill(ram, 5u, 4u); /* first written between sessions */
+    recomp_snapshots_reset(&s);
+    if (memcmp(s.shadow, ram, RAM_SIZE) != 0) result = fail("tracked reset", "shadow after a reset");
+    /* Another snapshot restarts the block's tracking, so its list misses page 6. */
+    recomp_snapshots_pause(&s);
+    fill(ram, 6u, 5u);
+    if (!recomp_snapshots_init(&other, ram, RAM_SIZE, write_watch, 1u)) result = fail("tracked reset", "other init");
+    recomp_snapshots_free(&other);
+    recomp_snapshots_reset(&s);
+    if (memcmp(s.shadow, ram, RAM_SIZE) != 0) result = fail("tracked reset", "shadow after another's tracking");
+    /* A region placed past the old end: undone to zeroes, then kept. */
+    fill(ram, PAGES - 1u, 9u);
+    used_end = RAM_SIZE;
+    if (!recomp_snapshots_save(&s) || !recomp_snapshots_load(&s, 1u) || ram[RAM_SIZE - 1u] != 0u) {
+        result = fail("tracked reset", "rewind across a grown end");
+    }
+    fill(ram, PAGES - 1u, 9u);
+    if (!recomp_snapshots_save(&s)) result = fail("tracked reset", "save past the old end");
+    ram[RAM_SIZE - 1u] = 1u;
+    if (!recomp_snapshots_load(&s, 0u) || ram[RAM_SIZE - 1u] != 9u) {
+        result = fail("tracked reset", "load past the old end");
+    }
+    recomp_guest_ram_set_end(NULL);
+    recomp_snapshots_free(&s);
+    recomp_guest_ram_free(ram);
+    return result;
+}
+
 int main(void)
 {
+    /* First: only a block whose write watch never restarted has all its writes listed. */
+    if (tracked_reset() != 0) return 1;
     if (allocated() != 0) return 1;
     bool write_watch = false;
     uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);

@@ -1,5 +1,6 @@
 #include "d3d_presenter_capture.h"
 #include "d3d_presenter_d3d11_backend.h"
+#include "d3d_window_events.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -148,6 +150,89 @@ void execute(PresenterThread &thread, RecompD3dPresenter *backend,
     }
 }
 
+thread_local PresenterThread *timer_thread;
+thread_local RecompD3dPresenter *timer_backend;
+thread_local D3dCapturePacket::Size *timer_peak;
+thread_local HWND timer_window;
+thread_local HHOOK modal_hook;
+thread_local bool in_execute;
+
+bool isPresenterWindow(HWND window)
+{
+    if (window == nullptr) return false;
+    wchar_t name[64]{};
+    return GetClassNameW(window, name, 64) > 0 &&
+        std::wcscmp(name, L"DOAXBVRecompPresenterWindow") == 0;
+}
+
+bool runPacket(PresenterThread &thread, RecompD3dPresenter *backend,
+    D3dCapturePacket::Size &peak)
+{
+    D3dCapturePacket *packet = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(thread.mutex);
+        if (thread.pending != 0) packet = &thread.packets[thread.front];
+    }
+    if (packet == nullptr) return false;
+    {
+        struct Guard {
+            Guard() { in_execute = true; }
+            ~Guard() { in_execute = false; }
+        } guard;
+        execute(thread, backend, *packet);
+    }
+    const auto used = packet->size();
+    peak = {(std::max)(peak.entries, used.entries), (std::max)(peak.commands, used.commands),
+        (std::max)(peak.payload_words, used.payload_words), (std::max)(peak.spans, used.spans)};
+    packet->clear();
+    // Each of the three packets would otherwise regrow on the game thread at every new peak
+    // (a dropped frame each); an empty reserve here only allocates, off the game thread.
+    try {
+        packet->reserve({peak.entries * 3 / 2, peak.commands * 3 / 2,
+            peak.payload_words * 3 / 2, peak.spans * 3 / 2});
+    } catch (const std::bad_alloc &) {
+    } catch (const std::length_error &) {
+    }
+    {
+        std::lock_guard<std::mutex> lock(thread.mutex);
+        thread.front = (thread.front + 1) % 3;
+        --thread.pending;
+    }
+    thread.changed.notify_all();
+    return true;
+}
+
+/* Dragging or resizing the window, or opening its title-bar menu, runs Windows'
+   own message loop inside pump() until the player lets go. Arming the timer
+   only for that loop (recompModalLoop) keeps normal gameplay free of 10 ms idle
+   timer wakeups while still drawing live during it. in_execute guards against
+   re-entrant message pumping while a packet is already executing. */
+VOID CALLBACK drawDuringModalLoop(HWND, UINT, UINT_PTR, DWORD)
+{
+    if (in_execute || timer_thread == nullptr || timer_backend == nullptr || timer_peak == nullptr) return;
+    // At most one queue's worth, so the modal loop still gets the player's input.
+    for (unsigned packets = 0u;
+        packets < 3u && runPacket(*timer_thread, timer_backend, *timer_peak);
+        ++packets) {
+    }
+}
+
+LRESULT CALLBACK modalLoopHook(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code >= 0 && lparam != 0) {
+        const auto *msg = reinterpret_cast<const CWPSTRUCT *>(lparam);
+        const RecompModalLoop loop = recompModalLoop(msg->message);
+        if (loop == RecompModalLoop::Enter && isPresenterWindow(msg->hwnd)) {
+            timer_window = msg->hwnd;
+            SetTimer(timer_window, 1, USER_TIMER_MINIMUM, drawDuringModalLoop);
+        } else if (loop == RecompModalLoop::Exit && msg->hwnd == timer_window) {
+            KillTimer(timer_window, 1);
+            timer_window = nullptr;
+        }
+    }
+    return CallNextHookEx(modal_hook, code, wparam, lparam);
+}
+
 void run(PresenterThread &thread, RecompD3dPresenterConfig config)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -174,43 +259,40 @@ void run(PresenterThread &thread, RecompD3dPresenterConfig config)
     }
     thread.changed.notify_all();
     if (created != RECOMP_D3D_PRESENTER_OK) return;
+    d3d11_backend_set_external_pump(backend, true);
 
     D3dCapturePacket::Size peak{};
+    timer_thread = &thread;
+    timer_backend = backend;
+    timer_peak = &peak;
+    timer_window = nullptr;
+    modal_hook = SetWindowsHookExW(WH_CALLWNDPROC, modalLoopHook, nullptr, GetCurrentThreadId());
     for (;;) {
         pump(thread);
-        D3dCapturePacket *packet = nullptr;
+        bool stop = false;
         {
             std::lock_guard<std::mutex> lock(thread.mutex);
-            if (thread.pending != 0) packet = &thread.packets[thread.front];
-            else if (thread.shutdown) break;
+            stop = thread.pending == 0 && thread.shutdown;
         }
-        if (packet == nullptr) {
+        if (stop) break;
+        if (!runPacket(thread, backend, peak)) {
             if (MsgWaitForMultipleObjects(1, &thread.wake, FALSE,
                     INFINITE, QS_ALLINPUT) == WAIT_FAILED) {
                 fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
             }
-            continue;
         }
-        execute(thread, backend, *packet);
-        const auto used = packet->size();
-        peak = {(std::max)(peak.entries, used.entries), (std::max)(peak.commands, used.commands),
-            (std::max)(peak.payload_words, used.payload_words), (std::max)(peak.spans, used.spans)};
-        packet->clear();
-        // Each of the three packets would otherwise regrow on the game thread at every new peak
-        // (a dropped frame each); an empty reserve here only allocates, off the game thread.
-        try {
-            packet->reserve({peak.entries * 3 / 2, peak.commands * 3 / 2,
-                peak.payload_words * 3 / 2, peak.spans * 3 / 2});
-        } catch (const std::bad_alloc &) {
-        } catch (const std::length_error &) {
-        }
-        {
-            std::lock_guard<std::mutex> lock(thread.mutex);
-            thread.front = (thread.front + 1) % 3;
-            --thread.pending;
-        }
-        thread.changed.notify_all();
     }
+    if (timer_window != nullptr) {
+        KillTimer(timer_window, 1);
+        timer_window = nullptr;
+    }
+    if (modal_hook != nullptr) {
+        UnhookWindowsHookEx(modal_hook);
+        modal_hook = nullptr;
+    }
+    timer_peak = nullptr;
+    timer_backend = nullptr;
+    timer_thread = nullptr;
     thread.destroyed = d3d11_backend_destroy(&backend);
     std::fprintf(stderr, "recomp d3d presenter thread: draw declines=%u\n",
         thread.draw_declines);

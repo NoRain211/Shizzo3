@@ -141,28 +141,55 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     return meter->count;
 }
 
+bool recomp_netplay_stats_pad_lost(bool *in_use, const RecompNetplayStatsSample *sample)
+{
+    const bool match = sample->active && !sample->loopback;
+    if (!match) *in_use = false;
+    else if (sample->pad_connected) *in_use = sample->pad_in_use;
+    return match && !sample->pad_connected && *in_use;
+}
+
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
 {
     static RecompNetplayStatsMeter meter;
+    static bool pad_in_use;
+    static uint32_t pad_session;
     /* Sample with the readout off too: a session that ends clears the meter, and
        turning the row on mid-session shows this session's numbers, not the last one's. */
     RecompNetplayStatsSample sample;
     (void)recomp_netplay_session_stats(&sample);
-    const unsigned count = recomp_netplay_stats_frame(&meter, &sample, (double)SDL_GetTicksNS() / 1e6);
-    if (!enabled || count == 0u) return;
-    const float scale = (float)STATS_SCALE_X100 / 100.0f;
-    float width = 0.0f;
-    for (unsigned i = 0u; i < count; ++i) {
-        const float line = recomp_overlay_text_width(meter.line[i], scale);
-        if (line > width) width = line;
+    if (sample.session != pad_session) {
+        pad_in_use = false;
+        pad_session = sample.session;
     }
-    const float x = 640.0f - (float)STATS_MARGIN - width - 6.0f;
-    const float height = (float)(count * STATS_ROW) + 6.0f;
-    const float y = 480.0f - (float)STATS_MARGIN - height;
-    recomp_overlay_rect(x, y, width + 12.0f, height, 0xb0000000u);
-    for (unsigned i = 0u; i < count; ++i) {
-        const uint32_t colour = i + 1u == count ? meter.status_colour : 0xffffffffu;
-        recomp_overlay_text(x + 6.0f, y + 3.0f + (float)(i * STATS_ROW), scale, colour, meter.line[i]);
+    const bool pad_lost = recomp_netplay_stats_pad_lost(&pad_in_use, &sample);
+    const unsigned count = recomp_netplay_stats_frame(&meter, &sample, (double)SDL_GetTicksNS() / 1e6);
+    const bool show_stats = enabled && count != 0u;
+    if (!pad_lost && !show_stats) return;
+    if (pad_lost) {
+        const float nscale = 1.5f;
+        const float nwidth = recomp_overlay_text_width(RECOMP_NETPLAY_PAD_LOST_TEXT, nscale);
+        const float nx = (640.0f - nwidth) * 0.5f;
+        const float ny = 56.0f;
+        recomp_overlay_rect(nx - 8.0f, ny - 4.0f, nwidth + 16.0f, 19.0f, 0xd8181820u);
+        recomp_overlay_rect(nx - 8.0f, ny - 4.0f, nwidth + 16.0f, 2.0f, 0xffffd040u);
+        recomp_overlay_text(nx, ny, nscale, 0xffffffffu, RECOMP_NETPLAY_PAD_LOST_TEXT);
+    }
+    if (show_stats) {
+        const float scale = (float)STATS_SCALE_X100 / 100.0f;
+        float width = 0.0f;
+        for (unsigned i = 0u; i < count; ++i) {
+            const float line = recomp_overlay_text_width(meter.line[i], scale);
+            if (line > width) width = line;
+        }
+        const float x = 640.0f - (float)STATS_MARGIN - width - 6.0f;
+        const float height = (float)(count * STATS_ROW) + 6.0f;
+        const float y = 480.0f - (float)STATS_MARGIN - height;
+        recomp_overlay_rect(x, y, width + 12.0f, height, 0xb0000000u);
+        for (unsigned i = 0u; i < count; ++i) {
+            const uint32_t colour = i + 1u == count ? meter.status_colour : 0xffffffffu;
+            recomp_overlay_text(x + 6.0f, y + 3.0f + (float)(i * STATS_ROW), scale, colour, meter.line[i]);
+        }
     }
     recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }

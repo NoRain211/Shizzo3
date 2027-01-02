@@ -74,9 +74,18 @@ frames run again (swap 4,060).
 A save reads the list of written guest RAM pages without clearing it and
 compares each with a shadow copy, clearing the list only once it holds more
 than twice the changed pages plus 64; after a clear the first write to every
-page faults. A rewind writes each page once, from the oldest save it undoes.
-Saves clear only the fiber states' headers, as a restore reads just the used
-stack bytes. Page hashes are brought up to date at a check, not at every save.
+page faults. On Windows, a boot's first snapshot init and a session reset
+whose snapshot last restarted write watch build their initial shadow from
+that list instead of copying all of guest RAM; hosts without write watch, or
+after another snapshot resets tracking, copy the active RAM whole. A rewind
+writes each page once, from the oldest save it undoes. Saves clear only the
+fiber states' headers, as a restore reads just the used stack bytes. When
+comparing CPU and parked fiber state, SyncTest ignores popped x87 stack
+slots (`recomp_fpu_stack_equal`), checking only the live slots from `fpu_top`
+to 7. Page hashes are brought up to date at a check, not at every save. On
+the frame-locked clock, DirectSound `GetStatus` skips the audio lock and
+cursor update when a voice is stopped or already at the current millisecond;
+DOA3's buffer handles already index their slot directly.
 
 Frames run again present nothing and play no sound; the D3D frame adapter
 drops their flips, clears and draws, and DirectSound drops their output,

@@ -21,6 +21,8 @@ them.
 | `RECOMP_FREE_CAMERA` | `1` lets F1, `` ` `` or the right stick's click take the camera and fly it ([Free camera](free-camera.md)); its other options are listed there. |
 | `RECOMP_KEYBOARD_PORT` | Player port the keyboard controls, `0`-`3` (`0`=P1 .. `3`=P4, default `0`). Allows playing on keyboard as P2-P4 alongside a controller on P1. |
 | `RECOMP_KEYBOARD_SETTINGS` | Path to a JSON file of keyboard button bindings (e.g. `private/keyboard.json`). |
+| `RECOMP_SOCD` | SOCD cleaning mode for opposite directions on a port: `neutral` (default), `up` (Up Priority), `last` (Last Input), or `off`. Runs on the host only (`socd` in `private/launcher.json`). |
+| `RECOMP_STICK_DEADZONE` | Radial deadzone percentage for both analog sticks (`0`, `10`, `15`, `20`, `25`, `30`; default `0` = off). Rescales smoothly past the edge (`stickDeadzone` in `private/launcher.json`). |
 | `RECOMP_TITLE_CATEGORIES` | `1` condenses the main menu: Time Attack, Survival, Tag Battle, Team Battle and Sparring share one carousel slot, and Watch with mode 0xe another. The slot shows the selected mode's own label and picture; the d-pad's Up and Down pick another and the confirm launches it. Off by default, the menu is the game's. Not on Europe 3.2 (no Quit Game entry there either; see [DOA3 Europe](doa3-eur-test.md)). |
 | `RECOMP_KO_REPLAY` | `1` (or `dynamic`) replays the KO hit from three of the game's special-move cameras about 16 frames after it lands, the last shot at 85% speed, then plays the fall live and skips the game's own replay. Off by default. A stage KO (fence, hazard, fall) gets no replay, and fast game speed keeps the game's own. Never in netplay sessions, their replays, input logs or SyncTest; not on Europe 3.2 (unverified addresses). |
 | `RECOMP_COMBO_DAMAGE` | `0` hides the combo's damage, which the host draws under the game's hit counter outside Sparring (launcher.json `comboDamage`, on by default). |
@@ -78,7 +80,9 @@ there; `Apply::NextStart` needs no other code.
 
 The runner reads `private/launcher.json` when it starts and sets the variables
 of the keys no launcher passes on, unless the variable is set already:
-`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3), `unlockAll`,
+`sharpen` (`off`, `low`, `medium`, `high`), `vrr`, `keyboardPort` (0-3), `socd`
+(`neutral`, `up`, `last`, `off`), `stickDeadzone` (`0`, `10`, `15`, `20`, `25`, `30`),
+`unlockAll`,
 `randomCpuCostumes`, `randomStageDefault`, `rememberPicks`, `koReplay`
 (`original`, `dynamic`), `titleCategories`, `comboDamage`, `criticalStun`,
 `lifeBarColour`, `lifeBarCustom`, `frameData`, `frameMeter`, `holdFeedback`

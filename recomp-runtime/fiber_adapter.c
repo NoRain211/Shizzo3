@@ -272,7 +272,14 @@ static bool fiber_state_equal(const void *left, const void *right, size_t size)
 {
     const FiberAdapterState *a = left, *b = right;
     (void)size;
-    if (memcmp(&a->model, &b->model, sizeof a->model) != 0) return false;
+    if (a->model.current_handle != b->model.current_handle) return false;
+    for (size_t i = 0u; i < RECOMP_FIBER_MAX_COUNT; ++i) {
+        enum { STACK = offsetof(RecompFiber, fpu.fpu_stack), AFTER = STACK + sizeof(double[8]) };
+        const RecompFiber *x = &a->model.fibers[i], *y = &b->model.fibers[i];
+        if (memcmp(x, y, STACK) != 0 ||
+            memcmp((const uint8_t *)x + AFTER, (const uint8_t *)y + AFTER, sizeof *x - AFTER) != 0 ||
+            !recomp_fpu_stack_equal(x->fpu.fpu_stack, y->fpu.fpu_stack, x->fpu.fpu_top)) return false;
+    }
     if (a->current_host_handle != b->current_host_handle) return false;
     if (a->converted_thread != b->converted_thread) return false;
     for (size_t i = 0u; i < RECOMP_FIBER_MAX_COUNT; ++i) {

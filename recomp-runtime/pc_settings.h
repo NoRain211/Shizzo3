@@ -15,7 +15,8 @@ enum class RecompPcPage { Display, Graphics, Audio, Gameplay, Hud, Controllers, 
 
 /* How a change takes effect in the running game; NextStart when it cannot. */
 enum class RecompPcApply {
-    NextStart, Volume, DisplayMode, KeyboardPort, FreeCamera, CpuCostumes, StageSelect, SelectMemory, ComboHud, FrameData
+    NextStart, Volume, DisplayMode, KeyboardPort, Socd, StickDeadzone,
+    FreeCamera, CpuCostumes, StageSelect, SelectMemory, ComboHud, FrameData
 };
 
 /* value is launcher.json's scalar without quotes, env the text the setting's

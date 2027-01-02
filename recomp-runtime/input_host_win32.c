@@ -39,14 +39,29 @@ enum {
     RUMBLE_DURATION_MS = 1000u,
 };
 
-static SDL_Gamepad *pads[RECOMP_INPUT_PORT_COUNT];
-static bool pad_connected[RECOMP_INPUT_PORT_COUNT];
-static SDL_GamepadType pad_types[RECOMP_INPUT_PORT_COUNT];
-/* Each pad's name as the game can draw it, empty when it has nothing to show. */
-static char pad_names[RECOMP_INPUT_PORT_COUNT][RECOMP_CONTROLLER_NAME_MAX + 1];
+/* What a port holds: a gamepad and its joystick, or, for a device SDL has no
+   gamepad mapping for, the joystick alone. Written under host_lock. */
+typedef struct PadSlot {
+    SDL_Gamepad *pad;
+    SDL_Joystick *joystick; /* NULL for an empty port */
+    SDL_JoystickID joystick_id;
+    SDL_GamepadType type;
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    /* Each pad's name as the game can draw it, empty when it has nothing to show. */
+    char shown_name[RECOMP_CONTROLLER_NAME_MAX + 1];
+} PadSlot;
+static PadSlot slots[RECOMP_INPUT_PORT_COUNT];
+static char lost_ids[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_ID_MAX]; /* the pad that left each empty port */
+static char mapping_file[1024];
+static bool mapping_file_dirty;
 static uint32_t keyboard_port;
 static bool keyboard_port_explicit;
+static unsigned socd_mode;      /* RecompInputSocd; under host_lock */
+static unsigned stick_deadzone; /* percent; under host_lock */
 static bool last_input_keyboard;
+static bool port_keyboard_used[RECOMP_INPUT_PORT_COUNT]; /* under host_lock */
+static RecompInputSocdState socd_states[RECOMP_INPUT_PORT_COUNT];
+static bool port_settling[RECOMP_INPUT_PORT_COUNT]; /* moved: silent until what is held is released */
 static bool keyboard_last_focused;
 
 #ifdef _WIN32
@@ -61,6 +76,7 @@ enum {
 
 #ifdef RECOMP_INPUT_TEST
 static bool test_keys[RECOMP_INPUT_KEY_COUNT];
+static int test_focused_override = -1;
 #endif
 
 #ifdef _WIN32
@@ -113,6 +129,11 @@ void recomp_input_host_test_key(uint32_t virtual_key, uint32_t scancode, bool do
 {
     const int key = KEY(virtual_key, scancode);
     if (key >= 0 && key < RECOMP_INPUT_KEY_COUNT) test_keys[key] = down;
+}
+
+void recomp_input_host_test_set_focused(int focused_state)
+{
+    test_focused_override = focused_state;
 }
 #endif
 
@@ -177,6 +198,16 @@ static const struct { int button, axis; } pad_sources[RECOMP_INPUT_PAD_SOURCE_CO
 
 
 
+/* A joystick SDL cannot map: buttons 0, 1, 2... in the order most arcade
+   encoders and DirectInput pads number them. */
+static const uint8_t joystick_buttons[] = {
+    RECOMP_INPUT_PAD_SOURCE_A, RECOMP_INPUT_PAD_SOURCE_B, RECOMP_INPUT_PAD_SOURCE_X, RECOMP_INPUT_PAD_SOURCE_Y,
+    RECOMP_INPUT_PAD_SOURCE_LB, RECOMP_INPUT_PAD_SOURCE_RB, RECOMP_INPUT_PAD_SOURCE_LT, RECOMP_INPUT_PAD_SOURCE_RT,
+    RECOMP_INPUT_PAD_SOURCE_BACK, RECOMP_INPUT_PAD_SOURCE_START, RECOMP_INPUT_PAD_SOURCE_LS, RECOMP_INPUT_PAD_SOURCE_RS,
+    RECOMP_INPUT_PAD_SOURCE_MISC, RECOMP_INPUT_PAD_SOURCE_P1, RECOMP_INPUT_PAD_SOURCE_P2, RECOMP_INPUT_PAD_SOURCE_P3,
+    RECOMP_INPUT_PAD_SOURCE_P4,
+};
+
 /* A bound Shift or Ctrl accepts either side, as the camera keys do. */
 static bool pressed_binding(uint8_t key)
 {
@@ -196,7 +227,10 @@ void recomp_input_host_set_keyboard_port(uint32_t port)
 {
     if (port >= RECOMP_INPUT_PORT_COUNT) return;
     lock_host();
-    keyboard_port = port;
+    if (keyboard_port != port) {
+        keyboard_port = port;
+        memset(port_keyboard_used, 0, sizeof port_keyboard_used);
+    }
     keyboard_port_explicit = true;
     unlock_host();
 }
@@ -216,13 +250,98 @@ uint32_t recomp_input_host_keyboard_port(void)
     return port;
 }
 
+void recomp_input_host_set_socd(unsigned mode)
+{
+    lock_host();
+    socd_mode = mode < RECOMP_INPUT_SOCD_MODES ? mode : RECOMP_INPUT_SOCD_NEUTRAL;
+    unlock_host();
+}
+
+unsigned recomp_input_host_socd(void)
+{
+    lock_host();
+    const unsigned mode = socd_mode;
+    unlock_host();
+    return mode;
+}
+
+void recomp_input_host_set_stick_deadzone(unsigned percent)
+{
+    lock_host();
+    stick_deadzone = percent < 100u ? percent : 0u;
+    unlock_host();
+}
+
+unsigned recomp_input_host_stick_deadzone(void)
+{
+    lock_host();
+    const unsigned percent = stick_deadzone;
+    unlock_host();
+    return percent;
+}
+
+void recomp_input_host_set_mapping_file(const char *path)
+{
+    lock_host();
+    if (path != NULL && path[0] != '\0')
+        snprintf(mapping_file, sizeof mapping_file, "%s", path);
+    else
+        mapping_file[0] = '\0';
+    mapping_file_dirty = mapping_file[0] != '\0';
+    unlock_host();
+}
+
+static int16_t clamp_axis(float value)
+{
+    return value >= 32767.0f ? INT16_MAX : value <= -32768.0f ? INT16_MIN : (int16_t)value;
+}
+
+void recomp_input_host_apply_deadzone(unsigned percent, int16_t *x, int16_t *y)
+{
+    if (percent == 0u) return;
+    if (percent >= 100u) {
+        *x = *y = 0;
+        return;
+    }
+    const float full = 32767.0f, inner = full * (float)percent / 100.0f;
+    const float length = SDL_sqrtf((float)*x * (float)*x + (float)*y * (float)*y);
+    if (length <= inner) {
+        *x = *y = 0;
+        return;
+    }
+    float scale = full * (length - inner) / ((full - inner) * length);
+    if (scale > 1.0f) scale = 1.0f;
+    *x = clamp_axis((float)*x * scale);
+    *y = clamp_axis((float)*y * scale);
+}
+
 bool recomp_input_host_pad_connected(uint32_t port)
 {
     if (port >= RECOMP_INPUT_PORT_COUNT) return false;
     lock_host();
-    const bool connected = pad_connected[port];
+    const bool connected = slots[port].joystick != NULL;
     unlock_host();
     return connected;
+}
+
+bool recomp_input_host_pad_in_use(uint32_t port)
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT) return false;
+    lock_host();
+    const bool in_use = slots[port].joystick != NULL && (port != keyboard_port || !port_keyboard_used[port]);
+    unlock_host();
+    return in_use;
+}
+
+bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX])
+{
+    id[0] = '\0';
+    if (port >= RECOMP_INPUT_PORT_COUNT) return false;
+    lock_host();
+    const bool present = slots[port].joystick != NULL && slots[port].id[0] != '\0';
+    if (present) memcpy(id, slots[port].id, sizeof slots[port].id);
+    unlock_host();
+    return present;
 }
 
 bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_CONTROLLER_NAME_MAX + 1])
@@ -230,8 +349,8 @@ bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_CONTROLLER_NAME_
     name[0] = 0;
     if (port >= RECOMP_INPUT_PORT_COUNT) return false;
     lock_host();
-    const bool shown = pad_names[port][0] != 0;
-    memcpy(name, pad_names[port], sizeof pad_names[port]);
+    const bool shown = slots[port].joystick != NULL && slots[port].shown_name[0] != 0;
+    if (shown) memcpy(name, slots[port].shown_name, sizeof slots[port].shown_name);
     unlock_host();
     return shown;
 }
@@ -244,7 +363,7 @@ static bool playstation_type(SDL_GamepadType type)
 bool recomp_input_host_port_playstation_pad(uint32_t port)
 {
     lock_host();
-    const bool ps = port < RECOMP_INPUT_PORT_COUNT && pad_connected[port] && playstation_type(pad_types[port]);
+    const bool ps = port < RECOMP_INPUT_PORT_COUNT && slots[port].pad != NULL && playstation_type(slots[port].type);
     unlock_host();
     return ps;
 }
@@ -252,8 +371,8 @@ bool recomp_input_host_port_playstation_pad(uint32_t port)
 int recomp_input_host_port_pad_family(uint32_t port)
 {
     lock_host();
-    const SDL_GamepadType type = port < RECOMP_INPUT_PORT_COUNT && pad_connected[port]
-        ? pad_types[port] : SDL_GAMEPAD_TYPE_UNKNOWN;
+    const SDL_GamepadType type = port < RECOMP_INPUT_PORT_COUNT && slots[port].pad != NULL
+        ? slots[port].type : SDL_GAMEPAD_TYPE_UNKNOWN;
     unlock_host();
     switch (type) {
     case SDL_GAMEPAD_TYPE_PS3: return RECOMP_INPUT_PAD_FAMILY_PS3;
@@ -267,7 +386,7 @@ int recomp_input_host_port_pad_family(uint32_t port)
 static SDL_GamepadType active_pad_type_locked(bool *any_connected)
 {
     for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
-        if (!pad_connected[port]) continue;
+        if (slots[port].joystick == NULL) continue;
         *any_connected = true;
 #ifdef RECOMP_INPUT_TEST
         const char *fake = getenv("RECOMP_TEST_PAD_TYPE");
@@ -278,7 +397,7 @@ static SDL_GamepadType active_pad_type_locked(bool *any_connected)
             if (strcmp(fake, "xbox") == 0) return SDL_GAMEPAD_TYPE_XBOX360;
         }
 #endif
-        return pad_types[port];
+        return slots[port].pad != NULL ? slots[port].type : SDL_GAMEPAD_TYPE_UNKNOWN;
     }
     *any_connected = false;
     return SDL_GAMEPAD_TYPE_UNKNOWN;
@@ -310,6 +429,7 @@ RecompInputPromptMode recomp_input_host_prompt_mode(void)
 static bool test_focused(void)
 {
 #ifdef RECOMP_INPUT_TEST
+    if (test_focused_override >= 0) return test_focused_override != 0;
     static int set = -1;
     if (set < 0) set = getenv("RECOMP_TEST_FOCUSED") != NULL;
     return set != 0;
@@ -346,9 +466,106 @@ static bool types_text(int key)
 #endif
 }
 
+static void pad_identity(SDL_Joystick *joystick, char id[RECOMP_INPUT_PAD_ID_MAX])
+{
+    const unsigned vendor = SDL_GetJoystickVendor(joystick), product = SDL_GetJoystickProduct(joystick);
+    if (vendor != 0u || product != 0u) {
+        snprintf(id, RECOMP_INPUT_PAD_ID_MAX, "%04x:%04x", vendor, product);
+        return;
+    }
+    char guid[33];
+    SDL_GUIDToString(SDL_GetJoystickGUID(joystick), guid, sizeof guid);
+    snprintf(id, RECOMP_INPUT_PAD_ID_MAX, "guid:%s", guid);
+}
+
+/* A device SDL has no gamepad mapping for. Wheels, throttles and flight
+   sticks rest off centre, so they would steer the menus. */
+static bool usable_joystick(SDL_JoystickID id)
+{
+    const SDL_JoystickType type = SDL_GetJoystickTypeForID(id);
+    return type != SDL_JOYSTICK_TYPE_WHEEL && type != SDL_JOYSTICK_TYPE_THROTTLE &&
+        type != SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+}
+
+static void load_mapping_file(void)
+{
+    char path[sizeof mapping_file];
+    lock_host();
+    const bool load = mapping_file_dirty && mapping_file[0] != '\0';
+    if (load) {
+        memcpy(path, mapping_file, sizeof path);
+        mapping_file_dirty = false;
+    }
+    unlock_host();
+    if (!load) return;
+    if (SDL_GetPathInfo(path, NULL)) {
+        const int added = SDL_AddGamepadMappingsFromFile(path);
+        if (added < 0) fprintf(stderr, "recomp input: cannot read %s: %s\n", path, SDL_GetError());
+        else fprintf(stderr, "recomp input: %d controller mappings from %s\n", added, path);
+    }
+}
+
+/* Opens a device on the empty port a pad of its model last left, else the lowest. */
+static void open_device(SDL_JoystickID id, bool gamepad)
+{
+    uint32_t to = RECOMP_INPUT_PORT_COUNT;
+    lock_host();
+    for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
+        if (slots[port].joystick == NULL) {
+            if (to == RECOMP_INPUT_PORT_COUNT) to = port;
+        } else if (slots[port].joystick_id == id) {
+            unlock_host();
+            return;
+        }
+    }
+    unlock_host();
+    if (to == RECOMP_INPUT_PORT_COUNT) return;
+    PadSlot slot = {0};
+    if (gamepad) {
+        slot.pad = SDL_OpenGamepad(id);
+        slot.joystick = slot.pad != NULL ? SDL_GetGamepadJoystick(slot.pad) : NULL;
+        slot.type = slot.pad != NULL ? SDL_GetGamepadType(slot.pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    } else {
+        slot.joystick = SDL_OpenJoystick(id);
+        slot.type = SDL_GAMEPAD_TYPE_UNKNOWN;
+    }
+    if (slot.joystick == NULL) return;
+    slot.joystick_id = id;
+    pad_identity(slot.joystick, slot.id);
+    const char *raw_name = gamepad ? SDL_GetGamepadName(slot.pad) : SDL_GetJoystickName(slot.joystick);
+    recomp_controller_name(raw_name, slot.shown_name);
+    lock_host();
+    for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
+        if (slots[port].joystick == NULL && strcmp(lost_ids[port], slot.id) == 0) {
+            to = port;
+            break;
+        }
+    }
+    if (slots[to].joystick != NULL) {
+        to = RECOMP_INPUT_PORT_COUNT;
+        for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
+            if (slots[port].joystick == NULL) {
+                to = port;
+                break;
+            }
+        }
+    }
+    if (to == RECOMP_INPUT_PORT_COUNT) {
+        unlock_host();
+        if (slot.pad != NULL) SDL_CloseGamepad(slot.pad);
+        else SDL_CloseJoystick(slot.joystick);
+        return;
+    }
+    lost_ids[to][0] = '\0';
+    slots[to] = slot;
+    unlock_host();
+    fprintf(stderr, "recomp input: %s '%s' (%s) on port=%u\n",
+        gamepad ? "gamepad" : "joystick", raw_name != NULL ? raw_name : "", slot.id, (unsigned)to);
+}
+
 /* SDL starts lazily on the guest thread that polls it. There is no SDL event
-   loop; SDL_UpdateGamepads pumps it. A new gamepad takes the lowest free port
-   and keeps it until it disconnects. */
+   loop; SDL_UpdateGamepads pumps it. A device keeps its port until it
+   disconnects or the player moves it (recomp_input_host_step_port). */
 static void update_pads(void)
 {
     static bool initialized;
@@ -363,47 +580,107 @@ static void update_pads(void)
         SDL_SetJoystickEventsEnabled(false);
         SDL_SetGamepadEventsEnabled(false);
     }
+    load_mapping_file();
     SDL_UpdateGamepads();
     for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
-        if (pads[port] != NULL && !SDL_GamepadConnected(pads[port])) {
-            SDL_CloseGamepad(pads[port]);
-            pads[port] = NULL;
+        lock_host();
+        SDL_Joystick *js = slots[port].joystick;
+        unlock_host();
+        if (js != NULL && !SDL_JoystickConnected(js)) {
             lock_host();
-            pad_connected[port] = false;
-            pad_types[port] = SDL_GAMEPAD_TYPE_UNKNOWN;
-            pad_names[port][0] = 0;
+            PadSlot closed;
+            memset(&closed, 0, sizeof closed);
+            if (slots[port].joystick == js) {
+                closed = slots[port];
+                strcpy(lost_ids[port], closed.id);
+                memset(&slots[port], 0, sizeof slots[port]);
+                if (port != keyboard_port) {
+                    memset(&socd_states[port], 0, sizeof socd_states[port]);
+                }
+                port_keyboard_used[port] = false;
+                port_settling[port] = false;
+            }
             unlock_host();
+            if (closed.pad != NULL) SDL_CloseGamepad(closed.pad);
+            else if (closed.joystick != NULL) SDL_CloseJoystick(closed.joystick);
         }
     }
     int count = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&count);
-    for (int i = 0; ids != NULL && i < count; ++i) {
-        uint32_t free_port = RECOMP_INPUT_PORT_COUNT;
-        bool open = false;
-        for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
-            if (pads[port] == NULL) {
-                if (free_port == RECOMP_INPUT_PORT_COUNT) free_port = port;
-            } else if (SDL_GetGamepadID(pads[port]) == ids[i]) {
-                open = true;
-            }
-        }
-        if (!open && free_port < RECOMP_INPUT_PORT_COUNT) {
-            pads[free_port] = SDL_OpenGamepad(ids[i]);
-            if (pads[free_port] != NULL) {
-                const SDL_GamepadType type = SDL_GetGamepadType(pads[free_port]);
-                char shown[RECOMP_CONTROLLER_NAME_MAX + 1];
-                recomp_controller_name(SDL_GetGamepadName(pads[free_port]), shown);
-                lock_host();
-                pad_connected[free_port] = true;
-                pad_types[free_port] = type;
-                memcpy(pad_names[free_port], shown, sizeof shown);
-                unlock_host();
-                fprintf(stderr, "recomp input: gamepad '%s' on port=%u\n",
-                    SDL_GetGamepadName(pads[free_port]), (unsigned)free_port);
-            }
-        }
-    }
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    /* Gamepads first, so an unmapped device never takes a port from one found with it. */
+    for (int i = 0; ids != NULL && i < count; ++i)
+        if (SDL_IsGamepad(ids[i])) open_device(ids[i], true);
+    for (int i = 0; ids != NULL && i < count; ++i)
+        if (!SDL_IsGamepad(ids[i]) && usable_joystick(ids[i])) open_device(ids[i], false);
     SDL_free(ids);
+}
+
+/* What a player can put on a port besides another port's pad. */
+enum { DEVICE_KEYBOARD = RECOMP_INPUT_PORT_COUNT, DEVICE_NONE, DEVICE_COUNT };
+
+/* Puts a device (the port of a pad, or one of the above) on a port, and what
+   the port had where the device was. The keyboard can share a port with a pad;
+   it moves only when it is what the port shows. False when no port is free
+   for what has to move. With host_lock held. */
+static bool give_port_locked(uint32_t port, uint32_t device)
+{
+    const uint32_t old_keyboard = keyboard_port;
+    uint32_t keyboard = old_keyboard, other = 0u;
+    while (other < RECOMP_INPUT_PORT_COUNT &&
+           (other == port || other == old_keyboard || slots[other].joystick != NULL)) ++other;
+    if (device == DEVICE_KEYBOARD) {
+        if (slots[port].joystick == NULL) other = port;
+        else if (slots[old_keyboard].joystick == NULL) other = old_keyboard;
+        keyboard = port;
+    } else {
+        if (device != DEVICE_NONE) other = device;
+        if (old_keyboard == port && (device == DEVICE_NONE || slots[port].joystick == NULL)) keyboard = other;
+    }
+    if (other == RECOMP_INPUT_PORT_COUNT) return false;
+    const PadSlot moved = slots[port];
+    slots[port] = slots[other];
+    slots[other] = moved;
+    if (keyboard_port != keyboard) memset(port_keyboard_used, 0, sizeof port_keyboard_used);
+    keyboard_port = keyboard;
+    keyboard_port_explicit = true;
+    /* The press that moved a device must not press again on its new port.
+       Settle only the ports touched by this swap so untouched pads stay responsive. */
+    port_settling[port] = true;
+    port_settling[other] = true;
+    memset(&socd_states[port], 0, sizeof socd_states[port]);
+    memset(&socd_states[other], 0, sizeof socd_states[other]);
+    if (old_keyboard != keyboard && old_keyboard < RECOMP_INPUT_PORT_COUNT) {
+        port_settling[old_keyboard] = true;
+        memset(&socd_states[old_keyboard], 0, sizeof socd_states[old_keyboard]);
+    }
+    return true;
+}
+
+uint32_t recomp_input_host_step_port(uint32_t port, bool forward)
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT) return recomp_input_host_keyboard_port();
+    lock_host();
+    /* Pads in the order they connected, which no move changes, so stepping reaches each. */
+    uint32_t order[DEVICE_COUNT];
+    unsigned count = 0u, at = 0u;
+    for (uint32_t p = 0u; p < RECOMP_INPUT_PORT_COUNT; ++p) {
+        if (slots[p].joystick == NULL) continue;
+        unsigned i = count++;
+        for (; i > 0u && slots[order[i - 1u]].joystick_id > slots[p].joystick_id; --i)
+            order[i] = order[i - 1u];
+        order[i] = p;
+    }
+    order[count++] = DEVICE_KEYBOARD;
+    order[count++] = DEVICE_NONE;
+    const uint32_t now = slots[port].joystick != NULL ? port
+        : keyboard_port == port ? DEVICE_KEYBOARD : DEVICE_NONE;
+    while (order[at] != now) ++at;
+    do {
+        at = (at + (forward ? 1u : count - 1u)) % count;
+    } while (order[at] != now && !give_port_locked(port, order[at]));
+    const uint32_t kb = keyboard_port;
+    unlock_host();
+    return kb;
 }
 
 void recomp_input_host_set_vibration(
@@ -414,12 +691,14 @@ void recomp_input_host_set_vibration(
     static uint32_t traced[RECOMP_INPUT_PORT_COUNT];
     uint32_t motors = (uint32_t)left_motor << 16 | right_motor;
 
-    if (port >= RECOMP_INPUT_PORT_COUNT || pads[port] == NULL) {
-        return;
-    }
-    /* SDL sends only changed values and keeps a held value alive. */
-    bool sent = SDL_RumbleGamepad(pads[port], left_motor, right_motor, RUMBLE_DURATION_MS);
-    if (trace_enabled() && traced[port] != motors) {
+    if (port >= RECOMP_INPUT_PORT_COUNT) return;
+    lock_host();
+    SDL_Joystick *js = slots[port].joystick;
+    /* SDL sends only changed values and keeps a held value alive. Holding
+       host_lock orders this against closing the device. */
+    bool sent = js != NULL && SDL_RumbleJoystick(js, left_motor, right_motor, RUMBLE_DURATION_MS);
+    unlock_host();
+    if (js != NULL && trace_enabled() && traced[port] != motors) {
         traced[port] = motors;
         fprintf(stderr, "recomp input: vibration port=%u left=%u right=%u sent=%u\n",
             (unsigned)port, (unsigned)left_motor, (unsigned)right_motor, (unsigned)sent);
@@ -428,13 +707,16 @@ void recomp_input_host_set_vibration(
 
 void recomp_input_host_stop_vibration(void)
 {
+    lock_host();
     for (uint32_t port = 0u; port < RECOMP_INPUT_PORT_COUNT; ++port) {
-        recomp_input_host_set_vibration(port, 0u, 0u);
+        if (slots[port].joystick != NULL)
+            (void)SDL_RumbleJoystick(slots[port].joystick, 0u, 0u, 0u);
     }
+    unlock_host();
 }
 
 static void trace_sample(
-    const RecompInputGamepad *pad, SDL_Gamepad *host, bool is_focused)
+    const RecompInputGamepad *pad, SDL_Joystick *host, bool is_focused)
 {
     static bool seen;
     static unsigned lines;
@@ -442,10 +724,10 @@ static void trace_sample(
     static SDL_JoystickID previous_id;
     static bool previous_focused;
     if (!trace_enabled() || lines >= 4096u) return;
-    SDL_JoystickID id = host != NULL ? SDL_GetGamepadID(host) : 0;
+    SDL_JoystickID id = host != NULL ? SDL_GetJoystickID(host) : 0;
     if (seen && memcmp(&previous, pad, sizeof previous) == 0 &&
         previous_id == id && previous_focused == is_focused) return;
-    const char *host_name = host != NULL ? SDL_GetGamepadName(host) : NULL;
+    const char *host_name = host != NULL ? SDL_GetJoystickName(host) : NULL;
     fprintf(stderr,
         "[DEBUG-r501-input] tick_ms=%llu pad='%s' focused=%u"
         " digital=%04x analog=%02x,%02x,%02x,%02x,%02x,%02x,%02x,%02x"
@@ -478,50 +760,83 @@ static uint8_t pressed_pressure(void)
     return (uint8_t)pressure;
 }
 
-static uint8_t source_value(SDL_Gamepad *gamepad, int source, bool is_trigger)
+/* An unmapped joystick's hat is the D-pad. Without a hat its stick is, as on
+   arcade encoders that report the lever as two axes. */
+static bool joystick_pressed(SDL_Joystick *joystick, int source)
+{
+    const bool lever = SDL_GetNumJoystickHats(joystick) <= 0;
+    const Uint8 hat = lever ? SDL_HAT_CENTERED : SDL_GetJoystickHat(joystick, 0);
+    const int x = lever ? SDL_GetJoystickAxis(joystick, 0) : 0, y = lever ? SDL_GetJoystickAxis(joystick, 1) : 0;
+    switch (source) {
+    case RECOMP_INPUT_PAD_SOURCE_UP: return (hat & SDL_HAT_UP) != 0 || y < -16000;
+    case RECOMP_INPUT_PAD_SOURCE_DOWN: return (hat & SDL_HAT_DOWN) != 0 || y > 16000;
+    case RECOMP_INPUT_PAD_SOURCE_LEFT: return (hat & SDL_HAT_LEFT) != 0 || x < -16000;
+    case RECOMP_INPUT_PAD_SOURCE_RIGHT: return (hat & SDL_HAT_RIGHT) != 0 || x > 16000;
+    default: break;
+    }
+    for (int i = 0; i < (int)sizeof joystick_buttons; ++i)
+        if (joystick_buttons[i] == source) return SDL_GetJoystickButton(joystick, i);
+    return false;
+}
+
+static uint8_t source_value(const PadSlot *slot, int source, bool is_trigger)
 {
     if (source < 0 || source >= RECOMP_INPUT_PAD_SOURCE_COUNT) return 0u;
+    if (slot->pad == NULL) {
+        if (!joystick_pressed(slot->joystick, source)) return 0u;
+        return is_trigger ? 0xffu : pressed_pressure();
+    }
     if (pad_sources[source].axis >= 0) {
-        const uint8_t raw = (uint8_t)(SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)pad_sources[source].axis) >> 7);
+        const uint8_t raw = (uint8_t)(SDL_GetGamepadAxis(slot->pad, (SDL_GamepadAxis)pad_sources[source].axis) >> 7);
         if (is_trigger) return raw;
         return raw > RECOMP_INPUT_TRIGGER_DOWN ? pressed_pressure() : 0u;
     }
-    if (!SDL_GetGamepadButton(gamepad, (SDL_GamepadButton)pad_sources[source].button)) return 0u;
+    if (!SDL_GetGamepadButton(slot->pad, (SDL_GamepadButton)pad_sources[source].button)) return 0u;
     return is_trigger ? 0xffu : pressed_pressure();
 }
 
 /* SDL Y axes point down; XInput Y axes point up. */
-static int16_t up_axis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis)
+static int16_t up_axis(int16_t down)
 {
-    int16_t down = SDL_GetGamepadAxis(gamepad, axis);
     return down == INT16_MIN ? INT16_MAX : (int16_t)-down;
 }
 
-static void read_pad(SDL_Gamepad *host, RecompInputGamepad *gamepad)
+static void read_pad(const PadSlot *slot, RecompInputGamepad *gamepad)
 {
     RecompInputBindingEntry bound[RECOMP_INPUT_BIND_COUNT];
-    recomp_input_bindings_snapshot(true, bound);
-    if (SDL_GetGamepadButton(host, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) gamepad->buttons |= XBOX_RIGHT_THUMB;
+    recomp_input_bindings_snapshot_pad(slot->id, bound);
+    if (source_value(slot, RECOMP_INPUT_PAD_SOURCE_RS, true) > RECOMP_INPUT_TRIGGER_DOWN)
+        gamepad->buttons |= XBOX_RIGHT_THUMB;
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
         const int src = bound[i].source;
         if (src < 0 || src >= RECOMP_INPUT_PAD_SOURCE_COUNT) continue;
         if (bound[i].button != 0u) {
-            const bool down = pad_sources[src].axis >= 0
-                ? (uint8_t)(SDL_GetGamepadAxis(host, (SDL_GamepadAxis)pad_sources[src].axis) >> 7) > RECOMP_INPUT_TRIGGER_DOWN
-                : SDL_GetGamepadButton(host, (SDL_GamepadButton)pad_sources[src].button);
+            const bool down = source_value(slot, src, true) > RECOMP_INPUT_TRIGGER_DOWN;
             if (down) gamepad->buttons |= bound[i].button;
         } else {
             const bool is_trigger = bound[i].analog == RECOMP_INPUT_ANALOG_LTRIG ||
                 bound[i].analog == RECOMP_INPUT_ANALOG_RTRIG;
-            const uint8_t value = source_value(host, src, is_trigger);
+            const uint8_t value = source_value(slot, src, is_trigger);
             if (value > gamepad->analog_buttons[bound[i].analog])
                 gamepad->analog_buttons[bound[i].analog] = value;
         }
     }
-    gamepad->thumb_lx = SDL_GetGamepadAxis(host, SDL_GAMEPAD_AXIS_LEFTX);
-    gamepad->thumb_ly = up_axis(host, SDL_GAMEPAD_AXIS_LEFTY);
-    gamepad->thumb_rx = SDL_GetGamepadAxis(host, SDL_GAMEPAD_AXIS_RIGHTX);
-    gamepad->thumb_ry = up_axis(host, SDL_GAMEPAD_AXIS_RIGHTY);
+    if (slot->pad != NULL) {
+        gamepad->thumb_lx = SDL_GetGamepadAxis(slot->pad, SDL_GAMEPAD_AXIS_LEFTX);
+        gamepad->thumb_ly = up_axis(SDL_GetGamepadAxis(slot->pad, SDL_GAMEPAD_AXIS_LEFTY));
+        gamepad->thumb_rx = SDL_GetGamepadAxis(slot->pad, SDL_GAMEPAD_AXIS_RIGHTX);
+        gamepad->thumb_ry = up_axis(SDL_GetGamepadAxis(slot->pad, SDL_GAMEPAD_AXIS_RIGHTY));
+    } else {
+        /* Later axes may be triggers resting at an end, so only the first stick is
+           read; a gamecontrollerdb.txt line maps the rest. */
+        gamepad->thumb_lx = SDL_GetJoystickAxis(slot->joystick, 0);
+        gamepad->thumb_ly = up_axis(SDL_GetJoystickAxis(slot->joystick, 1));
+    }
+    lock_host();
+    const unsigned deadzone = stick_deadzone;
+    unlock_host();
+    recomp_input_host_apply_deadzone(deadzone, &gamepad->thumb_lx, &gamepad->thumb_ly);
+    recomp_input_host_apply_deadzone(deadzone, &gamepad->thumb_rx, &gamepad->thumb_ry);
 }
 
 static RecompInputComboHook combo_hook;
@@ -539,6 +854,17 @@ void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook)
 }
 
 static bool sample(uint32_t port, RecompInputGamepad *gamepad, uint16_t *stick_clicks);
+
+static bool pad_has_input(const RecompInputGamepad *gamepad, int stick)
+{
+    if (gamepad->buttons != 0u) return true;
+    for (unsigned i = 0u; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i)
+        if (recomp_input_analog_down(gamepad, i)) return true;
+    return gamepad->thumb_lx > stick || gamepad->thumb_lx < -stick ||
+        gamepad->thumb_ly > stick || gamepad->thumb_ly < -stick ||
+        gamepad->thumb_rx > stick || gamepad->thumb_rx < -stick ||
+        gamepad->thumb_ry > stick || gamepad->thumb_ry < -stick;
+}
 
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad)
 {
@@ -566,17 +892,6 @@ static void withhold_for_combo(uint32_t port, RecompInputGamepad *gamepad)
     gamepad->analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
     gamepad->buttons &= (uint16_t)~(XBOX_DPAD_UP | XBOX_DPAD_DOWN | XBOX_DPAD_LEFT | XBOX_DPAD_RIGHT | XBOX_START);
     gamepad->thumb_lx = gamepad->thumb_ly = gamepad->thumb_rx = gamepad->thumb_ry = 0;
-}
-
-static bool pad_has_input(const RecompInputGamepad *gamepad)
-{
-    if (gamepad->buttons != 0u) return true;
-    for (unsigned i = 0u; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i)
-        if (recomp_input_analog_down(gamepad, i)) return true;
-    return gamepad->thumb_lx > 16000 || gamepad->thumb_lx < -16000 ||
-        gamepad->thumb_ly > 16000 || gamepad->thumb_ly < -16000 ||
-        gamepad->thumb_rx > 16000 || gamepad->thumb_rx < -16000 ||
-        gamepad->thumb_ry > 16000 || gamepad->thumb_ry < -16000;
 }
 
 /* Samples the keyboard bindings into keyboard_buttons and typing_buttons;
@@ -611,7 +926,7 @@ static bool sample_keyboard(void)
             else into[j]->analog_buttons[bound[i].analog] = pressed_pressure();
         }
     }
-    if (pad_has_input(&keyboard_buttons)) {
+    if (pad_has_input(&keyboard_buttons, 16000)) {
         lock_host();
         last_input_keyboard = true;
         unlock_host();
@@ -626,10 +941,14 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad, uint16_t *stick_c
     }
     memset(gamepad, 0, sizeof *gamepad);
     update_pads();
-    SDL_Gamepad *host = pads[port];
-    if (host != NULL) {
-        read_pad(host, gamepad);
-        if (pad_has_input(gamepad)) {
+    lock_host();
+    const PadSlot slot = slots[port];
+    unlock_host();
+    bool pad_active = false;
+    if (slot.joystick != NULL) {
+        read_pad(&slot, gamepad);
+        pad_active = pad_has_input(gamepad, 16000);
+        if (pad_active) {
             lock_host();
             last_input_keyboard = false;
             unlock_host();
@@ -641,27 +960,67 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad, uint16_t *stick_c
        and no order of ports can serve a stale one. */
     if (port == 0u || port == kb_port) sample_keyboard();
     if (port != kb_port) {
-        if (host == NULL) {
-            if (port == 0u) trace_sample(gamepad, host, keyboard_last_focused);
+        if (pad_active) {
+            lock_host();
+            port_keyboard_used[port] = false;
+            unlock_host();
+        }
+        if (slot.joystick == NULL) {
+            lock_host();
+            port_settling[port] = false;
+            unlock_host();
+            if (port == 0u) trace_sample(gamepad, slot.joystick, keyboard_last_focused);
             /* Port 0 stays connected, neutral, with the keyboard on another
                port: a netplay session keeps sending a pad for it. */
             return port == 0u;
         }
-        *stick_clicks = gamepad->buttons & (XBOX_LEFT_THUMB | XBOX_RIGHT_THUMB);
-        if (combo_hook != NULL) withhold_for_combo(port, gamepad);
-        if (port == 0u) trace_sample(gamepad, host, keyboard_last_focused);
-        return true;
+    } else {
+        /* Keys first, so the keyboard's Tab (L3) and menu buttons reach the combo hook. */
+        if (keyboard_last_focused) {
+            gamepad->buttons |= keyboard_buttons.buttons;
+            for (unsigned i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i) /* the harder press of pad and key */
+                if (keyboard_buttons.analog_buttons[i] > gamepad->analog_buttons[i])
+                    gamepad->analog_buttons[i] = keyboard_buttons.analog_buttons[i];
+        }
+        const bool kb_active = keyboard_last_focused && pad_has_input(&keyboard_buttons, 16000);
+        if (pad_active || kb_active) {
+            lock_host();
+            port_keyboard_used[port] = !pad_active && kb_active;
+            unlock_host();
+        }
     }
-    /* Keys first, so the keyboard's Tab (L3) and menu buttons reach the combo hook. */
-    if (keyboard_last_focused) {
-        gamepad->buttons |= keyboard_buttons.buttons;
-        for (unsigned i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i) /* the harder press of pad and key */
-            if (keyboard_buttons.analog_buttons[i] > gamepad->analog_buttons[i])
-                gamepad->analog_buttons[i] = keyboard_buttons.analog_buttons[i];
+    lock_host();
+    if (port_settling[port]) {
+        port_settling[port] = pad_has_input(gamepad, 16000);
+        memset(gamepad, 0, sizeof *gamepad);
     }
+    /* Clean after merging keyboard and D-pad, before delivering to guest or rollback. */
+    const unsigned mode = socd_mode;
+    gamepad->buttons = recomp_input_bindings_socd(&socd_states[port], mode, gamepad->buttons);
+    unlock_host();
     *stick_clicks = gamepad->buttons & (XBOX_LEFT_THUMB | XBOX_RIGHT_THUMB);
     if (combo_hook != NULL) withhold_for_combo(port, gamepad);
-    if (port == 0u) trace_sample(gamepad, host, keyboard_last_focused);
+    if (port == 0u) trace_sample(gamepad, slot.joystick, keyboard_last_focused);
+    return true;
+}
+
+bool recomp_input_host_sample_keyboard(uint32_t port, RecompInputGamepad *gamepad)
+{
+    if (gamepad == NULL || port >= RECOMP_INPUT_PORT_COUNT) return false;
+    memset(gamepad, 0, sizeof *gamepad);
+    sample_keyboard();
+    if (keyboard_last_focused) {
+        *gamepad = keyboard_buttons;
+    }
+    lock_host();
+    if (port_settling[port]) {
+        port_settling[port] = pad_has_input(gamepad, 16000);
+        memset(gamepad, 0, sizeof *gamepad);
+    }
+    const unsigned mode = socd_mode;
+    gamepad->buttons = recomp_input_bindings_socd(&socd_states[port], mode, gamepad->buttons);
+    unlock_host();
+    if (combo_hook != NULL) withhold_for_combo(port, gamepad);
     return true;
 }
 

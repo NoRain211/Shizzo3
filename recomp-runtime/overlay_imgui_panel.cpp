@@ -401,38 +401,59 @@ void recomp_overlay_imgui_style(float target_height)
     style.ScaleAllSizes(panel_scale);
 }
 
+/* A brief host-only toast pill at the picture's right edge, below the life bars. */
+void drawToast(ImDrawList *dl, const RecompOverlayToast &toast, float width, float height, float s)
+{
+    if (!toast.visible || toast.text[0] == '\0' || dl == nullptr) return;
+    const auto faded = [&](ImU32 col) {
+        const auto alpha = static_cast<ImU32>(static_cast<float>(col >> IM_COL32_A_SHIFT) * toast.alpha);
+        return (col & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
+    };
+    const float pad_x = 10.0f * s, pad_y = 5.0f * s;
+    const ImVec2 ts = ImGui::CalcTextSize(toast.text);
+    const float pill_w = ts.x + pad_x * 2.0f;
+    const float pill_h = ts.y + pad_y * 2.0f;
+    const ImVec2 p0(std::floor(width - 16.0f * s - pill_w), std::floor(height * 0.22f));
+    const ImVec2 p1(p0.x + pill_w, p0.y + pill_h);
+    const float rounding = 7.0f * s;
+    dl->AddRectFilled(p0, p1, faded(kBgCol), rounding);
+    dl->AddRect(p0, p1, faded(kRimCol), rounding, 0, std::max(1.0f, 1.0f * s));
+    dl->AddText(ImVec2(p0.x + pad_x, p0.y + pad_y), faded(kBrightCol), toast.text);
+}
+
 /* A small box under the life bars, centred: the title, then one line per
    entry (one per player for the suit switch). */
 void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, float height)
 {
+    const float s = ImGui::GetFontSize() / kFontPixels;
     if (text.camera.active) {
         /* The free camera's telemetry bar and controls dock, not the text box. */
-        const float s = ImGui::GetFontSize() / kFontPixels;
         drawCameraTelemetryBar(text.camera, width, height, s);
         drawCameraControlsDock(text.camera, width, height, s);
-        return;
+    } else if (text.title[0] != '\0' || text.count != 0u) {
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.17f), 0, ImVec2(0.5f, 0.0f));
+        /* Fixed width, wide enough for the longest suit line, so the box does
+           not change size while scrolling. */
+        const float fixed = ImGui::CalcTextSize("P1  307 / 307  Carnation (skirt)  ").x +
+            ImGui::GetStyle().WindowPadding.x * 2.0f;
+        ImGui::SetNextWindowSizeConstraints(ImVec2(fixed, 0.0f), ImVec2(fixed, height));
+        ImGui::Begin("recomp-overlay-panel", nullptr, flags);
+        if (text.title[0] != '\0') ImGui::TextColored(ImVec4(1.0f, 0.86f, 0.35f, 1.0f), "%s", text.title);
+        for (unsigned i = 0u; i < text.count; ++i) ImGui::TextUnformatted(text.line[i]);
+        ImGui::End();
+        /* The hint: the controls, along the bottom. */
+        if (text.hint[0] != '\0') {
+            ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.97f), 0, ImVec2(0.5f, 1.0f));
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(width * 0.96f, height));
+            ImGui::Begin("recomp-overlay-hint", nullptr, flags);
+            ImGui::PushTextWrapPos(width * 0.94f);
+            ImGui::TextUnformatted(text.hint);
+            ImGui::PopTextWrapPos();
+            ImGui::End();
+        }
     }
-    if (text.title[0] == '\0' && text.count == 0u) return;
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.17f), 0, ImVec2(0.5f, 0.0f));
-    /* Fixed width, wide enough for the longest suit line, so the box does
-       not change size while scrolling. */
-    const float fixed = ImGui::CalcTextSize("P1  307 / 307  Carnation (skirt)  ").x +
-        ImGui::GetStyle().WindowPadding.x * 2.0f;
-    ImGui::SetNextWindowSizeConstraints(ImVec2(fixed, 0.0f), ImVec2(fixed, height));
-    ImGui::Begin("recomp-overlay-panel", nullptr, flags);
-    if (text.title[0] != '\0') ImGui::TextColored(ImVec4(1.0f, 0.86f, 0.35f, 1.0f), "%s", text.title);
-    for (unsigned i = 0u; i < text.count; ++i) ImGui::TextUnformatted(text.line[i]);
-    ImGui::End();
-    /* The hint: the controls, along the bottom. */
-    if (text.hint[0] == '\0') return;
-    ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.97f), 0, ImVec2(0.5f, 1.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(width * 0.96f, height));
-    ImGui::Begin("recomp-overlay-hint", nullptr, flags);
-    ImGui::PushTextWrapPos(width * 0.94f);
-    ImGui::TextUnformatted(text.hint);
-    ImGui::PopTextWrapPos();
-    ImGui::End();
+    drawToast(ImGui::GetForegroundDrawList(), text.toast, width, height, s);
 }

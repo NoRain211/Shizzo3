@@ -600,6 +600,19 @@ int main(int argc, char **argv)
 #ifdef RECOMP_FULL_PROGRAM
     // The settings the launchers do not pass on, before anything reads their variables.
     recomp_pc_settings_export("private/launcher.json");
+    recomp_input_host_set_mapping_file("private/gamecontrollerdb.txt");
+    if (const char *socd = std::getenv("RECOMP_SOCD"); socd != nullptr) {
+        if (std::strcmp(socd, "up") == 0) recomp_input_host_set_socd(RECOMP_INPUT_SOCD_UP);
+        else if (std::strcmp(socd, "last") == 0) recomp_input_host_set_socd(RECOMP_INPUT_SOCD_LAST);
+        else if (std::strcmp(socd, "off") == 0) recomp_input_host_set_socd(RECOMP_INPUT_SOCD_OFF);
+        else recomp_input_host_set_socd(RECOMP_INPUT_SOCD_NEUTRAL);
+    }
+    if (const char *dz = std::getenv("RECOMP_STICK_DEADZONE"); dz != nullptr && *dz != '\0') {
+        char *end = nullptr;
+        const unsigned long percent = std::strtoul(dz, &end, 10);
+        if (end != dz && *end == '\0' && percent < 100ul)
+            recomp_input_host_set_stick_deadzone(static_cast<unsigned>(percent));
+    }
 #endif
 #ifdef _WIN32
     /* Every guest thread is a fiber on this one. At Normal priority, busy
