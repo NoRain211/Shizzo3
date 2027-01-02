@@ -237,7 +237,9 @@ void recomp_afs_slots_set_entry_start_cb(RecompAfsSlotsEntryStart cb)
     unlock();
 }
 
-/* Reads a span's bytes; zeros past its end or where its file came up short. */
+/* Reads a span's bytes; zeros past its end or where its file came up short.
+   Bouncing through a host buffer ensures writes to guest RAM happen in user
+   space so POSIX mprotect write-tracking can fault pages writable. */
 static bool read_span(const Span *span, uint64_t at, uint8_t *out, uint32_t want)
 {
     uint32_t got = 0u;
@@ -246,8 +248,19 @@ static bool read_span(const Span *span, uint64_t at, uint8_t *out, uint32_t want
         const uint32_t part = left < want ? (uint32_t)left : want;
         FILE *file = sources[span->source].file;
         if (seek64(file, span->offset + at) != 0) return false;
-        got = (uint32_t)fread(out, 1u, part, file);
-        if (got < part && ferror(file)) { clearerr(file); return false; }
+        uint8_t bounce[16384];
+        while (got < part) {
+            const uint32_t chunk = part - got > sizeof bounce ? (uint32_t)sizeof bounce : part - got;
+            const uint32_t n = (uint32_t)fread(bounce, 1u, chunk, file);
+            if (n > 0u) {
+                memcpy(out + got, bounce, n);
+                got += n;
+            }
+            if (n < chunk) {
+                if (ferror(file)) { clearerr(file); return false; }
+                break;
+            }
+        }
     }
     memset(out + got, 0, want - got);
     return true;
