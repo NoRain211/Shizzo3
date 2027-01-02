@@ -183,8 +183,11 @@ def suit_pack():
 def swimsuit_env():
     """Variables for the swimsuit switch: every DOA3 woman can wear her DOAXBV
     swimsuits, built from the player's own DOAXBV disc (see README)."""
-    disc, pack = doaxbv_disc(), suit_pack()
-    if disc is None or pack is None:
+    disc = doaxbv_disc()
+    if disc is None:
+        return {}
+    pack = suit_pack()
+    if pack is None:
         return {}
     env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
     try:

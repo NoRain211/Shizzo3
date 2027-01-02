@@ -236,6 +236,7 @@ static class Game
         string cached = null;
         try { if (File.Exists(stampFile)) cached = File.ReadAllText(stampFile).Trim(); }
         catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         if (!File.Exists(pack) || cached != fingerprint)
         {
             using (var input = new GZipStream(File.OpenRead(packed), CompressionMode.Decompress))
