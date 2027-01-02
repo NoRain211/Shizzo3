@@ -106,6 +106,25 @@ void testPacerPolicy()
     check("imminent inline deadline sheds to 1 immediate subframe",
         inline_imminent.subframes() == 1u && inline_imminent.paceDeadlineNs(0u) == t0 * 1000);
 
+    // Preparation that uses up the deadline sheds the same way.
+    D3dVrrPacer inline_late_prep;
+    inline_late_prep.reset(4u);
+    inline_late_prep.beginTick(Mode::ADAPTIVE, t0, t0 + 10000, false, t0 + 8000);
+    check("late preparation sheds to 1 subframe", inline_late_prep.subframes() == 1u);
+
+    // A final pass that ends a little past the inline deadline spends reserve, not the tier.
+    D3dVrrPacer inline_reserve;
+    inline_reserve.reset(2u);
+    for (int tick = 0; tick < 3; ++tick) {
+        const int64_t start = t0 + tick * 16667;
+        inline_reserve.beginTick(Mode::ADAPTIVE, start, start, false, start + 12967);
+        const int64_t slot = inline_reserve.paceDeadlineNs(0u) / 1000;
+        inline_reserve.endPass(0u, start, slot, 3000);
+        inline_reserve.endPass(1u, slot, slot + 10000, 0);
+        inline_reserve.endTick(slot + 10000);
+    }
+    check("late inline passes inside the reserve keep the tier", inline_reserve.tier() == 2u);
+
     // Blocking 240 Hz VSYNC counts refresh wait in pass duration; on-time 4.167 ms
     // passes must stay at 4 subframes, while 2-refresh (8.333 ms) misses must shed.
     D3dVrrPacer vsync240;

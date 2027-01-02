@@ -378,9 +378,10 @@ void recomp_interp_mul4(const float left[16], const float right[16], float out[1
     std::memcpy(out, tmp, sizeof tmp);
 }
 
-bool recomp_interp_invert4(const float m[16], float out[16])
+bool recomp_interp_invert4(const float in[16], float out[16])
 {
-    double inv[16];
+    double m[16], inv[16];
+    for (int i = 0; i < 16; ++i) m[i] = in[i];
     inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] +
         m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
     inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] -

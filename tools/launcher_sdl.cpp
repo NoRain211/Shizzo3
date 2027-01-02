@@ -336,7 +336,9 @@ Settings loadSettings(const std::string &path)
     if (settings.display_mode != "windowed" && settings.display_mode != "borderless" &&
         settings.display_mode != "fullscreen") settings.display_mode = "auto";
     if (jsonValue(text, "stretch_hud", value)) settings.stretch_hud = value == "true";
-    if (jsonValue(text, "fps", value)) settings.fps = std::atoi(value.c_str());
+    if (jsonValue(text, "fps", value))
+        for (int fps : kFrameRates)
+            if (value == std::to_string(fps)) settings.fps = fps;
     if (jsonValue(text, "vrr", value)) settings.vrr = value == "true";
     if (jsonValue(text, "enhanced_water", value)) settings.enhanced_water = value != "false";
     if (jsonValue(text, "free_camera", value)) settings.free_camera = value == "true";

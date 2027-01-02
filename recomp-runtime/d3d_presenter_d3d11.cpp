@@ -4075,6 +4075,13 @@ UINT fixedRefreshInterval(UINT hz, UINT target_fps = 60u)
     return (k == 2u || k == 4u) && hz >= target_fps * k && hz <= target_fps * k + 1u ? k : 1u;
 }
 
+/* A display under 60 Hz cannot show every game frame, and waiting for each
+   would slow the game to its rate. Windows reports 59.94 Hz as 59. */
+bool slowerThanGame(float hz)
+{
+    return hz > 1.0f && hz < 59.0f;
+}
+
 float queryRefreshHz(RecompD3dPresenter *presenter)
 {
     const HMONITOR mon = MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST);
@@ -4279,7 +4286,8 @@ RecompD3dPresenterError submitPresent(
     // Keep the paced flip queue above the display ceiling, without opting
     // into a mid-scan flip. A blocking refresh wait would stall interpolation.
     const UINT interval = unpaced_present ? 0u : syncInterval(presenter);
-    const UINT sync_interval = (pace_vrr || unpaced_present) ? 0u : interval;
+    const UINT sync_interval = (pace_vrr || unpaced_present ||
+        slowerThanGame(presenter->refresh.refresh_hz)) ? 0u : interval;
     const bool allow_tearing = pace_vrr && !presenter->exclusive &&
         (chain.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u &&
         recomp_d3d_vrr_in_range(recomp_interp_current().target_fps, presenter->refresh.refresh_hz);

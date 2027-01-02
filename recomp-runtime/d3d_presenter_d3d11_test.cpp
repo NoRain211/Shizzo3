@@ -2790,6 +2790,8 @@ static bool testPacingPolicies()
     for (const auto &rate : rates) {
         if (fixedRefreshInterval(rate[0], rate[1]) != rate[2]) return false;
     }
+    if (!slowerThanGame(30.0f) || !slowerThanGame(50.0f) || slowerThanGame(0.0f) ||
+        slowerThanGame(59.0f) || slowerThanGame(60.0f) || slowerThanGame(144.0f)) return false;
     RecompD3dPresenter stats_presenter{};
     DXGI_FRAME_STATISTICS stats{};
     stats.PresentCount = 10u; stats.PresentRefreshCount = 100u;
@@ -2817,7 +2819,8 @@ static bool testPacingPolicies()
     syncInterval(&stats_presenter);
     if (stats_presenter.refresh.next_check_ns <= now) return false;
 
-    const auto worker = [] { recomp_d3d_sleep_until(0); };
+    // A past deadline returns before it makes a timer.
+    const auto worker = [] { recomp_d3d_sleep_until(recomp_d3d_steady_ns() + 2000000LL); };
     std::thread(worker).join(); // Initialize thread support before counting handles.
     DWORD before = 0u, after = 0u;
     if (!GetProcessHandleCount(GetCurrentProcess(), &before)) return false;

@@ -163,6 +163,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
         const auto error = d3d_backend_create(config, &created->backend);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
         created->interp.init();
+        created->packet.ownTextures();
         created->capturing_frame = created->interp.active();
         active = created.release();
         *presenter = reinterpret_cast<RecompD3dPresenter *>(active);
@@ -213,6 +214,7 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     return guardError([&]() -> RecompD3dPresenterError {
         const auto error = validate(presenter);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
+        active->packet.dropTextures(base, size);
         if (!active->capturing_frame) {
             return d3d_backend_release_memory(active->backend, base, size);
         }

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <new>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,8 @@ public:
           payload_(std::move(other.payload_)), spans_(std::move(other.spans_)),
           span_count_(std::exchange(other.span_count_, 0u)),
           span_generation_(std::exchange(other.span_generation_, 1u)),
+          textures_(std::move(other.textures_)), retired_(std::move(other.retired_)),
+          texture_bytes_(std::exchange(other.texture_bytes_, 0u)), own_textures_(other.own_textures_),
           sealed_(std::exchange(other.sealed_, false)) {}
     D3dCapturePacket &operator=(D3dCapturePacket &&other) noexcept
     {
@@ -32,6 +35,10 @@ public:
         spans_ = std::move(other.spans_);
         span_count_ = std::exchange(other.span_count_, 0u);
         span_generation_ = std::exchange(other.span_generation_, 1u);
+        textures_ = std::move(other.textures_);
+        retired_ = std::move(other.retired_);
+        texture_bytes_ = std::exchange(other.texture_bytes_, 0u);
+        own_textures_ = other.own_textures_;
         sealed_ = std::exchange(other.sealed_, false);
         return *this;
     }
@@ -39,6 +46,13 @@ public:
     RecompD3dPresenterError add(const RecompD3dPresenterCommand &command);
     RecompD3dPresenterError addRelease(uint32_t base, uint32_t size);
     RecompD3dPresenterError addReport();
+    /* Copies the textures add() otherwise borrows from guest RAM, for a caller
+       that replays draws after the guest may have rewritten them. A copy lasts
+       across clear() and is shared until the bytes' fingerprint changes, the
+       same test the SDL_GPU backend uses to keep its own texture. */
+    void ownTextures() { own_textures_ = true; }
+    // Freed guest memory: later draws copy it again; draws already added keep their bytes.
+    void dropTextures(uint32_t base, uint32_t size);
     void seal();
     size_t count() const;
     const Record &record(size_t index) const;
@@ -88,6 +102,12 @@ private:
     void insertSpan(uint64_t key, size_t size, size_t offset);
     void clearSpans();
 
+    struct Texture { uint32_t address; size_t size; std::vector<uint64_t> words; bool used; };
+    using Textures = std::unordered_map<uint64_t, Texture>;
+    // Past this, clear() drops the copies its frame did not draw.
+    static constexpr size_t kTextureByteLimit = 64u * 1024u * 1024u;
+    const void *ownTexture(uint32_t address, const void *bytes, size_t size);
+
     std::vector<Entry> entries_;
     std::vector<CapturedCommand> commands_;
     // Word storage keeps indices and vertex data aligned after relocation.
@@ -99,6 +119,10 @@ private:
     std::vector<Span> spans_;
     size_t span_count_ = 0u;
     uint32_t span_generation_ = 1u;
+    Textures textures_;
+    std::vector<Textures::node_type> retired_; // dropped copies this frame's draws may still name
+    size_t texture_bytes_ = 0u;                // in textures_
+    bool own_textures_ = false;
     bool sealed_ = false;
 };
 

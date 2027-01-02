@@ -270,9 +270,11 @@ static bool testDraw()
 
 /* A stage change uploads more texels in one frame than the staging buffer
    holds, so the buffer starts again before the frame's uploads run. Each
-   texture must still get its own texels. */
-static bool testTextureBurst()
+   texture must still get its own texels, also above 60 FPS, where the draws
+   wait for the present. */
+static bool testTextureBurst(uint32_t fps)
 {
+    recomp_d3d_presenter_set_fps(fps);
     RecompD3dPresenter *presenter = nullptr;
     if (!expect("create texture burst", recomp_d3d_presenter_create(&kTestConfig, &presenter))) {
         return false;
@@ -288,7 +290,7 @@ static bool testTextureBurst()
     clear.data.clear.color = 0xff000000u;
     passed &= expect("texture burst clear", recomp_d3d_presenter_submit(presenter, &clear));
     for (unsigned i = 0u; i < 5u; ++i) {
-        // The backend reads the texels during the submit, so one buffer serves every texture.
+        // The texels are read during the submit, so one buffer serves every texture.
         std::fill(texels.begin(), texels.end(), colors[i]);
         const float left = 20.0f + 32.0f * i;
         const Vertex vertices[4] = {{left, 20.0f, 0.25f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
@@ -329,6 +331,7 @@ static bool testTextureBurst()
     passed &= expect("texture burst present", recomp_d3d_presenter_submit(presenter, &present));
     unsetenv("RECOMP_D3D_FRAME_DUMP");
     passed &= expect("destroy texture burst", recomp_d3d_presenter_destroy(&presenter));
+    recomp_d3d_presenter_set_fps(0u);
 
     uint8_t header[54] = {};
     FILE *file = std::fopen(path.c_str(), "rb");
@@ -1423,7 +1426,7 @@ int main()
 #endif
     recomp_d3d_presenter_set_immediate_present(false);
 
-    if (!testCreateAndTicks() || !testDraw() || !testTextureBurst() || !testBootProgramShaders() ||
+    if (!testCreateAndTicks() || !testDraw() || !testTextureBurst(60u) || !testTextureBurst(120u) || !testBootProgramShaders() ||
         !testReflectionTexgen() || !testWater() ||
         !testWaterScene("0", false) || !testWaterScene("4", false) ||
         !testWaterScene("0", true) || !testWaterScene("4", true) || !testFog() || !testMsaa() || !testClose() ||

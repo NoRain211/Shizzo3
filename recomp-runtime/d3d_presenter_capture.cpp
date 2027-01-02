@@ -1,10 +1,12 @@
 #include "d3d_presenter_capture.h"
+#include "d3d_env.h"
 #include "runtime.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <new>
 #include <stdexcept>
 
@@ -23,8 +25,9 @@ constexpr size_t borrowed_offset = SIZE_MAX - 1u;
 
 /* The backend reads swizzled, compressed and P8 texture bytes only on a cache
    miss, keyed by address and shape, so those stay borrowed from guest RAM;
-   linear BGRA (0x12) is re-uploaded on every hit and is copied.
-   ponytail: a miss after the guest frees and refills an address within the
+   linear BGRA (0x12) is re-uploaded on every hit and is copied. ownTextures()
+   copies the borrowed ones too.
+   ponytail: without it, a miss after the guest frees and refills an address within the
    queued ticks reads the newer bytes; copy on first use per key if that shows. */
 // One pointer reused for hundreds of small draws made a pointer-only key quadratic.
 uint64_t spanKey(const void *source, size_t size)
@@ -153,6 +156,13 @@ RecompD3dPresenterError D3dCapturePacket::add(
                 const void *source = command.data.draw.*pointer_fields[i];
                 if (source != nullptr && borrowed(command.data.draw, i)) {
                     captured.offsets[i] = borrowed_offset;
+                    if (own_textures_ && sizes[i] != 0u) {
+                        const auto &draw = command.data.draw;
+                        const uint32_t address = i == 2u ? draw.texture.data
+                            : i == 4u ? draw.alpha_mask.data : draw.reflection_texture.data;
+                        captured.value.data.draw.*pointer_fields[i] =
+                            ownTexture(address, source, static_cast<size_t>(sizes[i]));
+                    }
                     continue;
                 }
                 captured.value.data.draw.*pointer_fields[i] = nullptr;
@@ -198,6 +208,43 @@ RecompD3dPresenterError D3dCapturePacket::add(
     commands_.resize(old_command_count);
     payload_.resize(old_payload_size);
     return RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
+}
+
+const void *D3dCapturePacket::ownTexture(uint32_t address, const void *bytes, size_t size)
+{
+    address = recomp_uncached_address(address);
+    const uint64_t key = (recompD3dTextureFingerprint(bytes, size) ^
+        (uint64_t(address) * 0x9e3779b97f4a7c15ull)) * 0x100000001b3ull;
+    auto found = textures_.find(key);
+    if (found != textures_.end() && (found->second.address != address || found->second.size != size)) {
+        retired_.reserve(retired_.size() + 1u);
+        texture_bytes_ -= found->second.size;
+        retired_.push_back(textures_.extract(found));
+        found = textures_.end();
+    }
+    if (found == textures_.end()) {
+        Texture copy{address, size, std::vector<uint64_t>((size + 7u) / 8u), true};
+        std::memcpy(copy.words.data(), bytes, size);
+        found = textures_.emplace(key, std::move(copy)).first;
+        texture_bytes_ += size;
+    }
+    found->second.used = true;
+    return found->second.words.data();
+}
+
+void D3dCapturePacket::dropTextures(uint32_t base, uint32_t size)
+{
+    const uint64_t first = recomp_uncached_address(base), last = first + size;
+    for (auto it = textures_.begin(); it != textures_.end();) {
+        const auto next = std::next(it);
+        const Texture &texture = it->second;
+        if (texture.address < last && first < uint64_t(texture.address) + texture.size) {
+            retired_.reserve(retired_.size() + 1u);
+            texture_bytes_ -= texture.size;
+            retired_.push_back(textures_.extract(it));
+        }
+        it = next;
+    }
 }
 
 void D3dCapturePacket::reserveSpans(size_t span_count)
@@ -296,6 +343,17 @@ void D3dCapturePacket::clear()
     commands_.clear();
     payload_.clear();
     clearSpans();
+    retired_.clear();
+    const bool trim = texture_bytes_ > kTextureByteLimit;
+    for (auto it = textures_.begin(); it != textures_.end();) {
+        if (trim && !it->second.used) {
+            texture_bytes_ -= it->second.size;
+            it = textures_.erase(it);
+        } else {
+            it->second.used = false;
+            ++it;
+        }
+    }
     sealed_ = false;
 }
 

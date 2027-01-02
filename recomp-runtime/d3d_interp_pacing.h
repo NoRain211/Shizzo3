@@ -89,7 +89,7 @@ private:
     static constexpr int64_t kHeadroomWorkUs = 12500;   // next tier's projected work that cuts a hold short
     static constexpr int32_t kHeadroomTicks = 15;       // 0.25 s of that headroom before probing
 
-    void advanceGrid(int64_t prep_start_us);
+    void advanceGrid(int64_t prep_start_us, bool imminent);
     int64_t deadlineUs(uint32_t sub) const;
     void enterHold(uint32_t ticks);
     void stepDown();

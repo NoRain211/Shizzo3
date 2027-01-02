@@ -6,7 +6,7 @@
 
 void D3dVrrPacer::reset(uint32_t max_subframes)
 {
-    max_ = (std::max)(1u, max_subframes);
+    max_ = (std::clamp)(max_subframes, 1u, kRecompInterpMaxSubframes);
     active_ = max_;
     enterHold(0u);
     for (uint32_t &ticks : backoff_) ticks = kMinHoldTicks;
@@ -52,7 +52,8 @@ void D3dVrrPacer::beginTick(Mode mode, int64_t prep_start_us, int64_t prep_end_u
     pace_n_ = target_n_;
     if (lag_tick_) --target_n_;
     shrank_ = false;
-    if (tick_deadline_us_ > 0 && tick_deadline_us_ <= prep_start_us + 2000 && target_n_ > 1u) {
+    const bool imminent = tick_deadline_us_ > 0 && tick_deadline_us_ <= prep_end_us + 2000;
+    if (imminent && target_n_ > 1u) {
         // An imminent or expired inline deadline leaves no room for intermediate passes.
         target_n_ = 1u;
         pace_n_ = 1u;
@@ -61,10 +62,10 @@ void D3dVrrPacer::beginTick(Mode mode, int64_t prep_start_us, int64_t prep_end_u
     tick_sleep_us_ = 0;
     if (perf_log_) perf_prep_us_ += prep_end_us - prep_start_us;
     if (!adaptive) return;
-    advanceGrid(prep_start_us);
+    advanceGrid(prep_start_us, imminent);
 }
 
-void D3dVrrPacer::advanceGrid(int64_t prep_start_us)
+void D3dVrrPacer::advanceGrid(int64_t prep_start_us, bool imminent)
 {
     const int64_t initial_slot_us = kTickPeriodUs / static_cast<int64_t>(pace_n_);
     if (tick_deadline_us_ > 0) {
@@ -72,8 +73,7 @@ void D3dVrrPacer::advanceGrid(int64_t prep_start_us)
            to the guest's upcoming 60 Hz vblank minus guest+submit reserve so guest CPU
            time and sub-frame presentation stay inside one 16.67 ms interval without
            skipping a vblank. If the deadline is imminent or past, present immediately. */
-        tick_grid_us_ = tick_deadline_us_ <= prep_start_us + 2000
-            ? prep_start_us : tick_deadline_us_;
+        tick_grid_us_ = imminent ? prep_start_us : tick_deadline_us_;
     } else if (lag_tick_) {
         tick_grid_us_ = prep_start_us + static_cast<int64_t>(target_n_) * initial_slot_us - kFinishHeadroomUs;
     } else {
@@ -208,6 +208,9 @@ void D3dVrrPacer::endTick(int64_t now_us)
 {
     if (mode_ != Mode::ADAPTIVE) return logPerf();
     const int64_t tick_elapsed_us = (std::max)(int64_t{0}, now_us - tick_start_us_);
+    /* An inline deadline keeps a reserve for the guest, so ending a little past
+       it after a pass that slept is no overrun: counting those dropped the tier
+       in scenes where the game kept 60 Hz. */
     const bool overran = shrank_ || (tick_sleep_us_ < 500 &&
         (tick_deadline_us_ > 0 ? now_us > tick_deadline_us_ + 1000 : tick_elapsed_us > 17300));
     if (overran) {
