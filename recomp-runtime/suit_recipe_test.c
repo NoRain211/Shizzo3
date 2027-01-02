@@ -182,36 +182,38 @@ static void check_soft_capture_residual(const char *disc_path)
        1: soft part with large placement A (t=(0,0.07,0.12)) -> A applied.
        2: rigid part with the same near-identity A -> A applied.
        3: soft part with zero translation and scale (1.1,1,1) -> A applied. */
-    const unsigned flags[4] = {0x16u, 0x16u, 0x12u, 0x16u};
-    const float mats[4][16] = {
-        {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
-        {1,0,0,0,                0,1,0,0,           0,0,1,0,           0,0.07f,0.12f,1},
-        {0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1},
-        {1.1f,0,0,0,             0,1,0,0,           0,0,1,0,           0,0,0,1},
+    const int is_soft[4] = {1, 1, 0, 1};
+    const float residual[16] = {
+        0.995f,0.006f,-0.01f,0, 0,0.995f,0.006f,0, 0,-0.01f,1.002f,0, 0,0,-0.0005f,1
     };
     const float expect_x[4] = {1.0f, 1.0f, 0.995f, 1.1f};
     const float expect_y[4] = {0.0f, 0.07f, 0.006f, 0.0f};
     const float expect_z[4] = {0.0f, 0.12f, -0.0105f, 0.0f};
     for (int k = 0; k < 4; ++k) {
+        const unsigned part_flags = is_soft[k] ? 0x16u : 0x12u;
+        float mat[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        if (k == 0 || k == 2) memcpy(mat, residual, sizeof mat);
+        else if (k == 1) { mat[13] = 0.07f; mat[14] = 0.12f; }
+        else mat[0] = 1.1f;
         Buf rec = {0};
         put(&rec, "DXR1", 4); u32(&rec, 1); u32(&rec, 4); put(&rec, "HEAD", 4); u32(&rec, 0); u32(&rec, 1);
-        u32(&rec, 32); u32(&rec, 0x112); u32(&rec, 4); u32(&rec, 2); u32(&rec, (unsigned)-1); u32(&rec, flags[k]); u32(&rec, 1);
+        u32(&rec, 32); u32(&rec, 0x112); u32(&rec, 4); u32(&rec, 2); u32(&rec, (unsigned)-1); u32(&rec, part_flags); u32(&rec, 1);
         u32(&rec, 0); identity(&rec);
         u32(&rec, 0); for (int i = 0; i < 17; ++i) f32(&rec, 0); u32(&rec, 0); u32(&rec, 0); u32(&rec, 0);
-        if (flags[k] & 4u) {
+        if (part_flags & 4u) {
             for (int i = 0; i < 16; ++i) f32(&rec, 0.0f);
             for (int i = 0; i < 2; ++i) f32(&rec, 0.5f);
         }
         u32(&rec, 0);
         loc(&rec, 1, 0, 96); u32(&rec, 6);
         unsigned char k2[4] = {2}; put(&rec, k2, 4); loc(&rec, 1, 0, 0); u32(&rec, 0); u32(&rec, 3); u32(&rec, 1);
-        put(&rec, mats[k], sizeof mats[k]);
+        put(&rec, mat, sizeof mat);
         u32(&rec, 32); u32(&rec, 0x112); u32(&rec, 0);
         u32(&rec, 2); u32(&rec, 0); u32(&rec, 1);
         unsigned char *img = NULL; size_t n = 0;
         CHECK(recomp_suit_recipe_build(rec.p, rec.n, disc, &img, &n));
         if (img) {
-            const size_t soft_bytes = (flags[k] & 4u) ? (64u + 2u * 4u) : 0u;
+            const size_t soft_bytes = (part_flags & 4u) ? (64u + 2u * 4u) : 0u;
             const size_t at = 4 + 32 + 68 + 72 + 12 + soft_bytes + 32;
             float v1[8]; memcpy(v1, img + at, sizeof v1);
             CHECK(fabsf(v1[0] - expect_x[k]) < 1e-5f);
