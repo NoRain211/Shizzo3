@@ -1310,6 +1310,40 @@ int recomp_kernel_file_save_test(void)
         free(again);
     }
 
+    /* Truncating a profile file via FILE_END_OF_FILE_INFORMATION counts as a
+       profile mutation, and multiple trailing separators on disc root strip cleanly. */
+    {
+        const uint32_t handle = create_file(guest_file, GENERIC_READ | GENERIC_WRITE, 1u, &status, &passed);
+        passed &= expect("open profile for EOF mutation check", status == 0u && handle != 0u);
+        if (handle != 0u) {
+            const uint32_t before = recomp_kernel_profile_mutations();
+            (void)set_information(handle, 20u, 2u, 8u, &passed);
+            passed &= expect("EOF truncation counts as profile mutation",
+                recomp_kernel_profile_mutations() == before + 1u);
+            passed &= close_file(handle, &passed);
+        }
+        char slashed_root[MAX_PATH + 8], storage_path[MAX_PATH + 64], expected[MAX_PATH + 64];
+        snprintf(slashed_root, sizeof slashed_root, "%s\\\\", root);
+        recomp_disc_root_path = slashed_root;
+        passed &= expect("multi-slash root resolves storage root",
+            recomp_kernel_storage_root(NULL, '1', false, storage_path, sizeof storage_path));
+#ifdef _WIN32
+        snprintf(expected, sizeof expected, "%s\\.recomp-storage\\partition1", root);
+#else
+        snprintf(expected, sizeof expected, "%s/.recomp-storage/partition1", root);
+#endif
+        passed &= expect("multi-slash root stripped cleanly", strcmp(storage_path, expected) == 0);
+        recomp_disc_root_path = "C:\\\\\\";
+        passed &= expect("drive root keeps separator",
+            recomp_kernel_storage_root(NULL, '1', false, storage_path, sizeof storage_path) &&
+            strncmp(storage_path, "C:\\", 3u) == 0 && storage_path[3] != '\\');
+        recomp_disc_root_path = "///";
+        passed &= expect("posix root keeps separator",
+            recomp_kernel_storage_root(NULL, '1', false, storage_path, sizeof storage_path) &&
+            storage_path[0] == '/' && storage_path[1] != '/');
+        recomp_disc_root_path = root;
+    }
+
 cleanup:
     /* Reinitialization releases the documented lifetime journal lock. A null
        root leaves the backend disabled after this fixture. */

@@ -1,11 +1,100 @@
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#elif defined(__APPLE__)
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#endif
+
 #include "win32_compat.h"
 
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef MAP_ANON
+#define MAP_ANON MAP_ANONYMOUS
+#endif
+
+static uint8_t *protected_base;
+static size_t protected_size;
+static size_t protected_page;
+
+static void unprotect_on_write(int sig, siginfo_t *info, void *ucontext)
+{
+    (void)sig;
+    (void)ucontext;
+    const uintptr_t addr = (uintptr_t)info->si_addr;
+    const uintptr_t base = (uintptr_t)protected_base;
+    if (protected_base != NULL && addr >= base && addr - base < protected_size) {
+        const uintptr_t page = base + ((addr - base) / protected_page) * protected_page;
+        if (mprotect((void *)page, protected_page, PROT_READ | PROT_WRITE) == 0) return;
+    }
+    _exit(128 + sig);
+}
+
+/* ReadFile must bounce through a host buffer so writes into mprotect-tracked
+   guest RAM fault in user space instead of failing the syscall with EFAULT. */
+static int test_read_into_protected_ram(void)
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const size_t size = page * 8u; /* spans multiple bounce chunks on 4 KB and 16 KB hosts */
+    uint8_t *expected = malloc(size);
+    uint8_t *buf = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (expected == NULL || buf == MAP_FAILED) return 1;
+    for (size_t i = 0u; i < size; ++i) expected[i] = (uint8_t)((i * 37u) ^ 0x5au);
+
+    HANDLE w = CreateFileA("Dir/protected.bin", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (w == INVALID_HANDLE_VALUE) return 1;
+    DWORD written = 0u;
+    const BOOL wrote = WriteFile(w, expected, (DWORD)size, &written, NULL);
+    CloseHandle(w);
+    if (!wrote || written != (DWORD)size) return 1;
+
+    protected_base = buf;
+    protected_size = size;
+    protected_page = page;
+    struct sigaction sa = {0}, old_segv = {0};
+    sa.sa_sigaction = unprotect_on_write;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSEGV, &sa, &old_segv) != 0) return 1;
+#ifdef __APPLE__
+    struct sigaction old_bus = {0};
+    if (sigaction(SIGBUS, &sa, &old_bus) != 0) return 1;
+#endif
+
+    int failed = 0;
+    HANDLE r = CreateFileA("Dir/protected.bin", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (r == INVALID_HANDLE_VALUE) {
+        failed = 1;
+    } else {
+        if (mprotect(buf, size, PROT_READ) != 0) failed = 1;
+        DWORD got = 0u;
+        if (!failed && (!ReadFile(r, buf, (DWORD)size, &got, NULL) || got != (DWORD)size ||
+                memcmp(buf, expected, size) != 0)) {
+            failed = 1;
+        }
+        CloseHandle(r);
+    }
+
+    (void)sigaction(SIGSEGV, &old_segv, NULL);
+#ifdef __APPLE__
+    (void)sigaction(SIGBUS, &old_bus, NULL);
+#endif
+    protected_base = NULL;
+    munmap(buf, size);
+    free(expected);
+    unlink("Dir/protected.bin");
+    return failed;
+}
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); return 1; } } while (0)
@@ -109,6 +198,8 @@ int main(void)
     CHECK((GetFileAttributesA("Dir/File.TXT") & FILE_ATTRIBUTE_NORMAL) == 0);
     CHECK(SetFileAttributesA("Dir/File.TXT", FILE_ATTRIBUTE_NORMAL));
     CHECK((GetFileAttributesA("Dir/File.TXT") & hidden_readonly) == 0);
+
+    CHECK(test_read_into_protected_ram() == 0);
 
     unlink("Dir/NewLeaf.bin");
     unlink("Dir/File.TXT");

@@ -2,6 +2,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#elif defined(__APPLE__)
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 
 #include "guest_snapshot.h"
@@ -13,9 +17,12 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#endif
-#ifdef __linux__
+#else
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <unistd.h>
+void recomp_guest_ram_force_mprotect_for_test(bool force);
 #endif
 
 enum { PAGE = RECOMP_SNAPSHOT_PAGE_SIZE, PAGES = 256, RAM_SIZE = PAGES * PAGE };
@@ -103,7 +110,7 @@ static int run(uint8_t *ram, bool write_watch, const char *mode)
         return fail(mode, "load did not undo unsaved writes");
     }
 #if defined(_WIN32) || defined(__linux__)
-    if (write_watch) {
+    if (write_watch && !s.mprotect_watch) {
         if (!read_file_into(ram + 30 * PAGE)) return fail(mode, "ReadFile into guest RAM");
         if (!recomp_snapshots_load(&s, 0u) || memcmp(ram, second, RAM_SIZE) != 0) {
             return fail(mode, "write watch missed a ReadFile write");
@@ -206,6 +213,78 @@ static int run(uint8_t *ram, bool write_watch, const char *mode)
     return 0;
 }
 
+#ifndef _WIN32
+typedef struct StressArgs {
+    uint8_t *ram;
+    _Atomic int ready;
+    _Atomic int stop;
+} StressArgs;
+
+static void *stress_writer(void *arg)
+{
+    StressArgs *a = arg;
+    atomic_store_explicit(&a->ready, 1, memory_order_release);
+    uint8_t v = 1u;
+    while (atomic_load_explicit(&a->stop, memory_order_acquire) == 0) {
+        for (size_t p = 0u; p < 32u; ++p) a->ram[p * PAGE] = v++;
+    }
+    return NULL;
+}
+
+/* Force the POSIX mprotect path even on Linux 6.7+, verify pause/reset, and
+   stress-test concurrent faults racing with pause/reset/free. */
+static int test_mprotect_fallback(void)
+{
+    recomp_guest_ram_force_mprotect_for_test(true);
+    bool write_watch = false;
+    uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
+    if (ram == NULL) {
+        recomp_guest_ram_force_mprotect_for_test(false);
+        return fail("mprotect", "allocate");
+    }
+    int result = 0;
+    if (write_watch) {
+        result = run(ram, true, "mprotect");
+        if (result == 0) {
+            RecompGuestSnapshots s;
+            if (!recomp_snapshots_init(&s, ram, RAM_SIZE, true, 2u) || !s.mprotect_watch || !s.mprotect_armed) {
+                result = fail("mprotect", "init did not arm mprotect");
+            } else {
+                fill(ram, 4, 0x77);
+                if (!recomp_snapshots_save(&s)) result = fail("mprotect", "save before pause");
+                recomp_snapshots_pause(&s);
+                if (s.mprotect_armed) result = fail("mprotect", "pause left armed");
+                fill(ram, 5, 0x88);
+                recomp_snapshots_reset(&s);
+                if (!s.mprotect_armed) result = fail("mprotect", "reset did not re-arm");
+                fill(ram, 5, 0x99);
+                if (!recomp_snapshots_load(&s, 0u) || ram[5 * PAGE] != 0x88u) {
+                    result = fail("mprotect", "load after pause and reset");
+                }
+                /* Concurrent writer faulting while the owner pauses and resets. */
+                StressArgs args = {ram, 0, 0};
+                pthread_t thread;
+                if (pthread_create(&thread, NULL, stress_writer, &args) == 0) {
+                    for (int spin = 0; spin < 100000 && atomic_load_explicit(&args.ready, memory_order_acquire) == 0; ++spin) {
+                        sched_yield();
+                    }
+                    for (int i = 0; i < 100; ++i) {
+                        recomp_snapshots_pause(&s);
+                        recomp_snapshots_reset(&s);
+                    }
+                    atomic_store_explicit(&args.stop, 1, memory_order_release);
+                    pthread_join(thread, NULL);
+                }
+                recomp_snapshots_free(&s);
+            }
+        }
+    }
+    recomp_guest_ram_free(ram);
+    recomp_guest_ram_force_mprotect_for_test(false);
+    return result;
+}
+#endif
+
 /* Allocate, snapshot, undo and free twice over: a freed block's tracking must
    not leak into the next, and a failed or absent tracker only costs speed. */
 static int allocated(void)
@@ -243,6 +322,10 @@ int main(void)
     int result = run(ram, write_watch, write_watch ? "write watch" : "page compare");
     recomp_guest_ram_free(ram);
     if (result != 0) return result;
+#ifndef _WIN32
+    result = test_mprotect_fallback();
+    if (result != 0) return result;
+#endif
     /* The page-compare path runs on every host. */
     uint8_t *plain = calloc(RAM_SIZE, 1u);
     if (plain == NULL) return fail("allocate", "plain RAM");
