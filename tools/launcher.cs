@@ -244,9 +244,14 @@ static class Game
                 input.CopyTo(output);
             File.Delete(pack);
             File.Move(pack + ".tmp", pack);
-            File.WriteAllText(stampFile + ".tmp", fingerprint);
-            File.Delete(stampFile);
-            File.Move(stampFile + ".tmp", stampFile);
+            try
+            {
+                File.WriteAllText(stampFile + ".tmp", fingerprint);
+                File.Delete(stampFile);
+                File.Move(stampFile + ".tmp", stampFile);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
         env["RECOMP_COSTUME_PACK"] = pack;
         if (Bool(settings, "swimsuit_start_favorite", false)) env["RECOMP_COSTUME_START_FAVORITE"] = "1";

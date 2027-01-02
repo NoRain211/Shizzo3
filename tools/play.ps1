@@ -120,8 +120,10 @@ if ($swimsuits -and $env:RECOMP_DOAXBV_DISC -and (Test-Path $packed)) {
         $gz = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
         $gz.CopyTo($out); $gz.Dispose(); $out.Dispose(); $in.Dispose()
         Move-Item -Force "$pack.tmp" $pack
-        [IO.File]::WriteAllText("$stampFile.tmp", $fingerprint)
-        Move-Item -Force "$stampFile.tmp" $stampFile
+        try {
+            [IO.File]::WriteAllText("$stampFile.tmp", $fingerprint)
+            Move-Item -Force "$stampFile.tmp" $stampFile
+        } catch { }
     }
     $env:RECOMP_COSTUME_PACK = $pack
     if ($saved -and $saved.swimsuit_start_favorite) { $env:RECOMP_COSTUME_START_FAVORITE = '1' }

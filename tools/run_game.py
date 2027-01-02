@@ -174,9 +174,12 @@ def suit_pack():
         with gzip.open(packed, "rb") as source, staging.open("wb") as target:
             shutil.copyfileobj(source, target)
         staging.replace(pack)
-        stamp_tmp = stamp_file.with_name(stamp_file.name + ".tmp")
-        stamp_tmp.write_text(fingerprint, encoding="ascii")
-        stamp_tmp.replace(stamp_file)
+        try:
+            stamp_tmp = stamp_file.with_name(stamp_file.name + ".tmp")
+            stamp_tmp.write_text(fingerprint, encoding="ascii")
+            stamp_tmp.replace(stamp_file)
+        except OSError:
+            pass
     return pack if pack.is_file() else None
 
 
