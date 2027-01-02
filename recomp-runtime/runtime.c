@@ -1342,6 +1342,12 @@ void recomp_fpu_context_restore(const RecompFpuContext *context)
     recomp_runtime.fpu_compare = context->fpu_compare;
 }
 
+bool recomp_fpu_stack_equal(const double left[8], const double right[8], uint32_t top)
+{
+    top &= 7u;
+    return top == 0u || memcmp(left + top, right + top, (8u - top) * sizeof *left) == 0;
+}
+
 typedef struct RuntimeState {
     RecompRegisters registers;
     RecompXmm xmm[8];
@@ -1401,8 +1407,8 @@ bool recomp_runtime_state_equal(const void *left, const void *right, size_t size
     return memcmp(&a->registers, &b->registers, sizeof a->registers) == 0 &&
         memcmp(a->xmm, b->xmm, sizeof a->xmm) == 0 &&
         memcmp(a->mmx, b->mmx, sizeof a->mmx) == 0 &&
-        memcmp(a->fpu_stack, b->fpu_stack, sizeof a->fpu_stack) == 0 &&
         a->fpu_top == b->fpu_top &&
+        recomp_fpu_stack_equal(a->fpu_stack, b->fpu_stack, a->fpu_top) &&
         a->fpu_control_word == b->fpu_control_word &&
         a->fpu_compare == b->fpu_compare &&
         a->fpu_status_cc == b->fpu_status_cc &&

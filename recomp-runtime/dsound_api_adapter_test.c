@@ -419,6 +419,64 @@ static int real_clock_output(int *passed)
                       "restored slot 0 resumes from its guest cursor");
     call(0x001c6b7cu, (uint32_t[]){buffer}, 1u, passed);
 
+    /* On the frame-locked clock, GetStatus skips the lock and cursor advance
+       when stopped or already at the current millisecond, while matching the
+       state produced when time advances. */
+    {
+        static uint8_t before[262144], after[262144];
+        const size_t state_size = recomp_dsound_api_state_size();
+        *passed &= expect(state_size <= sizeof before, "dsound status state fits");
+
+        buffer = real_clock_buffer(passed, 200u); /* 100 ms one-shot */
+        call(0x001c7b33u, (uint32_t[]){buffer, 0u, 0u, 0u}, 4u, passed);
+        recomp_test_dsound_set_time(0u);
+        recomp_dsound_api_state_save(before);
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(after);
+        *passed &= expect(*at(OUT) == 1u && memcmp(before, after, state_size) == 0,
+                          "GetStatus at start ms leaves one-shot state unchanged");
+
+        recomp_test_dsound_set_time(50u);
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(before);
+        *passed &= expect(*at(OUT) == 1u && memcmp(before, after, state_size) != 0,
+                          "GetStatus advances playing one-shot state");
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(after);
+        *passed &= expect(*at(OUT) == 1u && memcmp(before, after, state_size) == 0,
+                          "repeated GetStatus at same ms leaves one-shot state unchanged");
+
+        recomp_test_dsound_set_time(100u);
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(before);
+        *passed &= expect(*at(OUT) == 0u, "GetStatus reports finished one-shot as stopped");
+        recomp_test_dsound_set_time(200u);
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(after);
+        *passed &= expect(*at(OUT) == 0u && memcmp(before, after, state_size) == 0,
+                          "GetStatus on stopped one-shot leaves state unchanged");
+        call(0x001c6b7cu, (uint32_t[]){buffer}, 1u, passed);
+
+        buffer = real_clock_buffer(passed, 2000u);
+        call(0x001c7b33u, (uint32_t[]){buffer, 0u, 0u, 1u}, 4u, passed);
+        recomp_test_dsound_set_time(17u);
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(before);
+        *passed &= expect(*at(OUT) == 5u, "GetStatus reports looping buffer at new ms");
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(after);
+        *passed &= expect(*at(OUT) == 5u && memcmp(before, after, state_size) == 0,
+                          "repeated GetStatus at same ms leaves looping state unchanged");
+        call(0x001c7b57u, (uint32_t[]){buffer}, 1u, passed);
+        recomp_dsound_api_state_save(before);
+        recomp_test_dsound_set_time(250u);
+        call(0x001c7585u, (uint32_t[]){buffer, OUT}, 2u, passed);
+        recomp_dsound_api_state_save(after);
+        *passed &= expect(*at(OUT) == 0u && memcmp(before, after, state_size) == 0,
+                          "GetStatus on stopped looping buffer leaves state unchanged");
+        call(0x001c6b7cu, (uint32_t[]){buffer}, 1u, passed);
+    }
+
     /* DirectSoundDoWork retries audio output initialization even with no active buffers. */
     recomp_dsound_api_reset();
     const uint32_t inits_before = recomp_test_dsound_output_inits();

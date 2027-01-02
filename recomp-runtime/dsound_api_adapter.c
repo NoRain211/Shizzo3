@@ -1062,18 +1062,19 @@ static void buffer_stop_ex(void)
     kernel_return(4u, RECOMP_DSOUND_OK);
 }
 
+static uint32_t status_bits(const Buffer *buffer)
+{
+    return buffer->model.playing ? DSBSTATUS_PLAYING |
+        ((buffer->model.play_flags & RECOMP_DSOUND_PLAY_LOOPING)
+             ? DSBSTATUS_LOOPING : 0u) : 0u;
+}
+
 static void buffer_get_status(void)
 {
     Buffer *buffer = buffer_at(kernel_arg(1u));
-    uint32_t status = 0u;
 
     recomp_dsound_buffer_cursor(&buffer->model, now_ms());
-    if (buffer->model.playing) {
-        status = DSBSTATUS_PLAYING |
-            ((buffer->model.play_flags & RECOMP_DSOUND_PLAY_LOOPING)
-                 ? DSBSTATUS_LOOPING : 0u);
-    }
-    set_u32(kernel_arg(2u), status);
+    set_u32(kernel_arg(2u), status_bits(buffer));
     kernel_return(2u, RECOMP_DSOUND_OK);
 }
 
@@ -1307,6 +1308,27 @@ static void mix_bins(void)
 #define SERIALIZED(name) static void name##_locked(void) { LOCK_AUDIO(); name(); UNLOCK_AUDIO(); }
 SERIALIZED(buffer_get_current_position)
 SERIALIZED(buffer_get_status)
+
+/* On the frame-locked clock only the game thread touches buffers[].used and
+   buffers[].model (the pump thread moves only heard[]), so a voice that is
+   stopped or already at this millisecond needs neither the lock nor a cursor
+   advance. */
+static void buffer_get_status_fast(void)
+{
+    if (!frame_clock()) {
+        buffer_get_status_locked();
+        return;
+    }
+    Buffer *buffer = buffer_at(kernel_arg(1u));
+    const uint64_t now = now_ms(); /* each read moves the guest clock a tick */
+    if (buffer->model.playing && now > buffer->model.last_ms) {
+        LOCK_AUDIO();
+        recomp_dsound_buffer_cursor(&buffer->model, now);
+        UNLOCK_AUDIO();
+    }
+    set_u32(kernel_arg(2u), status_bits(buffer));
+    kernel_return(2u, RECOMP_DSOUND_OK);
+}
 SERIALIZED(buffer_lock)
 SERIALIZED(buffer_unlock)
 SERIALIZED(buffer_play)
@@ -1362,7 +1384,7 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t guest_address)
     case BUF_SET_VELOCITY: return voice_velocity_locked;
     case BUF_STOP_EX: return buffer_stop_ex_locked;
     case BUF_SET_LOOP_REGION: return buffer_set_loop_region_locked;
-    case BUF_GET_STATUS: return buffer_get_status_locked;
+    case BUF_GET_STATUS: return buffer_get_status_fast;
     case BUF_GET_CURRENT_POSITION: return buffer_get_current_position_locked;
     case BUF_SET_CURRENT_POSITION: return buffer_set_current_position_locked;
     case BUF_LOCK: return buffer_lock_locked;
